@@ -1,0 +1,26 @@
+TITLE
+    source file is not valid UTF-8
+
+RULE
+    Source files are UTF-8 text.
+
+WHY
+    One encoding gives every file the same meaning on every machine.
+
+WRONG
+    A file saved as Latin-1 with an accented letter in a string. The bytes
+    cannot be shown in this UTF-8 text.
+
+RIGHT
+    The same file saved as UTF-8:
+
+        fn main() {
+            println("café")
+        }
+
+FIXES
+    1. Save the file with UTF-8 encoding in the editor.
+    2. Convert it with an encoding conversion tool.
+
+SEE ALSO
+    E8012

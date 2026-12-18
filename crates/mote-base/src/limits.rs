@@ -1,0 +1,86 @@
+//! Numeric limits of a session and protection from stack overflow.
+
+use crate::diag::Diag;
+use crate::ids::MAX_ITEMS;
+use crate::registry::Code;
+use crate::span::Span;
+
+/// Every numeric limit; phases read them from here.
+#[derive(Clone, Copy, Debug)]
+pub struct Limits {
+    /// 0 shows every error.
+    pub max_errors: usize,
+    pub expr_nesting: u32,
+    pub instantiation_depth: u32,
+    pub solver_depth: u32,
+    pub layout_reentry_depth: u32,
+    pub max_file_bytes: u64,
+    pub arena_items: u32,
+}
+
+impl Default for Limits {
+    fn default() -> Self {
+        Limits {
+            max_errors: 100,
+            expr_nesting: 512,
+            instantiation_depth: 128,
+            solver_depth: 128,
+            layout_reentry_depth: 64,
+            max_file_bytes: u64::from(u32::MAX),
+            arena_items: MAX_ITEMS,
+        }
+    }
+}
+
+impl Limits {
+    pub fn nesting_error(&self, at: Span) -> Diag {
+        exceeded(Code::E9010, "expression nesting", self.expr_nesting, at)
+            .help("move inner expressions into `let` bindings")
+    }
+
+    pub fn instantiation_error(&self, at: Span) -> Diag {
+        exceeded(
+            Code::E9011,
+            "generic instantiation depth",
+            self.instantiation_depth,
+            at,
+        )
+        .help("end the recursion at a fixed type")
+    }
+
+    pub fn arena_error(&self, at: Span) -> Diag {
+        exceeded(Code::E9012, "arena size", self.arena_items, at)
+            .help("split the package into smaller packages")
+    }
+}
+
+fn exceeded(code: Code, name: &str, value: u32, at: Span) -> Diag {
+    Diag::error(code, format!("compiler limit exceeded: {name}"))
+        .primary(at, format!("the limit is {value}"))
+        .rule("the compiler bounds recursion and table sizes")
+}
+
+/// Runs `body` on a fresh stack segment when the current one is nearly used up.
+pub fn stack_guard<R>(body: impl FnOnce() -> R) -> R {
+    stacker::maybe_grow(128 * 1024, 4 * 1024 * 1024, body)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn depth(left: u32) -> u32 {
+        stack_guard(|| match left {
+            0 => 0,
+            _ => {
+                let frame = std::hint::black_box([1u8; 1024]);
+                depth(left - 1) + u32::from(frame[0])
+            }
+        })
+    }
+
+    #[test]
+    fn deep_recursion_does_not_overflow() {
+        assert_eq!(depth(100_000), 100_000);
+    }
+}

@@ -1,0 +1,20 @@
+TITLE
+    diagnostic emitted with unregistered code
+
+RULE
+    Every diagnostic has a code listed in the registry.
+
+WHY
+    A listed code can be looked up and searched for.
+
+WRONG
+    No program can cause this; it is a defect in the compiler.
+
+RIGHT
+    The compiler reports the problem under a listed code.
+
+FIXES
+    1. Report the output of the compiler.
+
+SEE ALSO
+    E9000

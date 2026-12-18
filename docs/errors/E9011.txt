@@ -1,0 +1,38 @@
+TITLE
+    generic instantiation too deep
+
+RULE
+    Generic instantiation nests at most 128 levels.
+
+WHY
+    A generic function that calls itself with a larger type each time would
+    never finish compiling.
+
+WRONG
+        fn grow<T>(value: T, left: Int) {
+            if left > 0 {
+                grow((value, 0), left - 1)
+            }
+        }
+
+        fn main() {
+            grow(0, 3)
+        }
+
+RIGHT
+        fn grow<T>(value: T, left: Int) {
+            if left > 0 {
+                grow(value, left - 1)
+            }
+        }
+
+        fn main() {
+            grow(0, 3)
+        }
+
+FIXES
+    1. Recurse with the same type.
+    2. Hold the growing data in a List instead of a larger type.
+
+SEE ALSO
+    E9010

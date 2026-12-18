@@ -1,0 +1,23 @@
+TITLE
+    cannot read source file (I/O or path error)
+
+RULE
+    Every source file of a module must be readable and have a UTF-8 path.
+
+WHY
+    A missing file would silently leave part of the program out.
+
+WRONG
+    A source file whose permissions forbid reading it, or whose name is not
+    valid UTF-8.
+
+RIGHT
+    The same file with read permission and a UTF-8 name.
+
+FIXES
+    1. Check that the file exists.
+    2. Allow the current user to read it.
+    3. Rename files and folders whose names are not valid UTF-8.
+
+SEE ALSO
+    E8011
