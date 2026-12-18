@@ -1,0 +1,26 @@
+name: CD
+
+on:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    strategy:
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v7
+      - run: rustup toolchain install
+      - run: cargo build --release -p mote-driver
+      - uses: actions/upload-artifact@v7
+        with:
+          name: mote-${{ runner.os }}
+          path: |
+            target/release/mote
+            target/release/mote.exe
+          if-no-files-found: error
