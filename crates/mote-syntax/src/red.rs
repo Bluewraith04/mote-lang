@@ -206,16 +206,29 @@ impl SyntaxNode {
     pub fn covering_element(&self, range: Range<u32>) -> SyntaxElement {
         let mut node = self.clone();
         loop {
-            let inner = node.children_with_tokens().find(|child| {
-                let own = child.text_range();
-                own.start <= range.start && range.end <= own.end && own.start < own.end
+            let mut offset = node.0.offset;
+            // Only the child that is entered gets a cursor.
+            let inner = node.0.green.children().iter().position(|child| {
+                let start = offset;
+                offset += child.len();
+                start <= range.start && range.end <= offset && start < offset
             });
-            match inner {
+            let Some(index) = inner else {
+                return SyntaxElement::Node(node);
+            };
+            let before = &node.0.green.children()[..index];
+            let start = node.0.offset + before.iter().map(Green::len).sum::<u32>();
+            match node.element(index, start) {
                 Some(SyntaxElement::Node(next)) => node = next,
                 Some(token) => return token,
                 None => return SyntaxElement::Node(node),
             }
         }
+    }
+
+    /// Place among the children of the parent.
+    pub(crate) fn index(&self) -> usize {
+        self.0.index
     }
 
     /// The tokens touching `offset`: two at a boundary.
@@ -291,6 +304,10 @@ impl SyntaxToken {
 
     pub fn text_range(&self) -> Range<u32> {
         self.offset..self.offset + self.text().len() as u32
+    }
+
+    pub(crate) fn index(&self) -> usize {
+        self.index
     }
 
     /// The next node or token under the same parent.

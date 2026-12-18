@@ -74,14 +74,8 @@ fn splice(old: &Parse, node: &SyntaxNode, new: GreenNode) -> GreenNode {
     let mut green = new;
     let mut child = node.clone();
     while let Some(parent) = child.parent() {
-        let children = parent
-            .children_with_tokens()
-            .zip(parent.green().children())
-            .map(|(element, kept)| match element {
-                SyntaxElement::Node(n) if n == child => Green::Node(green.clone()),
-                _ => kept.clone(),
-            })
-            .collect();
+        let mut children = parent.green().children().to_vec();
+        children[child.index()] = Green::Node(green);
         green = old.node_cache.node(parent.kind(), children);
         child = parent;
     }
@@ -194,27 +188,15 @@ fn token(old: &Parse, edit: Edit) -> Option<Parse> {
     }
     let diags = shifted(&old.diags, edit, range.clone())?;
     let parent = token.parent();
-    let green = token_replaced(old, &parent, range.start, &new);
+    let mut children = parent.green().children().to_vec();
+    children[token.index()] = Green::Token(old.node_cache.token(token.kind(), &new));
+    let green = old.node_cache.node(parent.kind(), children);
     Some(Parse {
         green: splice(old, &parent, green),
         diags,
         text_len: (i64::from(old.text_len) + edit.delta()) as u32,
         node_cache: Arc::clone(&old.node_cache),
     })
-}
-
-fn token_replaced(old: &Parse, parent: &SyntaxNode, offset: u32, new: &str) -> GreenNode {
-    let children = parent
-        .children_with_tokens()
-        .zip(parent.green().children())
-        .map(|(element, kept)| match element {
-            SyntaxElement::Token(t) if t.text_range().start == offset && !t.text().is_empty() => {
-                Green::Token(old.node_cache.token(t.kind(), new))
-            }
-            _ => kept.clone(),
-        })
-        .collect();
-    old.node_cache.node(parent.kind(), children)
 }
 
 /// Whether `node` is braces that can be parsed on their own around `edit`.

@@ -50,9 +50,9 @@ pub fn lex(text: &str) -> LexOutput {
         pos: 0,
         modes: Vec::new(),
         out: LexOutput {
-            kinds: Vec::with_capacity(text.len() / 3),
-            lens: Vec::with_capacity(text.len() / 3),
-            flags: Vec::with_capacity(text.len() / 3),
+            kinds: Vec::with_capacity(text.len() / 2),
+            lens: Vec::with_capacity(text.len() / 2),
+            flags: Vec::with_capacity(text.len() / 2),
             errors: Vec::new(),
         },
     };
@@ -185,7 +185,52 @@ impl<'a> Lexer<'a> {
         }
     }
 
+    /// Cuts the commonest tokens from their bytes alone.
+    fn common(&mut self) -> bool {
+        let bytes = self.text.as_bytes();
+        let start = self.pos;
+        let first = bytes[start];
+        let run = |keep: fn(u8) -> bool| {
+            let rest = &bytes[start + 1..];
+            start + 1 + rest.iter().position(|&b| !keep(b)).unwrap_or(rest.len())
+        };
+        match first {
+            b' ' | b'\t' => {
+                self.pos = run(|b| b == b' ' || b == b'\t');
+                self.push(WHITESPACE, start, 0);
+            }
+            b'a'..=b'z' | b'A'..=b'Z' | b'_' => {
+                let end = run(|b| b.is_ascii_alphanumeric() || b == b'_');
+                // A longer name, or the prefix of a literal.
+                let next = bytes.get(end).copied().unwrap_or(0);
+                if !next.is_ascii() || matches!(next, b'"' | b'#') {
+                    return false;
+                }
+                self.pos = end;
+                let kind = match &self.text[start..end] {
+                    "_" => UNDERSCORE,
+                    text => SyntaxKind::keyword(text).unwrap_or(IDENT),
+                };
+                self.push(kind, start, 0);
+            }
+            b'\n' if self.modes.is_empty() => self.single(NEWLINE, 1),
+            b'(' | b')' | b'[' | b']' | b'{' | b'}' | b',' | b':' | b'.' | b'='
+                if self.modes.is_empty() =>
+            {
+                let Some((kind, len)) = punctuation(&bytes[start..]) else {
+                    return false;
+                };
+                self.single(kind, len);
+            }
+            _ => return false,
+        }
+        true
+    }
+
     fn token(&mut self) {
+        if self.common() {
+            return;
+        }
         let start = self.pos;
         let first = self.peek().expect("not at the end");
         match first {

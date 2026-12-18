@@ -25,13 +25,19 @@ fn large_file() {
     println!("parse   {:?} for {} bytes", start.elapsed(), text.len());
     assert!(parsed.diags.is_empty(), "{:?}", parsed.diags[0]);
 
-    let at = (text.len() / 2 + text[text.len() / 2..].find("total").expect("a name")) as u32;
-    let edit = Edit {
-        start: at,
-        end: at + 1,
-        insert: "s",
-    };
-    let start = Instant::now();
-    let (_, strategy) = reparse(&parsed, edit, file, &limits);
-    println!("reparse {:?} by {strategy:?}", start.elapsed());
+    let lines = items.lines().count();
+    let text = items.repeat(10_000 / lines + 1);
+    let parsed = parse_file(&text, file, &limits, None).expect("not cancelled");
+    let middle = text.len() / 2;
+    for (word, insert) in [("total", "s"), ("file.read()", "x = ")] {
+        let at = (middle + text[middle..].find(word).expect("in the sample")) as u32;
+        let edit = Edit {
+            start: at,
+            end: at + u32::from(word == "total"),
+            insert,
+        };
+        let start = Instant::now();
+        let (_, strategy) = reparse(&parsed, edit, file, &limits);
+        println!("reparse {:?} by {strategy:?}", start.elapsed());
+    }
 }

@@ -3,7 +3,7 @@
 use std::collections::HashMap;
 use std::fmt;
 use std::hash::{BuildHasherDefault, Hasher};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, MutexGuard};
 
 use crate::kind::SyntaxKind;
 
@@ -175,9 +175,11 @@ impl fmt::Debug for GreenNode {
 }
 
 #[derive(Default)]
-struct Tables {
+pub(crate) struct Tables {
     tokens: Map<Box<str>, Vec<GreenToken>>,
     nodes: Map<(SyntaxKind, [usize; SHARED_CHILDREN]), GreenNode>,
+    /// The last token of each kind, which punctuation and spaces repeat.
+    last: Vec<Option<GreenToken>>,
 }
 
 type Map<K, V> = HashMap<K, V, BuildHasherDefault<Mix>>;
@@ -197,7 +199,7 @@ impl Hasher for Mix {
     }
 
     fn finish(&self) -> u64 {
-        self.0
+        self.0.rotate_left(26)
     }
 }
 
@@ -210,34 +212,67 @@ const SHARED_CHILDREN: usize = 3;
 
 impl NodeCache {
     pub fn token(&self, kind: SyntaxKind, text: &str) -> GreenToken {
-        let mut tables = self.0.lock().unwrap_or_else(|e| e.into_inner());
-        let same = tables.tokens.get(text);
-        if let Some(found) = same.and_then(|same| same.iter().find(|t| t.kind() == kind)) {
+        self.lock().token(kind, text)
+    }
+
+    pub fn node(&self, kind: SyntaxKind, mut children: Vec<Green>) -> GreenNode {
+        self.lock().node(kind, &mut children, 0)
+    }
+
+    /// Holds the cache for many insertions.
+    pub(crate) fn lock(&self) -> MutexGuard<'_, Tables> {
+        self.0.lock().unwrap_or_else(|e| e.into_inner())
+    }
+}
+
+impl Tables {
+    pub(crate) fn token(&mut self, kind: SyntaxKind, text: &str) -> GreenToken {
+        if self.last.is_empty() {
+            self.last.resize(SyntaxKind::ALL.len(), None);
+        }
+        let last = &mut self.last[kind as usize];
+        if let Some(found) = last.as_ref().filter(|t| t.text() == text) {
             return found.clone();
         }
-        let token = GreenToken(Arc::new(TokenData {
-            kind,
-            text: text.into(),
-        }));
-        let same = tables.tokens.entry(text.into()).or_default();
-        same.push(token.clone());
+        let same = self.tokens.get(text);
+        let found = same.and_then(|same| same.iter().find(|t| t.kind() == kind));
+        let token = match found {
+            Some(found) => found.clone(),
+            None => {
+                let token = GreenToken(Arc::new(TokenData {
+                    kind,
+                    text: text.into(),
+                }));
+                let same = self.tokens.entry(text.into()).or_default();
+                same.push(token.clone());
+                token
+            }
+        };
+        *last = Some(token.clone());
         token
     }
 
-    pub fn node(&self, kind: SyntaxKind, children: Vec<Green>) -> GreenNode {
-        if children.len() > SHARED_CHILDREN {
-            return GreenNode::new(kind, children);
+    /// Makes a node of `children[from..]`, which are removed.
+    pub(crate) fn node(
+        &mut self,
+        kind: SyntaxKind,
+        children: &mut Vec<Green>,
+        from: usize,
+    ) -> GreenNode {
+        if children.len() - from > SHARED_CHILDREN {
+            return GreenNode::new(kind, children.split_off(from));
         }
         let mut key = (kind, [0; SHARED_CHILDREN]);
-        for (slot, child) in key.1.iter_mut().zip(&children) {
+        for (slot, child) in key.1.iter_mut().zip(&children[from..]) {
             *slot = child.address();
         }
-        let mut tables = self.0.lock().unwrap_or_else(|e| e.into_inner());
         // The cached node keeps its children alive, so addresses stay unique.
-        tables
-            .nodes
-            .entry(key)
-            .or_insert_with(|| GreenNode::new(kind, children))
-            .clone()
+        if let Some(found) = self.nodes.get(&key) {
+            children.truncate(from);
+            return found.clone();
+        }
+        let node = GreenNode::new(kind, children.split_off(from));
+        self.nodes.insert(key, node.clone());
+        node
     }
 }

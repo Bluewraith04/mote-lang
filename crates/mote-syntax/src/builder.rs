@@ -1,9 +1,10 @@
 //! Replays parser events into a green tree and places the trivia.
 
-use crate::green::{Green, GreenNode, NodeCache};
+use crate::green::{Green, GreenNode, NodeCache, Tables};
 use crate::kind::SyntaxKind::{self, *};
 use crate::lexer::LexOutput;
 use crate::parser::Event;
+use std::sync::MutexGuard;
 
 #[derive(Clone, Copy)]
 enum Op {
@@ -69,12 +70,14 @@ fn documentable(kind: SyntaxKind) -> bool {
 struct Builder<'a> {
     text: &'a str,
     lexed: &'a LexOutput,
-    cache: &'a NodeCache,
+    cache: MutexGuard<'a, Tables>,
     /// Next raw token and the bytes of it already used.
     raw: usize,
     used: u32,
     offset: u32,
-    stack: Vec<(SyntaxKind, Vec<Green>)>,
+    /// Open nodes, each with the index of its first child.
+    stack: Vec<(SyntaxKind, usize)>,
+    children: Vec<Green>,
     /// Offsets of doc comments that nothing documents.
     orphans: Vec<(u32, u32)>,
 }
@@ -90,11 +93,12 @@ pub(crate) fn build(
     let mut builder = Builder {
         text,
         lexed,
-        cache,
+        cache: cache.lock(),
         raw: 0,
         used: 0,
         offset: 0,
         stack: Vec::new(),
+        children: Vec::new(),
         orphans: Vec::new(),
     };
     let mut at = 0;
@@ -102,7 +106,7 @@ pub(crate) fn build(
         match ops[at] {
             Op::Open(kind) => {
                 builder.trailing();
-                builder.stack.push((kind, Vec::new()));
+                builder.stack.push((kind, builder.children.len()));
                 let root = builder.stack.len() == 1;
                 if root {
                     builder.header();
@@ -134,12 +138,12 @@ pub(crate) fn build(
                 } else if last_of_run || before_root {
                     builder.trailing();
                 }
-                let (kind, children) = builder.stack.pop().expect("events are balanced");
-                let node = builder.cache.node(kind, children);
-                match builder.stack.last_mut() {
-                    Some(parent) => parent.1.push(Green::Node(node)),
-                    None => return (node, builder.orphans),
+                let (kind, from) = builder.stack.pop().expect("events are balanced");
+                let node = builder.cache.node(kind, &mut builder.children, from);
+                if builder.stack.is_empty() {
+                    return (node, builder.orphans);
                 }
+                builder.children.push(Green::Node(node));
             }
         }
         at += 1;
@@ -155,11 +159,7 @@ impl Builder<'_> {
     fn token(&mut self, kind: SyntaxKind, len: u32) {
         let text = &self.text[self.offset as usize..(self.offset + len) as usize];
         let token = Green::Token(self.cache.token(kind, text));
-        self.stack
-            .last_mut()
-            .expect("inside the root")
-            .1
-            .push(token);
+        self.children.push(token);
         self.offset += len;
         if len > 0 {
             self.used += len;
