@@ -1,0 +1,20 @@
+TITLE
+    non-ASCII byte string
+
+RULE
+    A byte string holds ASCII characters and escapes.
+
+WHY
+    Other characters have more than one byte encoding.
+
+WRONG
+        const MENU: Bytes = b"café"
+
+RIGHT
+        const MENU: Bytes = b"caf\xC3\xA9"
+
+FIXES
+    1. Write the bytes as "\xNN".
+
+SEE ALSO
+    E0041

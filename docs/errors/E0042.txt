@@ -1,0 +1,25 @@
+TITLE
+    multi-line string indentation error
+
+RULE
+    A line break follows the opening quotes, and each line starts with the
+    indentation of the closing quotes.
+
+WHY
+    The indentation of the closing quotes is removed from every line.
+
+WRONG
+        const TEXT: String = """
+          first
+            """
+
+RIGHT
+        const TEXT: String = """
+            first
+            """
+
+FIXES
+    1. Indent the lines at least as far as the closing quotes.
+
+SEE ALSO
+    E0045

@@ -1,0 +1,20 @@
+TITLE
+    empty tuple type; use Null
+
+RULE
+    A tuple type has at least one element.
+
+WHY
+    "Null" is the one type with no data.
+
+WRONG
+        fn run(x: ()) {}
+
+RIGHT
+        fn run(x: Null) {}
+
+FIXES
+    1. Write "Null".
+
+SEE ALSO
+    E0110

@@ -1,0 +1,24 @@
+TITLE
+    unexpected token
+
+RULE
+    Each construct has a fixed form.
+
+WHY
+    The compiler does not guess what a stray token meant.
+
+WRONG
+        nosuspend fn add(a: Int, b: Int) -> Int {
+            a + b
+        }
+
+RIGHT
+        fn add(a: Int, b: Int) -> Int {
+            a + b
+        }
+
+FIXES
+    1. Remove or replace the token.
+
+SEE ALSO
+    E0101

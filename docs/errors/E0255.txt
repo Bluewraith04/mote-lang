@@ -1,0 +1,20 @@
+TITLE
+    function without a body outside a trait or include
+
+RULE
+    A function has a body unless a trait or "include" block declares it.
+
+WHY
+    There would be nothing to run.
+
+WRONG
+        fn later()
+
+RIGHT
+        fn later() {}
+
+FIXES
+    1. Add a body.
+
+SEE ALSO
+    E0100

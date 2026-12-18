@@ -1,0 +1,21 @@
+TITLE
+    leading zero in decimal literal
+
+RULE
+    A decimal literal does not start with zero.
+
+WHY
+    A leading zero means octal in some languages and not in this one.
+
+WRONG
+        const MODE: Int = 0755
+
+RIGHT
+        const MODE: Int = 0o755
+
+FIXES
+    1. Remove the zero.
+    2. Write "0o" for octal.
+
+SEE ALSO
+    E0031

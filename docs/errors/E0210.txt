@@ -1,0 +1,24 @@
+TITLE
+    comparison operators cannot be chained
+
+RULE
+    Comparisons do not associate.
+
+WHY
+    "a < b < c" would compare a truth value with "c".
+
+WRONG
+        fn main() {
+            let inside = low < x < high
+        }
+
+RIGHT
+        fn main() {
+            let inside = low < x && x < high
+        }
+
+FIXES
+    1. Join two comparisons with "&&".
+
+SEE ALSO
+    W0030

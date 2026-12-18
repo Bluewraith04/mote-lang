@@ -1,0 +1,25 @@
+TITLE
+    statement attribute on an unsupported statement
+
+RULE
+    A statement attribute precedes a binding, a control statement or an item.
+
+WHY
+    Other statements have nothing an attribute changes.
+
+WRONG
+        fn main() {
+            @likely total = 1
+        }
+
+RIGHT
+        fn main() {
+            @likely if ready {}
+        }
+
+FIXES
+    1. Remove the attribute.
+    2. Move it to the enclosing statement.
+
+SEE ALSO
+    E0250

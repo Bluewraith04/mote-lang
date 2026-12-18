@@ -1,0 +1,165 @@
+// Typed views of the tree. `build.rs` generates one wrapper per rule.
+//
+//   Node(Trait ..) = label:Type       the first such child
+//                    label:Type*      every such child
+//                    label:Type#1     the second such child
+//                    label:Type@TOKEN the first such child after TOKEN
+//                    label:'TOKEN'    a child token
+//   Enum = A | B | C                  any of the nodes
+
+SourceFile(HasAttrs) = file_attrs:FileAttr* items:Item*
+
+Attr = name:NameRef args:AttrArg*
+FileAttr = name:NameRef args:AttrArg*
+AttrArg = name:NameRef value:Literal attr:Attr
+Name = ident:'IDENT'
+NameRef = ident:'IDENT'
+Visibility = pkg:'IDENT'
+
+FnItem(HasName HasVisibility HasAttrs HasDocComments HasGenericParams HasWhere HasBody) =
+    params:ParamList ret_type:RetType abi:'STRING' unsafe_token:'KW_UNSAFE'
+ParamList = self_param:SelfParam params:Param*
+SelfParam(HasAttrs HasDocComments) = var_token:'KW_VAR' own_token:'KW_OWN' self_token:'KW_SELF' ty:Type
+Param(HasName HasAttrs HasDocComments) = var_token:'KW_VAR' own_token:'KW_OWN' ty:Type default:ParamDefault
+ParamDefault = value:Expr
+RetType = ty:Type
+
+StructItem(HasName HasVisibility HasAttrs HasDocComments HasGenericParams HasWhere) =
+    fields:FieldList tuple_fields:TupleFieldList
+FieldList = fields:Field*
+Field(HasName HasVisibility HasAttrs HasDocComments) = ty:Type default:Expr@EQ
+TupleFieldList = fields:TupleField*
+TupleField(HasVisibility HasAttrs HasDocComments) = ty:Type
+ClassItem(HasName HasVisibility HasAttrs HasDocComments HasGenericParams HasWhere HasBounds) =
+    fields:ClassFieldList
+ClassFieldList = fields:ClassField*
+ClassField(HasName HasVisibility HasAttrs HasDocComments) = var_token:'KW_VAR' ty:Type default:Expr@EQ
+EnumItem(HasName HasVisibility HasAttrs HasDocComments HasGenericParams HasWhere) = variants:VariantList
+VariantList = variants:Variant*
+Variant(HasName HasAttrs HasDocComments) = fields:VariantFields discr:VariantDiscr
+VariantFields = types:Type* fields:Field*
+VariantDiscr = value:Expr
+
+TraitItem(HasName HasVisibility HasAttrs HasDocComments HasGenericParams HasWhere HasBounds) =
+    members:TraitMemberList unsafe_token:'KW_UNSAFE'
+TraitMemberList = members:Member*
+AssocType(HasName HasVisibility HasAttrs HasDocComments HasBounds) = ty:Type@EQ
+AssocConst(HasName HasVisibility HasAttrs HasDocComments) = ty:Type value:Expr@EQ
+ExtendItem(HasVisibility HasAttrs HasDocComments HasGenericParams HasWhere) =
+    self_type:Type trait_type:PathType@COLON members:ExtendMemberList unsafe_token:'KW_UNSAFE'
+ExtendMemberList = members:Member*
+
+ConstItem(HasName HasVisibility HasAttrs HasDocComments) = ty:Type value:Expr@EQ
+StaticItem(HasName HasVisibility HasAttrs HasDocComments) = ty:Type value:Expr@EQ
+TypeItem(HasName HasVisibility HasAttrs HasDocComments HasGenericParams) = ty:Type@EQ
+ImportItem(HasVisibility HasAttrs HasDocComments) = tree:ImportTree
+ImportTree(HasName) = path:ImportPath list:ImportList
+ImportPath = segments:NameRef*
+ImportList = trees:ImportTree*
+IncludeItem(HasName HasVisibility HasAttrs HasDocComments) =
+    mode:'IDENT' library:'STRING' members:IncludeMember*
+IncludeMember(HasName HasVisibility HasAttrs HasDocComments) = function:FnItem ty:Type
+
+GenericParamList = params:GenericParam* const_params:ConstGenericParam*
+GenericParam(HasName HasBounds) = default:Type
+ConstGenericParam(HasName) = ty:Type default:ConstArg
+WhereClause = predicates:WherePred*
+WherePred(HasBounds) = ty:Type
+BoundList = bounds:Bound* callables:CallableBound*
+Bound = maybe_token:'QUESTION' ty:PathType
+CallableBound = var_token:'KW_VAR' own_token:'KW_OWN' ty:FnType
+
+PathType = segments:PathSegment*
+PathSegment = name:NameRef generic_args:GenericArgList
+GenericArgList = args:GenericArg* bindings:AssocBinding*
+GenericArg = ty:Type value:ConstArg
+AssocBinding = name:NameRef ty:Type
+ConstArg = literal:Literal block:Block
+TupleType = types:Type*
+ArrayType = elem:Type len:Expr
+FnType = params:Type* ret_type:RetType
+DynType(HasBounds) =
+OptionType = inner:Type
+InferType =
+ParenType = inner:Type
+QualPathType = self_type:Type trait_type:PathType@KW_AS segment:PathSegment
+
+Block(HasAttrs) = statements:Stmt*
+LetStmt(HasAttrs) =
+    var_token:'KW_VAR' pat:Pat ty:Type init:Expr@EQ else_branch:Block@KW_ELSE
+ExprStmt(HasAttrs) = expr:Expr
+EmptyStmt(HasAttrs) =
+
+Literal =
+PathExpr = segment:PathSegment
+TupleExpr = elements:Expr*
+ArrayExpr = elements:Expr*
+RepeatExpr = value:Expr count:Expr#1
+ParenExpr = inner:Expr
+MapExpr = entries:MapEntry*
+MapEntry = key:Expr value:Expr#1
+StructLit = fields:StructLitField* base:StructLitBase
+StructLitField(HasAttrs) = name:NameRef value:Expr
+StructLitBase = expr:Expr
+Closure = params:ClosureParam* ret_type:RetType body:Expr
+ClosureParam = var_token:'KW_VAR' own_token:'KW_OWN' pat:Pat ty:Type
+IfExpr = condition:Expr cond_chain:CondChain else_if:IfExpr@KW_ELSE else_block:Block@KW_ELSE
+CondChain = lets:LetCond* exprs:Expr*
+LetCond = pat:Pat value:Expr
+MatchExpr = scrutinee:Expr arms:MatchArm*
+MatchArm(HasAttrs) = pat:Pat guard:MatchGuard expr:Expr
+MatchGuard = condition:Expr
+LoopExpr(HasLoopBody) =
+WhileExpr(HasLoopBody) = condition:Expr cond_chain:CondChain
+ForExpr(HasLoopBody) = pat:Pat iterable:Expr@KW_IN
+WithExpr(HasBody) = bindings:WithBinding*
+WithBinding(HasName) = value:Expr
+ScopeExpr(HasBody) =
+SpawnExpr = expr:Expr
+ComptimeExpr = expr:Expr
+UnsafeExpr(HasBody) =
+ReturnExpr = value:Expr
+BreakExpr = label:Label value:Expr
+ContinueExpr = label:Label
+Label = name:Name target:NameRef
+BuiltinCall = name:NameRef generic_args:GenericArgList args:ArgList
+CallExpr = callee:Expr args:ArgList
+ArgList = args:Expr* named:NamedArg*
+NamedArg = name:NameRef value:Expr
+MethodCall = receiver:Expr name:NameRef generic_args:GenericArgList args:ArgList
+FieldExpr = receiver:Expr name:NameRef index:'INT'
+IndexExpr = receiver:Expr index:Expr#1
+TryExpr = inner:Expr
+UnwrapExpr = inner:Expr
+OptChainExpr = receiver:Expr name:NameRef generic_args:GenericArgList
+BinaryExpr = lhs:Expr rhs:Expr#1
+PrefixExpr = operand:Expr
+CastExpr = expr:Expr ty:Type
+RangeExpr =
+AssignExpr = target:Expr value:Expr#1
+MarkedExpr = var_token:'KW_VAR' own_token:'KW_OWN' inner:Expr
+FstringExpr = interpolations:FstringInterp*
+FstringInterp = expr:Expr nested:FspecInterp*
+FspecInterp = expr:Expr
+
+IdentPat(HasName) = var_token:'KW_VAR'
+WildcardPat =
+LiteralPat = minus_token:'MINUS' literal:Literal
+RangePat =
+PathPat = path:PathType
+TupleStructPat = path:PathType fields:Pat*
+StructPat = path:PathType fields:FieldPat* rest:RestPat
+FieldPat = var_token:'KW_VAR' name:NameRef pat:Pat
+TuplePat = elements:Pat*
+SlicePat = elements:Pat*
+RestPat(HasName) = var_token:'KW_VAR'
+OrPat = alternatives:Pat*
+BindAtPat(HasName) = pat:Pat
+InferredVariantPat = name:NameRef elements:Pat* fields:FieldPat*
+
+Item = FnItem | StructItem | ClassItem | EnumItem | TraitItem | ExtendItem | ConstItem | StaticItem | TypeItem | ImportItem | IncludeItem
+Member = FnItem | AssocType | AssocConst
+Stmt = LetStmt | ExprStmt | EmptyStmt | FnItem | StructItem | ClassItem | EnumItem | TraitItem | ExtendItem | ConstItem | StaticItem | TypeItem | ImportItem | IncludeItem
+Type = PathType | TupleType | ArrayType | FnType | DynType | OptionType | InferType | ParenType | QualPathType
+Expr = Literal | PathExpr | TupleExpr | ArrayExpr | RepeatExpr | ParenExpr | MapExpr | StructLit | Closure | IfExpr | MatchExpr | LoopExpr | WhileExpr | ForExpr | WithExpr | ScopeExpr | SpawnExpr | ComptimeExpr | UnsafeExpr | ReturnExpr | BreakExpr | ContinueExpr | BuiltinCall | CallExpr | MethodCall | FieldExpr | IndexExpr | TryExpr | UnwrapExpr | OptChainExpr | BinaryExpr | PrefixExpr | CastExpr | RangeExpr | AssignExpr | MarkedExpr | FstringExpr | Block | LetCond
+Pat = IdentPat | WildcardPat | LiteralPat | RangePat | PathPat | TupleStructPat | StructPat | TuplePat | SlicePat | RestPat | OrPat | BindAtPat | InferredVariantPat

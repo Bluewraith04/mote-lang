@@ -1,0 +1,20 @@
+TITLE
+    expected a type
+
+RULE
+    A type follows ":" and "->".
+
+WHY
+    The annotation is incomplete without one.
+
+WRONG
+        fn twice(x: 2) {}
+
+RIGHT
+        fn twice(x: Int) {}
+
+FIXES
+    1. Write a type name.
+
+SEE ALSO
+    E0111

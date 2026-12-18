@@ -1,0 +1,20 @@
+TITLE
+    identifier is not NFC normalized
+
+RULE
+    Identifiers are written in Unicode normalization form C.
+
+WHY
+    Two spellings of one name would look alike and name different things.
+
+WRONG
+    A name written with a letter followed by a combining accent.
+
+RIGHT
+        fn café() {}
+
+FIXES
+    1. Apply the suggested replacement.
+
+SEE ALSO
+    W0020

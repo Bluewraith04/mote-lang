@@ -29,6 +29,12 @@ pub fn is_nfc(text: &str) -> bool {
     unicode_normalization::is_nfc(text)
 }
 
+/// The text in normalization form C.
+pub fn nfc(text: &str) -> String {
+    use unicode_normalization::UnicodeNormalization;
+    text.nfc().collect()
+}
+
 /// Offsets of the line starts of one version of a file's text.
 #[derive(Debug)]
 pub struct LineIndex {

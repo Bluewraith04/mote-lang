@@ -1,0 +1,24 @@
+TITLE
+    expected an expression
+
+RULE
+    An expression follows "=", operators and "=>".
+
+WHY
+    There is no value to use.
+
+WRONG
+        fn main() {
+            let total =
+        }
+
+RIGHT
+        fn main() {
+            let total = 0
+        }
+
+FIXES
+    1. Write the missing value.
+
+SEE ALSO
+    E0110

@@ -1,0 +1,22 @@
+TITLE
+    expected an item
+
+RULE
+    A file holds items: functions, types, constants, imports and the like.
+
+WHY
+    There is no code that runs outside a function.
+
+WRONG
+        println("hello")
+
+RIGHT
+        fn main() {
+            println("hello")
+        }
+
+FIXES
+    1. Move the code into a function.
+
+SEE ALSO
+    E0100

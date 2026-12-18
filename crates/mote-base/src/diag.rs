@@ -166,6 +166,10 @@ impl Diag {
         }
     }
 
+    pub fn code(&self) -> Code {
+        self.inner.code
+    }
+
     pub fn primary(mut self, span: Span, text: impl Into<String>) -> Diag {
         self.primaries += 1;
         self.inner.primary = Label {
@@ -390,6 +394,11 @@ impl DiagSink {
         }
         self.errors += usize::from(diag.severity == Severity::Error);
         self.diagnostics.push(diag);
+    }
+
+    /// The diagnostics in the order first reported.
+    pub fn into_diagnostics(self) -> Vec<Diagnostic> {
+        self.diagnostics
     }
 
     pub fn merge(&mut self, other: DiagSink) {

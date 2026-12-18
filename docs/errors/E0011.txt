@@ -1,0 +1,27 @@
+TITLE
+    doc comment with nothing to document
+
+RULE
+    "///" documents the declaration after it; "//!" starts a file or block.
+
+WHY
+    A doc comment that documents nothing is lost from the documentation.
+
+WRONG
+        fn main() {
+            /// Says hello.
+            println("hello")
+        }
+
+RIGHT
+        /// Says hello.
+        fn main() {
+            println("hello")
+        }
+
+FIXES
+    1. Move the comment above a declaration.
+    2. Write "//" for an ordinary comment.
+
+SEE ALSO
+    E0010

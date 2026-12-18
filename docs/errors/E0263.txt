@@ -1,0 +1,20 @@
+TITLE
+    variant name must start with a capital letter
+
+RULE
+    Variant names start with a capital letter.
+
+WHY
+    ".name" on a new line continues a chain, and ".Name" names a variant.
+
+WRONG
+        enum Color { red }
+
+RIGHT
+        enum Color { Red }
+
+FIXES
+    1. Capitalize the name.
+
+SEE ALSO
+    E0100

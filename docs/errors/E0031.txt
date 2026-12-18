@@ -1,0 +1,20 @@
+TITLE
+    float suffix on integer literal
+
+RULE
+    The suffixes "f32" and "f64" go on float literals.
+
+WHY
+    A literal is an integer or a float by its digits, not by its suffix.
+
+WRONG
+        const HALF: f32 = 1f32
+
+RIGHT
+        const HALF: f32 = 1.0f32
+
+FIXES
+    1. Write a decimal point and a digit.
+
+SEE ALSO
+    W0021

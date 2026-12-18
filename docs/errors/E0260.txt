@@ -1,0 +1,24 @@
+TITLE
+    suffix on a tuple index
+
+RULE
+    A tuple index is a plain decimal number.
+
+WHY
+    The index picks a field; it has no type.
+
+WRONG
+        fn main() {
+            let first = pair.0u8
+        }
+
+RIGHT
+        fn main() {
+            let first = pair.0
+        }
+
+FIXES
+    1. Remove the suffix.
+
+SEE ALSO
+    E0031

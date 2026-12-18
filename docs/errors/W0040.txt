@@ -1,0 +1,26 @@
+TITLE
+    statement is a lone unary operand (dangling-operand)
+
+RULE
+    A new line before "-" starts a new statement.
+
+WHY
+    A subtraction split before the operator becomes two statements.
+
+WRONG
+        fn main() {
+            total
+            -tax
+        }
+
+RIGHT
+        fn main() {
+            total -
+                tax
+        }
+
+FIXES
+    1. End the first line with the operator.
+
+SEE ALSO
+    E0103

@@ -1,0 +1,21 @@
+TITLE
+    glob import is not allowed
+
+RULE
+    An import names each thing it brings in.
+
+WHY
+    A reader can tell where every name comes from.
+
+WRONG
+        import std.*
+
+RIGHT
+        import std.{fs, net}
+
+FIXES
+    1. List the names in braces.
+    2. Import the module and write it before each name.
+
+SEE ALSO
+    E0021

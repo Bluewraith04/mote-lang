@@ -1,0 +1,24 @@
+TITLE
+    expected a pattern
+
+RULE
+    "let", "for" and match arms start with a pattern.
+
+WHY
+    The pattern names what the value is bound to.
+
+WRONG
+        fn main() {
+            let = 1
+        }
+
+RIGHT
+        fn main() {
+            let one = 1
+        }
+
+FIXES
+    1. Write a name, "_" or a pattern.
+
+SEE ALSO
+    E0112
