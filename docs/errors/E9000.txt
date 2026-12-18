@@ -1,0 +1,22 @@
+TITLE
+    internal compiler error
+
+RULE
+    No input makes the compiler crash.
+
+WHY
+    A crash is a defect in the compiler, not in the program being compiled.
+
+WRONG
+    Any program that stops the compiler with this code.
+
+RIGHT
+    The same program once the defect is fixed.
+
+FIXES
+    1. Run again with MOTE_ICE_DUMP=1 to collect the files involved.
+    2. Report the output and the collected files.
+    3. Change the code near the reported place to avoid the defect.
+
+SEE ALSO
+    E9001

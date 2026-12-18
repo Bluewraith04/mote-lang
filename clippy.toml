@@ -1,0 +1,9 @@
+# Hash maps iterate in no fixed order; use IndexMap or sort the keys first.
+disallowed-methods = [
+    "std::collections::HashMap::iter",
+    "std::collections::HashMap::keys",
+    "std::collections::HashMap::values",
+    "std::collections::HashMap::drain",
+    "std::collections::HashSet::iter",
+    "std::collections::HashSet::drain",
+]

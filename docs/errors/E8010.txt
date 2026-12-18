@@ -1,0 +1,21 @@
+TITLE
+    source file larger than 4 GiB
+
+RULE
+    A source file is smaller than 4 GiB.
+
+WHY
+    Places in source text are 32-bit byte offsets.
+
+WRONG
+    A module file of 4 GiB or more. It is too large to show here.
+
+RIGHT
+    The same code split into several module files.
+
+FIXES
+    1. Split the file into modules.
+    2. Load large constant data at run time instead of writing it as source.
+
+SEE ALSO
+    E8011, E8012

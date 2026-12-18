@@ -1,0 +1,26 @@
+TITLE
+    expression nesting too deep
+
+RULE
+    Expressions nest at most 512 levels.
+
+WHY
+    The limit gives a clear error instead of a crashed compiler.
+
+WRONG
+    An expression inside 513 pairs of parentheses. It is too long to show.
+
+RIGHT
+    The same value built in steps:
+
+        fn main() {
+            let inner = 1 + 2
+            let outer = inner + 3
+        }
+
+FIXES
+    1. Move inner expressions into let bindings.
+    2. Change the program that generates the source to emit flatter code.
+
+SEE ALSO
+    E9011

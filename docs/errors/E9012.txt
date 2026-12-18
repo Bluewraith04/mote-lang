@@ -1,0 +1,22 @@
+TITLE
+    compiler limit exceeded: arena
+
+RULE
+    One compiler table holds at most 4294967294 entries.
+
+WHY
+    Entries are numbered with 32 bits, and numbers never wrap around.
+
+WRONG
+    A package with more declarations or expressions than one table can
+    number. It is too large to show.
+
+RIGHT
+    The same code split into several packages.
+
+FIXES
+    1. Split the package into smaller packages.
+    2. Change the program that generates the source to emit less code.
+
+SEE ALSO
+    E9010, E9011
