@@ -1,0 +1,21 @@
+TITLE
+    query cycle without recovery (lists the path)
+
+RULE
+    A query reads itself only through queries that all recover from cycles.
+
+WHY
+    Without a recovery value the queries of a cycle have no result, and
+    stopping with the path is better than never stopping.
+
+WRONG
+    No source should cause this. It reports a fault in the compiler.
+
+RIGHT
+    Report the source file that caused it, with the path in the message.
+
+FIXES
+    1. Report a compiler bug with the source file and the message.
+
+SEE ALSO
+    E9022

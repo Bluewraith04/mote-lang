@@ -388,6 +388,17 @@ impl DiagSink {
         self.add(diag);
     }
 
+    /// Adds a diagnostic that another sink accepted, under this sink's levels.
+    pub fn replay(&mut self, diag: &Diagnostic) {
+        let mut diag = diag.clone();
+        match self.levels.resolve(diag.code) {
+            Some(Level::Allow) => return,
+            Some(Level::Deny | Level::Forbid) => diag.severity = Severity::Error,
+            Some(Level::Warn) | None => {}
+        }
+        self.add(diag);
+    }
+
     fn add(&mut self, diag: Diagnostic) {
         if !self.seen.insert(diag.identity()) {
             return;

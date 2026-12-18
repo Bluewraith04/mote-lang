@@ -9,6 +9,7 @@ use std::sync::{Arc, OnceLock};
 use std::{env, fs, io};
 
 use crate::hash::{Fingerprint, StableHash, StableHasher};
+use crate::registry::Code;
 use crate::span::Span;
 
 /// Exit status of a compiler that hit an internal error.
@@ -17,6 +18,7 @@ pub const EXIT_CODE: i32 = 2;
 /// The payload of a panic raised by `ice!`.
 #[derive(Debug)]
 pub struct Ice {
+    pub code: Code,
     pub message: String,
     pub span: Option<Span>,
 }
@@ -38,7 +40,21 @@ macro_rules! span_ice {
 }
 
 pub fn raise(message: String, span: Option<Span>) -> ! {
-    std::panic::panic_any(Ice { message, span })
+    let code = Code::E9000;
+    std::panic::panic_any(Ice {
+        code,
+        message,
+        span,
+    })
+}
+
+/// Panics with an internal compiler error that has its own code.
+pub fn raise_code(code: Code, message: String) -> ! {
+    std::panic::panic_any(Ice {
+        code,
+        message,
+        span: None,
+    })
 }
 
 /// One query in progress on this thread.
@@ -117,9 +133,10 @@ fn message_of(payload: &(dyn Any + Send)) -> String {
 }
 
 /// The report for an internal error raised on this thread.
-fn report(message: &str, version: &str, target: &str) -> String {
+fn report(code: Code, message: &str, version: &str, target: &str) -> String {
     let mut out = format!(
-        "internal compiler error[E9000]: {message}\ncompiler: {version}\ntarget: {target}\n"
+        "internal compiler error[{}]: {message}\ncompiler: {version}\ntarget: {target}\n",
+        code.as_str()
     );
     STACK.with_borrow(|stack| {
         if let Some(frame) = stack.last() {
@@ -165,7 +182,11 @@ pub fn install_ice_hook(version: &str, target: &str) {
     std::panic::set_hook(Box::new(|info| {
         let (version, target) = BUILD.get().expect("set before the hook");
         let message = message_of(info.payload());
-        eprint!("{}", report(&message, version, target));
+        let code = info
+            .payload()
+            .downcast_ref::<Ice>()
+            .map_or(Code::E9000, |i| i.code);
+        eprint!("{}", report(code, &message, version, target));
         if DUMP.load(Relaxed) || env::var_os("MOTE_ICE_DUMP").is_some_and(|v| v == "1") {
             match dump(Path::new("target"), &message) {
                 Ok(directory) => eprintln!("note: bundle written to {}", directory.display()),

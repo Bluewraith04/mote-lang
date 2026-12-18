@@ -122,6 +122,23 @@ impl<T: StableHash> StableHash for Option<T> {
     }
 }
 
+impl<T: StableHash + ?Sized> StableHash for std::sync::Arc<T> {
+    fn stable_hash(&self, hasher: &mut StableHasher) {
+        (**self).stable_hash(hasher);
+    }
+}
+
+impl StableHash for () {
+    fn stable_hash(&self, _: &mut StableHasher) {}
+}
+
+impl<A: StableHash, B: StableHash> StableHash for (A, B) {
+    fn stable_hash(&self, hasher: &mut StableHasher) {
+        self.0.stable_hash(hasher);
+        self.1.stable_hash(hasher);
+    }
+}
+
 impl StableHash for Symbol {
     fn stable_hash(&self, hasher: &mut StableHasher) {
         self.as_str().stable_hash(hasher);
