@@ -1,0 +1,20 @@
+TITLE
+    duplicate qualifier
+
+RULE
+    Each function qualifier is written once.
+
+WHY
+    A repeated qualifier is a mistake.
+
+WRONG
+        unsafe unsafe fn poke() {}
+
+RIGHT
+        unsafe fn poke() {}
+
+FIXES
+    1. Remove the repeat.
+
+SEE ALSO
+    E0100

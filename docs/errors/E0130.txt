@@ -1,0 +1,24 @@
+TITLE
+    struct literal not allowed here (parenthesize)
+
+RULE
+    In a condition, scrutinee or iterable, "{" opens the body.
+
+WHY
+    The end of the head must be clear without knowing what the name is.
+
+WRONG
+        fn main() {
+            if origin == Point { x: 0 } {}
+        }
+
+RIGHT
+        fn main() {
+            if origin == (Point { x: 0 }) {}
+        }
+
+FIXES
+    1. Put the struct literal in parentheses.
+
+SEE ALSO
+    E0131

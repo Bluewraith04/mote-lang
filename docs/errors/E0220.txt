@@ -1,0 +1,24 @@
+TITLE
+    closure parameter or-pattern needs parentheses
+
+RULE
+    An or-pattern as a closure parameter is written in parentheses.
+
+WHY
+    "|" also ends the parameter list.
+
+WRONG
+        fn main() {
+            let f = |.Left | .Right| 1
+        }
+
+RIGHT
+        fn main() {
+            let f = |(.Left | .Right)| 1
+        }
+
+FIXES
+    1. Parenthesize the pattern.
+
+SEE ALSO
+    E0111

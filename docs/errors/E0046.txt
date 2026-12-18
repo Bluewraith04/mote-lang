@@ -1,0 +1,24 @@
+TITLE
+    nested interpolation deeper than one level
+
+RULE
+    A format spec holds braces one level deep, without a spec of their own.
+
+WHY
+    Deeper nesting cannot be read at a glance.
+
+WRONG
+        fn main() {
+            let s = f"{value:{width:2}}"
+        }
+
+RIGHT
+        fn main() {
+            let s = f"{value:{width}}"
+        }
+
+FIXES
+    1. Compute the inner value with "let".
+
+SEE ALSO
+    E0044

@@ -99,6 +99,10 @@ version = "0.1.0"
 [[package]]
 name = "mote-syntax"
 version = "0.1.0"
+dependencies = [
+ "mote-base",
+ "unicode-ident",
+]
 
 [[package]]
 name = "mote-types"
@@ -153,6 +157,12 @@ name = "tinyvec"
 version = "1.13.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "fd3ca314f692efd6c868f8408f53fe444634a845f96c028b97d35f6a1f79f0ee"
+
+[[package]]
+name = "unicode-ident"
+version = "1.0.27"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "a2c754d6c33795a1c324727428e5a7dedb5b06195f9890bdbcba760d3e246563"
 
 [[package]]
 name = "unicode-normalization"

@@ -1,0 +1,20 @@
+TITLE
+    unterminated block comment
+
+RULE
+    Every "/*" has a matching "*/". Block comments nest.
+
+WHY
+    An open comment would silently hide the rest of the file.
+
+WRONG
+        fn main() {} /* begins /* nested */
+
+RIGHT
+        fn main() {} /* begins /* nested */ ends */
+
+FIXES
+    1. Add the missing "*/".
+
+SEE ALSO
+    E0045

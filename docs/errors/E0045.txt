@@ -1,0 +1,21 @@
+TITLE
+    unterminated string literal
+
+RULE
+    A string ends with its quote, on the same line unless it is triple-quoted.
+
+WHY
+    An open string would take the rest of the file as text.
+
+WRONG
+        const NAME: String = "mote
+
+RIGHT
+        const NAME: String = "mote"
+
+FIXES
+    1. Add the closing quote.
+    2. Use triple quotes for text over several lines.
+
+SEE ALSO
+    E0010

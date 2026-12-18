@@ -1,0 +1,25 @@
+TITLE
+    "a < b > (c)" parsed as generic call
+
+RULE
+    "a<b>(c)" calls "a" with the type argument "b".
+
+WHY
+    Spaced like two comparisons, it reads as something else.
+
+WRONG
+        fn main() {
+            let x = a < b > (c)
+        }
+
+RIGHT
+        fn main() {
+            let x = a<b>(c)
+        }
+
+FIXES
+    1. Remove the spaces if a generic call is meant.
+    2. Parenthesize the comparisons if not.
+
+SEE ALSO
+    E0210

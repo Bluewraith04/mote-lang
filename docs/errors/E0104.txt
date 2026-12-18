@@ -1,0 +1,24 @@
+TITLE
+    mismatched delimiters
+
+RULE
+    Delimiters close in the reverse of the order they open.
+
+WHY
+    A wrong closer leaves two constructs without a clear end.
+
+WRONG
+        fn main() {
+            add(1, 2]
+        }
+
+RIGHT
+        fn main() {
+            add(1, 2)
+        }
+
+FIXES
+    1. Use the closer that matches the opener.
+
+SEE ALSO
+    E0102

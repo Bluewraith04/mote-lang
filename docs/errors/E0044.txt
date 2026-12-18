@@ -1,0 +1,23 @@
+TITLE
+    f-string nesting too deep
+
+RULE
+    F-strings nest at most 16 deep.
+
+WHY
+    The limit gives a clear error instead of a crashed compiler.
+
+WRONG
+    Seventeen f-strings, each inside the braces of the one before.
+
+RIGHT
+        fn main() {
+            let inner = f"{name}"
+            let outer = f"<{inner}>"
+        }
+
+FIXES
+    1. Bind an inner string with "let".
+
+SEE ALSO
+    E0046

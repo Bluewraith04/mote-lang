@@ -1,0 +1,24 @@
+TITLE
+    self parameter must come first
+
+RULE
+    "self" is the first parameter.
+
+WHY
+    A method call passes its receiver as the first argument.
+
+WRONG
+        extend Counter {
+            fn add(n: Int, self) {}
+        }
+
+RIGHT
+        extend Counter {
+            fn add(self, n: Int) {}
+        }
+
+FIXES
+    1. Move "self" to the front.
+
+SEE ALSO
+    E0252

@@ -1,0 +1,21 @@
+TITLE
+    byte order mark not at start of file
+
+RULE
+    A byte order mark is only the first bytes of a file.
+
+WHY
+    Anywhere else it is an invisible character that changes nothing a reader sees.
+
+WRONG
+    A file with a byte order mark after its first line. It cannot be shown.
+
+RIGHT
+        fn main() {}
+
+FIXES
+    1. Delete the mark.
+    2. Save the file without a byte order mark.
+
+SEE ALSO
+    E0004

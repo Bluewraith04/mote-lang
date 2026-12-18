@@ -1,0 +1,21 @@
+TITLE
+    malformed character literal
+
+RULE
+    A character literal holds exactly one character or escape.
+
+WHY
+    Longer text is a string.
+
+WRONG
+        const MARK: Char = 'ab'
+
+RIGHT
+        const MARK: String = "ab"
+
+FIXES
+    1. Keep one character.
+    2. Use double quotes for text.
+
+SEE ALSO
+    E0045

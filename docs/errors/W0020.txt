@@ -1,0 +1,20 @@
+TITLE
+    mixed-script identifier
+
+RULE
+    A name does not mix look-alike alphabets, such as Latin and Cyrillic.
+
+WHY
+    Letters that look the same make different names.
+
+WRONG
+    A Latin name holding a Cyrillic letter that looks Latin.
+
+RIGHT
+        fn pay() {}
+
+FIXES
+    1. Write the name in one alphabet.
+
+SEE ALSO
+    E0005

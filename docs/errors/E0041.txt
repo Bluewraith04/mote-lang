@@ -1,0 +1,21 @@
+TITLE
+    unknown escape sequence
+
+RULE
+    Escapes are \n \r \t \\ \' \" \0 \xNN up to 7F and \u{1 to 6 hex digits}.
+
+WHY
+    An unknown escape has no agreed value.
+
+WRONG
+        const PATH: String = "C:\qa"
+
+RIGHT
+        const PATH: String = r"C:\qa"
+
+FIXES
+    1. Write "\\" for a backslash.
+    2. Use a raw string.
+
+SEE ALSO
+    E0043

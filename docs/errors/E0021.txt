@@ -1,0 +1,20 @@
+TITLE
+    keyword name imported without "as"
+
+RULE
+    An imported name that is a keyword is given a local name with "as".
+
+WHY
+    The keyword cannot be written where the name would be used.
+
+WRONG
+        import shapes.type
+
+RIGHT
+        import shapes.type as shape_type
+
+FIXES
+    1. Add "as" and a name.
+
+SEE ALSO
+    E0100

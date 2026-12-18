@@ -1,0 +1,24 @@
+TITLE
+    missing separator or terminator
+
+RULE
+    List entries are separated by ",", and statements by a new line or ";".
+
+WHY
+    Two entries with nothing between them could also be one mistyped entry.
+
+WRONG
+        fn main() {
+            add(1 2)
+        }
+
+RIGHT
+        fn main() {
+            add(1, 2)
+        }
+
+FIXES
+    1. Add the separator.
+
+SEE ALSO
+    E0200

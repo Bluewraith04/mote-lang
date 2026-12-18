@@ -1,0 +1,25 @@
+TITLE
+    missing operator between expressions
+
+RULE
+    Two expressions on a line have an operator between them.
+
+WHY
+    The compiler does not guess which operator was meant.
+
+WRONG
+        fn main() {
+            total count
+        }
+
+RIGHT
+        fn main() {
+            total + count
+        }
+
+FIXES
+    1. Add an operator.
+    2. Put the second expression on its own line.
+
+SEE ALSO
+    E0103

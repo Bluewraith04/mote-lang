@@ -1,0 +1,23 @@
+TITLE
+    control character in source
+
+RULE
+    Control characters other than tab and line breaks are not source text.
+
+WHY
+    They are invisible, so the program would differ from what is read.
+
+WRONG
+    A file holding a control character. It cannot be shown.
+
+RIGHT
+    Write the character as an escape:
+
+        const BELL: String = "\x07"
+
+FIXES
+    1. Delete the character.
+    2. Write it as an escape inside a string.
+
+SEE ALSO
+    E0041

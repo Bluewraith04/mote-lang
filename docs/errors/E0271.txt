@@ -1,0 +1,25 @@
+TITLE
+    positional argument after a named one
+
+RULE
+    Positional arguments come before named ones.
+
+WHY
+    After a named argument the position no longer says which parameter is meant.
+
+WRONG
+        fn main() {
+            draw(width: 2, 3)
+        }
+
+RIGHT
+        fn main() {
+            draw(width: 2, height: 3)
+        }
+
+FIXES
+    1. Name the argument.
+    2. Move it before the named ones.
+
+SEE ALSO
+    E0103

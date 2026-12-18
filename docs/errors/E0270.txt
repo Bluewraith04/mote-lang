@@ -1,0 +1,25 @@
+TITLE
+    "let" condition under "||" or "!"
+
+RULE
+    "let" conditions are joined only by "&&".
+
+WHY
+    Under "||" or "!" the bound names might not exist in the body.
+
+WRONG
+        fn main() {
+            if ready || let found = next {}
+        }
+
+RIGHT
+        fn main() {
+            if ready && let found = next {}
+        }
+
+FIXES
+    1. Nest the "if".
+    2. Use "match".
+
+SEE ALSO
+    E0111

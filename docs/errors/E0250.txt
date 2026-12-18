@@ -1,0 +1,23 @@
+TITLE
+    attribute not allowed here
+
+RULE
+    "@@name" attributes come first in a file; "@name" goes on declarations,
+    statements and match arms.
+
+WHY
+    An attribute elsewhere would apply to nothing.
+
+WRONG
+        fn main() {}
+        @@allow(unused-import)
+
+RIGHT
+        @@allow(unused-import)
+        fn main() {}
+
+FIXES
+    1. Move the attribute to the top of the file.
+
+SEE ALSO
+    E0261

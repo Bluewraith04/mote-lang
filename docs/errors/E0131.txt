@@ -1,0 +1,24 @@
+TITLE
+    map literal where a block is required
+
+RULE
+    The body of "if", "fn", loops and the like is a block.
+
+WHY
+    "key: value" is a map entry, which a block does not hold.
+
+WRONG
+        fn main() {
+            if ready { total: 1 }
+        }
+
+RIGHT
+        fn main() {
+            if ready { {"total": 1} }
+        }
+
+FIXES
+    1. Wrap the map in a second pair of braces.
+
+SEE ALSO
+    E0130

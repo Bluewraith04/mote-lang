@@ -9,3 +9,11 @@ publish = false
 
 [workspace.lints.rust]
 unsafe_code = "deny"
+
+# The parser tests run thousands of parses.
+[profile.dev.package.mote-syntax]
+opt-level = 2
+
+[profile.release]
+lto = "thin"
+codegen-units = 1

@@ -1,0 +1,24 @@
+TITLE
+    range operators cannot be chained
+
+RULE
+    Ranges do not associate.
+
+WHY
+    A range has one start and one end.
+
+WRONG
+        fn main() {
+            let r = 0..5..10
+        }
+
+RIGHT
+        fn main() {
+            let r = 0..10
+        }
+
+FIXES
+    1. Use one range.
+
+SEE ALSO
+    E0210

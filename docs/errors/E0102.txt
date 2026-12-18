@@ -1,0 +1,24 @@
+TITLE
+    missing closing delimiter
+
+RULE
+    Every "(", "[", "{" and "<" of a type list is closed.
+
+WHY
+    Without the closer the end of the construct is unknown.
+
+WRONG
+        fn main() {
+            greet(name
+        }
+
+RIGHT
+        fn main() {
+            greet(name)
+        }
+
+FIXES
+    1. Add the closing delimiter.
+
+SEE ALSO
+    E0104

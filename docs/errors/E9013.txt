@@ -1,0 +1,20 @@
+TITLE
+    internal: the parser made no progress
+
+RULE
+    The parser consumes input as it runs.
+
+WHY
+    Stopping with an error is better than never stopping.
+
+WRONG
+    No source should cause this. It reports a fault in the compiler.
+
+RIGHT
+    Report the source file that caused it.
+
+FIXES
+    1. Report a compiler bug with the source file.
+
+SEE ALSO
+    E9010

@@ -1,0 +1,24 @@
+TITLE
+    visibility not allowed on this member
+
+RULE
+    Trait members and trait implementations have the trait's visibility.
+
+WHY
+    A member cannot be more or less visible than the trait that requires it.
+
+WRONG
+        trait Show {
+            pub fn show(self) -> String
+        }
+
+RIGHT
+        pub trait Show {
+            fn show(self) -> String
+        }
+
+FIXES
+    1. Remove "pub" from the member.
+
+SEE ALSO
+    E0255
