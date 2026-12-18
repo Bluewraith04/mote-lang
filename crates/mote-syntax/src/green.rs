@@ -5,7 +5,26 @@ use std::fmt;
 use std::hash::{BuildHasherDefault, Hasher};
 use std::sync::{Arc, Mutex, MutexGuard};
 
+use mote_base::{StableHash, StableHasher};
+
 use crate::kind::SyntaxKind;
+
+/// Hashes kinds, shapes and token texts; no recursion.
+impl StableHash for GreenNode {
+    fn stable_hash(&self, hasher: &mut StableHasher) {
+        let mut pending = vec![Green::Node(self.clone())];
+        while let Some(element) = pending.pop() {
+            hasher.write_u32(element.kind() as u32);
+            match element {
+                Green::Token(token) => hasher.write_bytes(token.text().as_bytes()),
+                Green::Node(node) => {
+                    hasher.write_u64(node.children().len() as u64);
+                    pending.extend(node.children().iter().rev().cloned());
+                }
+            }
+        }
+    }
+}
 
 #[derive(Debug, PartialEq, Eq, Hash)]
 struct TokenData {
@@ -31,6 +50,8 @@ impl PartialEq for GreenToken {
         Arc::ptr_eq(&self.0, &other.0) || self.0 == other.0
     }
 }
+
+impl Eq for GreenToken {}
 
 struct NodeData {
     kind: SyntaxKind,

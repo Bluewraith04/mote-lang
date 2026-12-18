@@ -16,6 +16,10 @@ pub struct Limits {
     pub layout_reentry_depth: u32,
     pub max_file_bytes: u64,
     pub arena_items: u32,
+    /// Most bytes of interned data before a database is over its limit.
+    pub interner_bytes: u64,
+    /// Parsed files whose trees are kept; `None` keeps all.
+    pub lru_files: Option<usize>,
 }
 
 impl Default for Limits {
@@ -28,6 +32,8 @@ impl Default for Limits {
             layout_reentry_depth: 64,
             max_file_bytes: u64::from(u32::MAX),
             arena_items: MAX_ITEMS,
+            interner_bytes: 4 << 30,
+            lru_files: None,
         }
     }
 }

@@ -1,0 +1,23 @@
+TITLE
+    impure query detected (debug check: result changed on recompute with identical inputs)
+
+RULE
+    The value of a query depends only on its key and on what it reads.
+
+WHY
+    The compiler reuses results. A query that depends on anything else gives
+    builds that differ from a clean build.
+
+WRONG
+    No source should cause this. It reports a fault in the compiler, found
+    while MOTE_DB_VERIFY=1 is set.
+
+RIGHT
+    Report the source files and the message, which names the query and what
+    it read.
+
+FIXES
+    1. Report a compiler bug with the source files and the message.
+
+SEE ALSO
+    E9020
