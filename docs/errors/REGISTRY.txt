@@ -1,0 +1,571 @@
+E0001 | error | syntax | invalid UTF-8 in source file | active | -
+E0002 | error | syntax | byte order mark not at start of file | active | -
+E0003 | error | syntax | bare carriage return | active | -
+E0004 | error | syntax | control character in source | active | -
+E0005 | error | syntax | identifier is not NFC normalized | active | -
+E0010 | error | syntax | unterminated block comment | active | -
+E0011 | error | syntax | doc comment with nothing to document | active | -
+E0020 | error | syntax | retired | retired | -
+E0021 | error | syntax | keyword name imported without "as" | active | -
+E0030 | error | syntax | retired | retired | -
+E0031 | error | syntax | float suffix on integer literal | active | -
+E0040 | error | syntax | malformed character literal | active | -
+E0041 | error | syntax | unknown escape sequence | active | -
+E0042 | error | syntax | multi-line string indentation error | active | -
+E0043 | error | syntax | non-ASCII byte string | active | -
+E0044 | error | syntax | f-string nesting too deep | active | -
+E0045 | error | syntax | unterminated string literal | active | -
+E0046 | error | syntax | nested interpolation deeper than one level | active | -
+E0100 | error | syntax | unexpected token | active | -
+E0101 | error | syntax | expected an item | active | -
+E0102 | error | syntax | missing closing delimiter | active | -
+E0103 | error | syntax | missing separator or terminator | active | -
+E0104 | error | syntax | mismatched delimiters | active | -
+E0110 | error | syntax | expected a type | active | -
+E0111 | error | syntax | expected a pattern | active | -
+E0112 | error | syntax | expected an expression | active | -
+E0120 | error | syntax | glob import is not allowed | active | -
+E0130 | error | syntax | struct literal not allowed here (parenthesize) | active | -
+E0131 | error | syntax | map literal where a block is required | active | -
+E0200 | error | syntax | missing operator between expressions | active | -
+E0210 | error | syntax | comparison operators cannot be chained | active | -
+E0220 | error | syntax | closure parameter or-pattern needs parentheses | active | -
+E0230 | error | syntax | call-site marker outside a call | active | -
+E0240 | error | syntax | empty tuple type; use Null | active | -
+E0250 | error | syntax | attribute not allowed here | active | -
+E0252 | error | syntax | visibility not allowed on this member | active | -
+E0253 | error | syntax | duplicate qualifier | active | -
+E0254 | error | syntax | self parameter must come first | active | -
+E0255 | error | syntax | function without a body outside a trait or include | active | -
+E0260 | error | syntax | suffix on a tuple index | active | -
+E0261 | error | syntax | statement attribute on an unsupported statement | active | -
+E0262 | error | syntax | range operators cannot be chained | active | -
+E0263 | error | syntax | variant name must start with a capital letter | active | -
+E0270 | error | syntax | "let" condition under " |  | -
+E0271 | error | syntax | positional argument after a named one | active | -
+E1001 | error | names | cannot find name | active | -
+E1002 | error | names | name is a <kind>, expected a <kind> | active | -
+E1003 | error | names | name declared twice in one scope | active | -
+E1004 | error | names | import conflicts with another name | active | -
+E1010 | error | names | directory has .mote files but no mod.mote | active | -
+E1011 | error | names | module file name is not lower snake_case | active | -
+E1012 | error | names | module names collide on a case-insensitive disk | active | -
+E1013 | error | names | both a.mote and a/mod.mote exist | active | -
+E1014 | error | names | "super" used in the root module | active | -
+E1015 | error | names | "self" used as a module in an expression | active | -
+E1016 | error | names | unknown file attribute | active | -
+E1018 | error | names | import of a module excluded by @@when | active | -
+E1020 | error | names | import path does not start with pkg, super, self, | active | -
+E1021 | error | names | import names an enum variant | active | -
+E1022 | error | names | cyclic imports | active | -
+E1030 | error | names | item is private (or not pub(pkg)) | active | -
+E1031 | error | names | re-export is more visible than its target | active | -
+E1032 | error | names | field is private | active | -
+E1033 | error | names | struct literal needs a private field | active | -
+E1034 | error | names | exported extern "C" function is not pub | active | -
+E1035 | error | names | private type in a public signature | active | -
+E1036 | error | names | struct literal of a non_exhaustive struct | active | -
+E1037 | error | names | match on a non_exhaustive enum needs a wildcard | active | -
+E1038 | error | names | pattern of a non_exhaustive struct needs ".." | active | -
+E1090 | error | names | std-only attribute used outside std | active | -
+E2001 | error | types | mismatched types | active | -
+E2002 | error | types | integer literal out of range for its type | active | -
+E2003 | error | types | float literal out of range for its type | active | -
+E2004 | error | types | operands of a binary operator have different types | active | -
+E2005 | error | types | operator not defined for this type | active | -
+E2006 | error | types | invalid cast | active | -
+E2007 | error | types | integer literal where a float is required | active | -
+E2008 | error | types | condition is not Bool | active | -
+E2009 | error | types | cannot infer type | active | -
+E2010 | error | types | closure parameter type must be annotated | active | -
+E2011 | error | types | duplicate field in literal | active | -
+E2012 | error | types | missing fields in struct literal | active | -
+E2013 | error | types | unknown field | active | -
+E2015 | error | types | tuple index out of range | active | -
+E2016 | error | types | value of a move-only type cannot be copied | active | -
+E2017 | error | types | recursive type has infinite size | active | -
+E2018 | error | types | borrow type not allowed here | active | -
+E2019 | error | types | attribute not allowed on this item | active | -
+E2020 | error | types | duplicate enum discriminant | active | -
+E2021 | error | types | explicit discriminant on enum with payloads | active | -
+E2022 | error | types | discriminant does not fit the representation type | active | -
+E2023 | error | types | "?" operand is not a Result or Option | active | -
+E2024 | error | types | "?" in a function that cannot return an error | active | -
+E2025 | error | types | "?" mixes Option and Result | active | -
+E2026 | error | types | no conversion between error types | active | -
+E2027 | error | types | "!" applied to a non-optional value | active | -
+E2028 | error | types | "??" left operand is not optional | active | -
+E2029 | error | types | "?." on a non-optional value | active | -
+E2031 | error | types | missing "var" marker on argument or receiver | active | -
+E2032 | error | types | unexpected "var" marker | active | -
+E2033 | error | types | "var" marker on an immutable or temporary place | active | -
+E2034 | error | types | missing "own" marker for move-only value | active | -
+E2036 | error | types | wrong number of arguments | active | -
+E2037 | error | types | call of a value that is not a function | active | -
+E2040 | error | types | use of a possibly unassigned variable | active | -
+E2041 | error | types | assignment to an immutable binding | active | -
+E2042 | error | types | assignment target is not a place | active | -
+E2043 | error | types | refutable pattern in an irrefutable position | active | -
+E2044 | error | types | "let else" block does not diverge | active | -
+E2045 | error | types | non-exhaustive match | active | -
+E2046 | error | types | or-pattern alternatives bind different names | active | -
+E2047 | error | types | float literal in pattern | active | -
+E2049 | error | types | pattern does not fit the matched type | active | -
+E2050 | error | types | index has the wrong type | active | -
+E2051 | error | types | constant index out of bounds | active | -
+E2052 | error | types | string cannot be indexed by integer | active | -
+E2053 | error | types | array length is not a constant USize | active | -
+E2054 | error | types | invalid array length | active | -
+E2055 | error | types | match arms have different types | active | -
+E2056 | error | types | if and else branches have different types | active | -
+E2057 | error | types | "if" without "else" has a non-Null value | active | -
+E2058 | error | types | "break" with a value outside "loop" | active | -
+E2059 | error | types | "break" or "continue" outside a loop | active | -
+E2060 | error | types | unknown loop label | active | -
+E2062 | error | types | function body does not produce its return type | active | -
+E2080 | error | types | initializer is not a constant expression | active | -
+E2081 | error | types | static cannot be mutable | active | -
+E2085 | error | types | recursive type alias | active | -
+E2090 | error | types | field default is not a constant expression | active | -
+E2091 | error | types | Weak<T> requires a class type | active | -
+E2210 | error | types | "String + String" (use "+ other.as_str()") | active | -
+E2230 | error | types | malformed format spec in a literal "f" string | active | -
+E2231 | error | types | format argument does not implement the required trait | active | -
+E2232 | error | types | wrong number of format arguments | active | -
+E2240 | error | types | float used as Map key or in Eq, TotalOrd, Hash | active | -
+E2410 | error | types | unknown literal suffix | active | -
+E2411 | error | types | user suffix starts with hex digits | active | -
+E2412 | error | types | from_literal returned an error | active | -
+E2413 | error | types | literal value cannot be a compile time constant | active | -
+E2414 | error | types | malformed @literal_suffix function | active | -
+E2415 | error | types | two types in scope declare the same suffix | active | -
+E2416 | error | types | hole not accepted by the interpolation target | active | -
+E2417 | error | types | entry not accepted by the map literal target | active | -
+E2420 | error | types | unknown parameter name in a named argument | active | -
+E2421 | error | types | parameter given twice | active | -
+E2422 | error | types | missing argument | active | -
+E2423 | error | types | default expression may suspend | active | -
+E2424 | error | types | named argument for a positional-only parameter | active | -
+E2425 | error | types | implementation parameter names differ from trait | active | -
+E2426 | error | types | default value in a trait implementation | active | -
+E2427 | error | types | named argument in a call of a function value | active | -
+E2428 | error | types | parameter without default after one with a default | active | -
+E2429 | error | types | default on a var parameter or self | active | -
+E2441 | error | types | duplicate constant key in a map literal | active | -
+E2460 | error | types | var in for pattern and var before iterable disagree | active | -
+E2461 | error | types | var pattern over a non-MutRef item | active | -
+E2465 | error | types | bound method value of a var self method | active | -
+E2500 | error | types | invalid lane count N | active | -
+E2501 | error | types | invalid lane element type | active | -
+E2502 | error | types | shuffle index out of range | active | -
+E2503 | error | types | shuffle indices are not a compile time constant | active | -
+E2504 | error | types | constant lane index out of range | active | -
+E2505 | error | types | target intrinsic used without its feature | active | -
+E2506 | error | types | bitcast between vectors of different size | active | -
+E2507 | error | types | kernel function is not lane wise (cross lane operation) | active | -
+E2508 | error | types | kernel function is not inlinable | active | -
+E2509 | error | types | bitfield widths exceed the base integer | active | -
+E2510 | error | types | bitfield value does not fit its declared field | active | -
+E2550 | error | types | type nesting too deep | active | -
+E2551 | error | types | expression nesting too deep | active | -
+E2552 | error | types | too many inference variables in one body | active | -
+E2553 | error | types | pattern matrix too large | active | -
+E2554 | error | types | inference variable occurs in its own type (cyclic) | active | -
+E2555 | error | types | a field and a method of one type share a name | active | -
+E2556 | error | types | unknown attribute | active | -
+E2557 | error | types | attribute in a position or with arguments not allowed | active | -
+E3001 | error | generics | trait not implemented for tuple of this arity | active | -
+E3002 | error | generics | generic parameter shadows an outer parameter | active | -
+E3003 | error | generics | parameter without default after one with default | active | -
+E3004 | error | generics | wrong number of generic arguments | active | -
+E3005 | error | generics | type given for const parameter or the reverse | active | -
+E3006 | error | generics | unknown "?" bound | active | -
+E3007 | error | generics | associated type binding outside bound or dyn | active | -
+E3009 | error | generics | const parameter of type float or string | active | -
+E3010 | error | generics | bound not satisfied | active | -
+E3011 | error | generics | const parameter cannot be inferred | active | -
+E3012 | error | generics | const where clause is false | active | -
+E3013 | error | generics | cycle in associated type projections | active | -
+E3020 | error | generics | operation not allowed by the bounds of T | active | -
+E3021 | error | generics | instantiation does not terminate | active | -
+E3030 | error | generics | supertrait not implemented | active | -
+E3031 | error | generics | trait default refers to associated type cycle | active | -
+E3032 | error | generics | ambiguous associated type | active | -
+E3033 | error | generics | associated type missing in extend | active | -
+E3040 | error | generics | inherent extend of a foreign type | active | -
+E3041 | error | generics | required member missing in extend | active | -
+E3042 | error | generics | member not in trait | active | -
+E3043 | error | generics | member signature differs from trait | active | -
+E3044 | error | generics | trait not in scope | active | -
+E3045 | error | generics | "pub" on a conformance member | active | -
+E3046 | error | generics | extend parameter not constrained | active | -
+E3050 | error | generics | orphan extend | active | -
+E3051 | error | generics | overlapping extend blocks | active | -
+E3052 | error | generics | trait cannot be implemented by hand | active | -
+E3053 | error | generics | overlap found when assembling the package graph | active | -
+E3060 | error | generics | ambiguous method or operator | active | -
+E3061 | error | generics | associated function needs a type | active | -
+E3062 | error | generics | no such method | active | -
+E3070 | error | generics | trait solving cycle | active | -
+E3080 | error | generics | type does not implement Display or the spec trait | active | -
+E3081 | error | generics | type cannot be iterated | active | -
+E3082 | error | generics | Drop on a Copyable struct or enum | active | -
+E3083 | error | generics | explicit call of drop | active | -
+E3084 | error | generics | "with" binding does not implement Close | active | -
+E3090 | error | generics | closure cannot coerce to fn type | active | -
+E3092 | error | generics | dyn with more than one regular trait | active | -
+E3093 | error | generics | trait not object safe (Self in signature) | active | -
+E3094 | error | generics | retired | retired | -
+E3095 | error | generics | @no_dyn method called on dyn | active | -
+E3096 | error | generics | capture of a "+ Send" fn type is not Send | active | -
+E3100 | error | generics | value is not Send | active | -
+E3110 | error | generics | trait is not derivable | active | -
+E3111 | error | generics | derive needs a conformance a field lacks | active | -
+E3112 | error | generics | derive Default on an enum without @default | active | -
+E3113 | error | generics | Display derive on an enum with a payload variant | active | -
+E3120 | error | generics | qualified path: type does not implement the trait | active | -
+E3121 | error | generics | qualified path: trait has no such associated type | active | -
+E4001 | error | memory | var place overlaps another argument of the same call | active | -
+E4002 | error | memory | place used while exclusively borrowed | active | -
+E4003 | error | memory | place modified or moved while borrowed | active | -
+E4004 | error | memory | borrowed value does not live long enough | active | -
+E4005 | error | memory | borrow stored in a place that outlives the call | active | -
+E4006 | error | memory | borrow captured, sent, or made Send | active | -
+E4010 | error | memory | use of moved value | active | -
+E4011 | error | memory | cannot move out of borrowed, element, or shared place | active | -
+E4012 | error | memory | partial move out of a type with Drop | active | -
+E4014 | error | memory | use of possibly uninitialized place | active | -
+E4015 | error | memory | shared place passed as var to a non-closed function | active | -
+E4016 | error | memory | borrow type created from a shared place | active | -
+E4017 | error | memory | value moved in a previous loop iteration | active | -
+E4020 | error | memory | owning closure mutates a captured variable | active | -
+E4030 | error | memory | self of a Drop method escapes | active | -
+E4041 | error | memory | type with drop glue allocated with Arena.alloc | active | -
+E4050 | error | memory | @borrows names an unknown parameter | active | -
+E4051 | error | memory | returned borrow is not derived from the @borrows set | active | -
+E4052 | error | memory | match guard mutates through a binding | active | -
+E4200 | error | memory | unsafe operation outside an unsafe block | active | -
+E4201 | error | memory | call to an unsafe function outside an unsafe block | active | -
+E4203 | error | memory | "unsafe" missing or misplaced on an extend | active | -
+E4204 | error | memory | address 0 cast to a pointer | active | -
+E4205 | error | memory | unsafe extend Pod on a type that is not plain data | active | -
+E4206 | error | memory | transmute between types of different size | active | -
+E4207 | error | memory | volatile access on an unsupported type | active | -
+E4208 | error | memory | two @global_allocator statics in one program | active | -
+E5001 | error | effects | suspending call in a nosuspend context (with chain) | active | -
+E5002 | error | effects | Drop.drop that may suspend | active | -
+E5003 | error | effects | extern "C" function or callback that may suspend | active | -
+E5004 | error | effects | borrow live across a suspension point is not stable | active | -
+E5005 | error | effects | @realtime violation (suspends, allocates, locks) | active | -
+E5006 | error | effects | scope in a nosuspend function | active | -
+E5007 | error | effects | spawn outside a scope | active | -
+E5010 | error | effects | atomic operation without an ordering | active | -
+E5011 | error | effects | compare_exchange failure ordering too strong | active | -
+E5012 | error | effects | ordering not valid for the operation (load, store) | active | -
+E5013 | error | effects | AtomicCell of a size the CPU has no atomic for | active | -
+E5020 | error | effects | threads or blocking calls on a single-threaded target | active | -
+E5030 | error | effects | the minimal runtime has no scheduler (spawn or threads used) | active | -
+E5101 | error | effects | invalid signature for main | active | -
+E5102 | error | effects | Result value discarded (must use) | active | -
+E5110 | error | effects | error type converted to AnyError is not Send | active | -
+E5112 | error | effects | fault function called in a nosuspend @realtime path | active | -
+E6001 | error | comptime | fault during compile time evaluation (kind shown) | active | -
+E6002 | error | comptime | comptime step limit exceeded | active | -
+E6003 | error | comptime | comptime memory limit exceeded | active | -
+E6004 | error | comptime | comptime call depth exceeded | active | -
+E6005 | error | comptime | comptime for unrolls too many bodies | active | -
+E6006 | error | comptime | embedded data exceeds the limit | active | -
+E6010 | error | comptime | cyclic constant definitions | active | -
+E6011 | error | comptime | comptime evaluation cycle between instances | active | -
+E6020 | error | comptime | operation not allowed at compile time | active | -
+E6021 | error | comptime | invalid memory operation detected at compile time | active | -
+E6022 | error | comptime | pointer address used at compile time | active | -
+E6030 | error | comptime | value cannot be embedded or used as a runtime value | active | -
+E6031 | error | comptime | borrow of non-static data in a comptime result | active | -
+E6040 | error | comptime | runtime value used in comptime code | active | -
+E6041 | error | comptime | return or break leaves a comptime block | active | -
+E6042 | error | comptime | comptime condition is not a constant Bool | active | -
+E6043 | error | comptime | break or continue under a runtime condition | active | -
+E6050 | error | comptime | reflection on a type parameter before instantiation | active | -
+E6051 | error | comptime | built-in applied to the wrong kind of type | active | -
+E6052 | error | comptime | unknown field or variant name | active | -
+E6053 | error | comptime | wrong arguments to @new_variant | active | -
+E6054 | error | comptime | a comptime string is required | active | -
+E6060 | error | comptime | @compile_error | active | -
+E6061 | error | comptime | @compile_assert failed | active | -
+E6070 | error | comptime | unknown feature name | active | -
+E6071 | error | comptime | embedded file missing or outside the package | active | -
+E6072 | error | comptime | embedded file is not valid UTF-8 | active | -
+E6080 | error | comptime | invalid @when condition | active | -
+E6081 | error | comptime | @when on an unsupported position | active | -
+E6082 | error | comptime | @when field and its initializer disagree | active | -
+E6083 | error | comptime | nested list in @meta | active | -
+E6090 | error | comptime | derive generator reported an error | active | -
+E6091 | error | comptime | derive generator is in the same package | active | -
+E6092 | error | comptime | derive function has the wrong signature or is missing | active | -
+E6093 | error | comptime | derive output does not parse | active | -
+E6095 | error | comptime | layout cycle in a comptime evaluation | active | -
+E6100 | error | comptime | @track_caller differs between trait and impl | active | -
+E6101 | error | comptime | @caller_location outside a @track_caller function | active | -
+E6102 | error | comptime | @track_caller on an extern "C" function | active | -
+E7001 | error | targets | unknown target triple | active | -
+E7002 | error | targets | module requires a capability the target lacks | active | -
+E7003 | error | targets | --cpu=native requires host == target | active | -
+E7004 | error | targets | unknown target feature | active | -
+E7005 | error | targets | output kind not supported on target | active | -
+E7006 | error | targets | key not allowed in a custom target | active | -
+E7007 | error | targets | run-time dispatch without CPU feature hook | active | -
+E7010 | error | targets | C type not supported in FFI | active | -
+E7100 | error | targets | repr attribute not allowed on this item | active | -
+E7101 | error | targets | @repr(C) on a class | active | -
+E7102 | error | targets | default-layout type used at an FFI boundary | active | -
+E7103 | error | targets | @repr(transparent) needs exactly one real field | active | -
+E7104 | error | targets | invalid alignment (not a power of two or > 4096) | active | -
+E7105 | error | targets | conflicting repr attributes | active | -
+E7106 | error | targets | repr integer type is not an integer | active | -
+E7107 | error | targets | type too large for the target | active | -
+E7108 | error | targets | unaligned pointer to packed field outside unsafe | active | -
+E7109 | error | targets | field offset violates std140/std430 | active | -
+E7201 | error | targets | unknown "{...}" placeholder in an include path | active | -
+E7202 | error | targets | explicit extension or prefix not portable | active | -
+E7203 | error | targets | unknown system library for this target | active | -
+E7204 | error | targets | include host / @host_async on a non-wasm target | active | -
+E7205 | error | targets | dynamic or system include in a wasm module | active | -
+E7206 | error | targets | include path leaves the package root or is absolute | active | -
+E7207 | error | targets | include path without "./" for dynamic/static | active | -
+E7208 | error | targets | include file not found for the target | active | -
+E7209 | error | targets | dynamic include in a static linux-musl executable | active | -
+E7210 | error | targets | "@safe" on a function with mutable pointer or var params | active | -
+E7211 | error | targets | attribute not allowed on a foreign function | active | -
+E7212 | error | targets | type not allowed at the FFI boundary | active | -
+E7213 | error | targets | slice type in a result | active | -
+E7214 | error | targets | "..." in a parameter list (use @variadic) | active | -
+E7215 | error | targets | closure used as a C callback | active | -
+E7216 | error | targets | slice or var parameter in an export | active | -
+E7217 | error | targets | class reference cast to a raw pointer | active | -
+E7220 | error | targets | generic function exported | active | -
+E7221 | error | targets | method exported | active | -
+E7222 | error | targets | export name is not a C identifier | active | -
+E7223 | error | targets | duplicate export symbol | active | -
+E7230 | error | targets | foreign symbol not found in the library | active | -
+E7231 | error | targets | conflicting declarations of one foreign symbol | active | -
+E7232 | error | targets | "link-args" needs unsafe-ok | active | -
+E7233 | error | targets | C compiler for [ffi.c] not found or failed | active | -
+E7240 | error | targets | variadic argument type needs C promotion | active | -
+E7241 | error | targets | @variadic fixed count larger than the parameter count | active | -
+E7242 | error | targets | @variadic on a function that is not a foreign declaration | active | -
+E7243 | error | targets | foreign static has a value or a type that is not ffi-safe | active | -
+E7300 | error | targets | type id collision between two distinct types | active | -
+E7301 | error | targets | user item named like a fixed runtime entry symbol | active | -
+E7302 | error | targets | by-value type has no C classification on this c_abi | active | -
+E7303 | error | targets | vector by value needs a target feature (avx, ...) | active | -
+E7304 | error | targets | path or tuple with 36 or more members | active | -
+E7350 | error | targets | linker input missing or unreadable | active | -
+E7351 | error | targets | duplicate symbol between a Mote export and C object | active | -
+E7352 | error | targets | signature failed: no identity or bad certificate | active | -
+E7353 | error | targets | notarization rejected | active | -
+E7354 | error | targets | unsupported combination of target and output option | active | -
+E7355 | error | targets | MOTE_LD set on a Tier 1 or Tier 2 target | active | -
+E7356 | error | targets | manifest-extra key conflicts with the base manifest | active | -
+E7357 | error | targets | shared memory without max-memory | active | -
+E8010 | error | tooling | source file larger than 4 GiB | active | -
+E8011 | error | tooling | source file is not valid UTF-8 | active | -
+E8012 | error | tooling | cannot read source file (I/O or path error) | active | -
+E8013 | error | tooling | file cannot be written (read-only or I/O error) | active | -
+E8100 | error | tooling | unknown key or table in mote.toml | active | -
+E8101 | error | tooling | duplicate key | active | -
+E8102 | error | tooling | wrong type for key | active | -
+E8103 | error | tooling | path leaves the package root | active | -
+E8104 | error | tooling | entry file is named mod.mote | active | -
+E8105 | error | tooling | two possible primary targets | active | -
+E8106 | error | tooling | no entry file found | active | -
+E8107 | error | tooling | emit-header on a kind without a C ABI | active | -
+E8108 | error | tooling | profile setting the target cannot honor | active | -
+E8109 | error | tooling | reserved or invalid package name | active | -
+E8110 | error | tooling | std listed as a dependency | active | -
+E8112 | error | tooling | dependency has conflicting sources | active | -
+E8113 | error | tooling | path dependency without mote.toml | active | -
+E8114 | error | tooling | path dependency name mismatch | active | -
+E8115 | error | tooling | duplicate dependency under two local names | active | -
+E8116 | error | tooling | dev dependency incompatible with dependency | active | -
+E8117 | error | tooling | unknown feature or dependency in feature array | active | -
+E8118 | error | tooling | two registries for one package name | active | -
+E8119 | error | tooling | patch does not satisfy the requirements | active | -
+E8120 | error | tooling | unsafe code in a package with unsafe-ok = false | active | -
+E8121 | error | tooling | target in [package] targets is not installed | active | -
+E8130 | error | tooling | workspace inheritance of an unset field | active | -
+E8131 | error | tooling | member is not listed by any workspace root | active | -
+E8132 | error | tooling | workspace member directory has no mote.toml | active | -
+E8133 | error | tooling | nested workspace | active | -
+E8200 | error | tooling | dependency resolution failed (derivation shown) | active | -
+E8230 | error | tooling | dependency cycle between packages | active | -
+E8260 | error | tooling | package requires a different compiler version | active | -
+E8300 | error | tooling | malformed or inconsistent mote.lock | active | -
+E8301 | error | tooling | lock file version newer than this mote | active | -
+E8302 | error | tooling | lock file would change with --locked | active | -
+E8303 | error | tooling | offline and the package is not in the store | active | -
+E8310 | error | tooling | checksum mismatch | active | -
+E8311 | error | tooling | index entry does not match archive | active | -
+E8313 | error | tooling | version removed by the registry (tombstone) | active | -
+E8320 | error | tooling | archive content rule violated | active | -
+E8321 | error | tooling | required file excluded from the archive | active | -
+E8330 | error | tooling | version bump too small for the API change | active | -
+E8340 | error | tooling | features are not additive (API shrinks) | active | -
+E8400 | error | tooling | unknown table or key in a script header | active | -
+E8401 | error | tooling | stdin script with dependencies | active | -
+E8402 | error | tooling | script imports a file beside it | active | -
+E8403 | error | tooling | script lock file needs a change | active | -
+E8404 | error | tooling | conflicting dependency requirements in a task script | active | -
+E8450 | error | tooling | registry protocol version not supported | active | -
+E8451 | error | tooling | unknown registry name | active | -
+E8460 | error | tooling | package name conflicts with an existing name | active | -
+E8461 | error | tooling | cannot remove the last owner | active | -
+E8462 | error | tooling | required package metadata missing | active | -
+E8463 | error | tooling | published package depends on an unpublishable source | active | -
+E8464 | error | tooling | credential file permissions too broad | active | -
+E8465 | error | tooling | packed sources do not check | active | -
+E8470 | error | tooling | signing key changed or signature missing | active | -
+E8471 | error | tooling | unsigned package under "require" | active | -
+E8472 | error | tooling | signature does not verify | active | -
+E8473 | error | tooling | transparency log check failed | active | -
+E8474 | error | tooling | prebuilt binary differs from the source build | active | -
+E8480 | error | tooling | no such command | active | -
+E8481 | error | tooling | alias shadows a built-in command | active | -
+E8482 | error | tooling | alias expansion too deep | active | -
+E8483 | error | tooling | installed binary name conflict | active | -
+E8484 | error | tooling | "mote exec" name matches more than one runnable | active | -
+E8485 | error | tooling | [tools] in a workspace member manifest | active | -
+E8486 | error | tooling | tool package has no binary target | active | -
+E8501 | error | tooling | Library.symbol type is not a function or pointer type | active | -
+E8600 | error | tooling | required toolchain is not installed | active | -
+E8601 | error | tooling | download failed or interrupted | active | -
+E8602 | error | tooling | archive hash or signature does not verify | active | -
+E8603 | error | tooling | installed toolchain does not match MANIFEST | active | -
+E8604 | error | tooling | unknown channel, version or key in toolchains.toml | active | -
+E8605 | error | tooling | cannot uninstall the running or default toolchain | active | -
+E8606 | error | tooling | no trusted signing key in common (reinstall needed) | active | -
+E8607 | error | tooling | file written by a newer mote | active | -
+E8608 | error | tooling | --offline given and the command needs the network | active | -
+E8610 | error | tooling | C compiler cannot target this triple | active | -
+E8611 | error | tooling | no runner for this target | active | -
+E8612 | error | tooling | no debugger found | active | -
+E8650 | error | tooling | @derive(Args) on an unsupported item | active | -
+E8651 | error | tooling | unknown @meta key for Args | active | -
+E8652 | error | tooling | two arguments share a name or short flag | active | -
+E8653 | error | tooling | positional argument after a variadic one | active | -
+E8654 | error | tooling | field type has no FromArg conformance | active | -
+E8655 | error | tooling | default value does not parse as the field type | active | -
+E8660 | error | tooling | field type has no ToJson or FromJson conformance | active | -
+E8661 | error | tooling | two fields map to the same JSON name | active | -
+E8662 | error | tooling | unknown json @meta key | active | -
+E8663 | error | tooling | json.flatten on a field that is not a struct or Map | active | -
+E8670 | error | tooling | invalid regular expression in a constant | active | -
+E8704 | error | tooling | item is read only (rename refused) | active | -
+E8705 | error | tooling | cannot format: syntax errors | active | -
+E8706 | error | tooling | refactoring not possible here (with the reason) | active | -
+E8750 | error | tooling | cannot skip a mandatory pass | active | -
+E8755 | error | tooling | item is newer than the package's "mote" range | active | -
+E8756 | error | tooling | use of an unstable std item | active | -
+E8760 | error | tooling | symbol file build id does not match the report | active | -
+E8761 | error | tooling | sanitizer runtime not found | active | -
+E8762 | error | tooling | "address" and "thread" cannot be combined | active | -
+E8763 | error | tooling | profiling is not available on this target | active | -
+E8770 | error | tooling | unknown flag or bad flag value | active | -
+E8771 | error | tooling | conflicting flags | active | -
+E8772 | error | tooling | no mote.toml found for a command that needs one | active | -
+E8773 | error | tooling | more than one program or target matches | active | -
+E8774 | error | tooling | REPL binding would keep a borrow | active | -
+E8780 | error | tooling | @test or @bench function has a wrong signature | active | -
+E8781 | error | tooling | unknown or malformed @test argument | active | -
+E9000 | error | internal | internal compiler error | active | -
+E9001 | error | internal | diagnostic emitted with unregistered code | active | -
+E9002 | error | internal | catalog template holes differ from English | active | -
+E9010 | error | internal | expression nesting too deep | active | -
+E9011 | error | internal | generic instantiation too deep | active | -
+E9012 | error | internal | compiler limit exceeded: arena | active | -
+E9013 | error | internal | internal: the parser made no progress | active | -
+E9020 | error | internal | query cycle without recovery (lists the path) | active | -
+E9021 | error | internal | query read outside a database context | active | -
+E9022 | error | internal | impure query detected (debug check: result changed on recompute with identical inputs) | active | -
+E9023 | error | internal | persisted value failed round trip (encode/decode) | active | -
+E9024 | error | internal | database memory limit exceeded (interner) | active | -
+E9030 | error | internal | formatter self check failed (file unchanged) | active | -
+E9031 | error | internal | comment would be lost (self check) | active | -
+E9040 | error | internal | runtime internal assertion (debug builds only) | active | -
+E9050 | error | internal | internal: linker error not caught by planning | active | -
+E9060 | error | internal | IR verification failed (function, pass, rule) | active | -
+E9061 | error | internal | pass run on a function of the wrong level | active | -
+E9062 | error | internal | backend lacks a catalog intrinsic for the target | active | -
+E9063 | error | internal | function exceeds the instruction limit | active | -
+E9064 | error | internal | IR decode failed (corrupt cache entry; discarded) | active | -
+E9070 | error | internal | shim failed to start the selected toolchain (OS error) | active | -
+E9071 | error | internal | toolchain directory layout violates | active | -
+E9080 | error | internal | internal error while handling a request | active | -
+E9081 | error | internal | a code action produced invalid edits (dropped) | active | -
+E9100 | error | internal | Cranelift verifier rejected generated code | active | -
+E9101 | error | internal | Cranelift failed to compile a verified function | active | -
+E9110 | error | internal | generated module failed Wasm validation | active | -
+W0001 | warning | syntax | warning promoted to error (--deny-warnings) | active | -
+W0020 | warning | syntax | mixed-script identifier | active | -
+W0021 | warning | syntax | leading zero in decimal literal | active | -
+W0030 | warning | syntax | "a < b > (c)" parsed as generic call | active | -
+W0040 | warning | syntax | statement is a lone unary operand (dangling-operand) | active | -
+W0050 | warning | syntax | requested message catalog not found | active | -
+W0310 | warning | syntax | line longer than the width (line-too-long, off by default) | active | -
+W0311 | warning | syntax | unbalanced "fmt: off/on" comment | active | -
+W0312 | warning | syntax | duplicate import removed (--fix-imports) | active | -
+W1001 | warning | names | duplicate import | active | -
+W1002 | warning | names | unused import (lint unused-import) | active | -
+W1003 | warning | names | prelude name shadowed (lint shadowed-prelude, pedantic) | active | -
+W1004 | warning | names | unnameable public type (lint unnameable-public, pedantic) | active | -
+W1005 | warning | names | module excluded on every target | active | -
+W2001 | warning | types | unreachable pattern | active | -
+W2002 | warning | types | unreachable code | active | -
+W2003 | warning | types | redundant cast | active | -
+W2004 | warning | types | literal cast changes the value | active | -
+W2200 | warning | types | "unwrap" on a value that is statically Some or Ok | active | -
+W2201 | warning | types | needless clone of a value the language copies | active | -
+W2202 | warning | types | collect into a List then iterate immediately | active | -
+W2203 | warning | types | to_string on a value that already is a String | active | -
+W2430 | warning | types | irrefutable pattern in a let condition | active | -
+W2440 | warning | types | duplicate constant element in a set literal | active | -
+W2500 | warning | types | unsafe operation has a safe equivalent | active | -
+W2502 | warning | types | manual SIMD tail loop (use the kernel) | active | -
+W2503 | warning | types | vector operation scalarized on this target (perf) | active | -
+W2504 | warning | types | feature test with identical branches | active | -
+W3001 | warning | generics | bound can never be satisfied | active | -
+W4001 | warning | memory | write after copy of the same buffer in a loop | active | -
+W4002 | warning | memory | "own" marker on a value that is not used again | active | -
+W4200 | warning | memory | unsafe block without SAFETY comment (undocumented-unsafe) | active | -
+W4201 | warning | memory | pub unsafe fn without "# Safety" (missing-safety-doc) | active | -
+W4202 | warning | memory | unsafe block with no unsafe operation (unused-unsafe) | active | -
+W5001 | warning | effects | long loop without a yield point (long-loop-no-yield) | active | -
+W5002 | warning | effects | long critical section (long-critical-section) | active | -
+W5101 | warning | effects | value of a @must_use type discarded | active | -
+W5102 | warning | effects | "unwrap" or "expect" in a function returning Result | active | -
+W5103 | warning | effects | assert with a side effect in debug_assert | active | -
+W5104 | warning | effects | handle with a fallible close held without "with" | active | -
+W6001 | warning | comptime | @compile_warn | active | -
+W7100 | warning | targets | padding in a @repr(C) struct used for upload | active | -
+W8020 | warning | tooling | persisted cache entry ignored (corrupt/stale) | active | -
+W8100 | warning | tooling | unknown lint name in [lints] | active | -
+W8101 | warning | tooling | [profile] in a workspace member ignored | active | -
+W8102 | warning | tooling | yanked version kept because it is locked | active | -
+W8103 | warning | tooling | signature verification disabled for a registry | active | -
+W8104 | warning | tooling | unused [patch] entry | active | -
+W8140 | warning | tooling | extension shadows a built-in (verbose only) | active | -
+W8141 | warning | tooling | extension directory writable by others | active | -
+W8500 | warning | tooling | "std.fs.exists" result used to guard an open (race) | active | -
+W8600 | warning | tooling | unknown MOTE_ environment variable | active | -
+W8650 | warning | tooling | regex built from a literal inside a loop | active | -
+W8651 | warning | tooling | legacy hash (MD5, SHA-1) used | active | -
+W8652 | warning | tooling | TLS certificate verification disabled | active | -
+W8700 | warning | tooling | file too large to analyze | active | -
+W8701 | warning | tooling | evaluation skipped in the editor (limit) | active | -
+W8702 | warning | tooling | file is not part of the module tree | active | -
+W8703 | warning | tooling | dependencies are not available offline | active | -
+W8750 | warning | tooling | this operation always faults (lint always-faults) | active | -
+W8751 | warning | tooling | "@inline(always)" on a recursive function | active | -
+W8755 | warning | tooling | use of a deprecated std item | active | -
+W8782 | warning | tooling | documentation link does not resolve | active | -
+W8783 | warning | tooling | public unsafe item lacks a "# Safety" section | active | -
