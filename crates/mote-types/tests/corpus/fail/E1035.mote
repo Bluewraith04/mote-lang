@@ -1,0 +1,7 @@
+struct Hidden
+
+pub fn leak() -> Hidden { //~ E1035
+    Hidden
+}
+
+fn main() {}

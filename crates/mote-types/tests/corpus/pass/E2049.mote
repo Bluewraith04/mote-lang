@@ -1,0 +1,13 @@
+struct Triple(Int, Int, Int)
+
+fn main() {
+    let Triple(first, .., last) = Triple(1, 2, 3)
+    match "a" {
+        "a" => {}
+        _ => {}
+    }
+    match -3 {
+        -5..=-1 => {}
+        _ => {}
+    }
+}

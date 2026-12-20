@@ -1,0 +1,25 @@
+TITLE
+    both a.mote and a/mod.mote exist
+
+RULE
+    A module is "a.mote" or "a/mod.mote", not both.
+
+WHY
+    One of the two would be ignored.
+
+WRONG
+        fn main() {}
+
+        // file: a.mote
+        // file: a/mod.mote
+
+RIGHT
+        fn main() {}
+
+        // file: a/mod.mote
+
+FIXES
+    1. Keep one of the two files.
+
+SEE ALSO
+    E1010

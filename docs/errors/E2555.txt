@@ -1,0 +1,36 @@
+TITLE
+    a field and a method of one type share a name
+
+RULE
+    The fields and methods of a type have different names.
+
+WHY
+    "value.name" must mean one thing.
+
+WRONG
+        struct Page {
+            title: Int
+        }
+
+        extend Page {
+            fn title(self) -> Int {
+                0
+            }
+        }
+
+RIGHT
+        struct Page {
+            title: Int
+        }
+
+        extend Page {
+            fn heading(self) -> Int {
+                self.title
+            }
+        }
+
+FIXES
+    1. Rename one of the two.
+
+SEE ALSO
+    E1003

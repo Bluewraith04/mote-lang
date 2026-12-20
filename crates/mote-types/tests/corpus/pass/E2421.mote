@@ -1,0 +1,5 @@
+fn two(a: Int, b: Int) {}
+
+fn main() {
+    two(1, b: 2)
+}

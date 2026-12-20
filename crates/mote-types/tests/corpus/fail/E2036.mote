@@ -1,0 +1,6 @@
+fn one(n: Int) {}
+
+fn main() {
+    one() //~ E2036
+    one(1, 2) //~ E2036
+}

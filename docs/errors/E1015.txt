@@ -1,0 +1,25 @@
+TITLE
+    "self" used as a module in an expression
+
+RULE
+    In an expression "self" is the receiver of a method.
+
+WHY
+    "self" names a module only in paths of imports.
+
+WRONG
+        fn take(self) {}
+
+RIGHT
+        struct Point
+
+        extend Point {
+            fn take(self) {}
+        }
+
+FIXES
+    1. Move the function into an "extend" block.
+    2. Use "pkg" or an import to name a module.
+
+SEE ALSO
+    E1001

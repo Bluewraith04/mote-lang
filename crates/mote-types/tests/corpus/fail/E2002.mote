@@ -1,0 +1,6 @@
+fn main() {
+    let a = 256u8 //~ E2002
+    let b: Int8 = -129 //~ E2002
+    let c: UInt32 = -1 //~ E2002
+    let d: Int8 = -128
+}

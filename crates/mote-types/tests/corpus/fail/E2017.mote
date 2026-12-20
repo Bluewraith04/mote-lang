@@ -1,0 +1,10 @@
+struct Node { //~ E2017
+    next: Link
+}
+
+enum Link {
+    None_
+    Some_(Node)
+}
+
+fn main() {}

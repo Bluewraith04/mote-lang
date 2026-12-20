@@ -1,0 +1,29 @@
+TITLE
+    duplicate import
+
+RULE
+    One import binds a name.
+
+WHY
+    The second import adds nothing.
+
+WRONG
+        import std.sys.exit
+        import std.sys.exit
+
+        fn main() {
+            exit(0)
+        }
+
+RIGHT
+        import std.sys.exit
+
+        fn main() {
+            exit(0)
+        }
+
+FIXES
+    1. Remove one of the imports.
+
+SEE ALSO
+    E1004, W1002

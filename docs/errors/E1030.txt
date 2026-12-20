@@ -1,0 +1,30 @@
+TITLE
+    item is private (or not pub(pkg))
+
+RULE
+    A private name is visible in its module and the modules below it.
+
+WHY
+    A module decides what others may depend on.
+
+WRONG
+        fn main() {
+            pkg.vault.open()
+        }
+
+        // file: vault.mote
+        fn open() {}
+
+RIGHT
+        fn main() {
+            pkg.vault.open()
+        }
+
+        // file: vault.mote
+        pub(pkg) fn open() {}
+
+FIXES
+    1. Mark the item "pub(pkg)" or "pub".
+
+SEE ALSO
+    E1032, E1035

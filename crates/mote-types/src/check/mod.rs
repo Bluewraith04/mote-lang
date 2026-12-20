@@ -1,0 +1,533 @@
+//! Checks one function: the context, coercions and the final pass over types.
+
+mod call;
+mod control;
+mod expr;
+mod ops;
+mod pat;
+
+use mote_base::{Code, Diag, FileId, Span, Symbol, intern};
+use mote_db::Cx;
+use mote_syntax::SyntaxNode;
+use mote_syntax::ast::{self, AstNode};
+use rustc_hash::{FxHashMap, FxHashSet};
+
+use crate::body::{Expr, ExprId, ExprKind, Literal, LocalId, LoopId, PatId, PatKind, TypedBody};
+use crate::defs::{DefMap, Entity};
+use crate::infer::{InferTable, VarKind};
+use crate::report::{error, node_span, warning};
+use crate::sig::{FnSig, item_signature};
+use crate::ty::{DefId, Ty};
+use crate::{exhaustive, flow};
+
+/// What a name in a body's scopes stands for.
+#[derive(Clone, Copy)]
+enum Entry {
+    Local(LocalId),
+    /// A block import or item; the index is into `Checker::block_imports`.
+    Entity(Entity, Option<usize>),
+}
+
+struct BlockImport {
+    name: Symbol,
+    span: Span,
+    used: bool,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum LoopKind {
+    Loop,
+    While,
+    For,
+}
+
+/// The type shared by the branches of an `if`, `match` or `loop`.
+#[derive(Clone, Copy)]
+struct Join {
+    expected: Option<Ty>,
+    found: Option<Ty>,
+    /// Whether a branch can finish.
+    reached: bool,
+}
+
+impl Join {
+    fn new(expected: Option<Ty>) -> Join {
+        Join {
+            expected,
+            found: None,
+            reached: false,
+        }
+    }
+
+    fn result(self) -> Ty {
+        match self.expected.or(self.found) {
+            Some(ty) if self.reached => ty,
+            _ => Ty::Never,
+        }
+    }
+}
+
+struct LoopInfo {
+    id: LoopId,
+    label: Option<Symbol>,
+    kind: LoopKind,
+    join: Join,
+}
+
+/// Where a value meets a type it must have.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Site {
+    /// An argument or an annotated `let`, where a `String` may be borrowed.
+    Borrow,
+    Plain,
+}
+
+pub(crate) struct Checker<'a, 'db> {
+    cx: &'a Cx<'db>,
+    map: &'a DefMap,
+    module: usize,
+    file: FileId,
+    /// The type of `Self`, in a function of an `extend` block.
+    owner: Option<DefId>,
+    body: TypedBody,
+    table: InferTable,
+    diags: Vec<Diag>,
+    used: Vec<u32>,
+    scope: Vec<(Symbol, Entry)>,
+    block_imports: Vec<BlockImport>,
+    ret: Ty,
+    loops: Vec<LoopInfo>,
+    next_loop: LoopId,
+    depth: u32,
+    /// Whether the nesting limit was reported.
+    too_deep: bool,
+    /// Integer literals under a minus sign.
+    negated: FxHashSet<ExprId>,
+    /// The method calls a `var` or `own` marker applies to, by position.
+    marked: FxHashMap<u32, call::Marker>,
+}
+
+/// The body of a function and what it took to check it.
+pub(crate) struct Checked {
+    pub body: TypedBody,
+    pub diags: Vec<Diag>,
+    pub imports: Vec<u32>,
+}
+
+pub(crate) fn check_function(cx: &Cx<'_>, map: &DefMap, def: DefId, root: SyntaxNode) -> Checked {
+    let data = map.def(def);
+    let signature = item_signature(cx, def);
+    let mut checker = Checker {
+        cx,
+        map,
+        module: data.map_or(0, |d| d.module),
+        file: data.map_or(FileId::from_u32(0), |d| map.modules[d.module].file),
+        owner: data.and_then(|d| d.owner),
+        body: TypedBody::default(),
+        table: InferTable::default(),
+        diags: Vec::new(),
+        used: Vec::new(),
+        scope: Vec::new(),
+        block_imports: Vec::new(),
+        ret: Ty::Error,
+        loops: Vec::new(),
+        next_loop: 0,
+        depth: 0,
+        too_deep: false,
+        negated: FxHashSet::default(),
+        marked: FxHashMap::default(),
+    };
+    if let (Some(function), Some(signature)) = (ast::FnItem::cast(root), signature.as_fn()) {
+        // What a generic function means is unknown.
+        if function.generic_params().is_none() {
+            checker.function(&function, signature);
+        }
+    }
+    checker.finish()
+}
+
+use mote_syntax::ast::HasBody;
+use mote_syntax::ast::HasGenericParams;
+use mote_syntax::ast::HasName;
+
+impl Checker<'_, '_> {
+    fn function(&mut self, function: &ast::FnItem, signature: &FnSig) {
+        self.ret = signature.ret;
+        let list = function.params();
+        let written: Vec<ast::Param> = list.iter().flat_map(|l| l.params()).collect();
+
+        // Defaults see the items of the module, not the parameters.
+        for (at, (param, sig)) in written.iter().zip(&signature.params).enumerate() {
+            let Some(value) = param.default().and_then(|d| d.value()) else {
+                continue;
+            };
+            let id = self.expr(&value, Some(sig.ty));
+            let id = self.coerce(id, sig.ty, Site::Borrow);
+            self.body.defaults.push((at as u32, id));
+        }
+
+        if let Some((convention, ty)) = signature.receiver
+            && let Some(own) = list.as_ref().and_then(|l| l.self_param())
+        {
+            let span = self.span(own.syntax());
+            let mutable = convention != crate::sig::Convention::Read;
+            let local = self.local(intern("self"), ty, mutable, span);
+            self.body.params.push(local);
+            self.scope.push((intern("self"), Entry::Local(local)));
+        }
+        for (param, sig) in written.iter().zip(&signature.params) {
+            let span = param
+                .name()
+                .map_or_else(|| self.span(param.syntax()), |n| self.span(n.syntax()));
+            let mutable = sig.convention != crate::sig::Convention::Read;
+            let local = self.local(sig.name, sig.ty, mutable, span);
+            self.body.params.push(local);
+            self.scope.push((sig.name, Entry::Local(local)));
+        }
+
+        let Some(block) = function.body() else {
+            return;
+        };
+        let ret = self.ret;
+        let root = self.block(&block, Some(ret));
+        self.body.root = root;
+        let found = self.table.resolve(self.body.expr(root).ty);
+        let has_tail = matches!(
+            self.body.expr(root).kind,
+            ExprKind::Block { tail: Some(_), .. }
+        );
+        if has_tail {
+            self.coerce(root, ret, Site::Plain);
+        } else if !matches!(found, Ty::Never | Ty::Error) && !self.table.unify(ret, found) {
+            let span = function
+                .ret_type()
+                .map_or_else(|| self.span(block.syntax()), |r| self.span(r.syntax()));
+            let name = self.name_of_ty(ret);
+            self.report(
+                Code::E2062,
+                span,
+                format!("the body falls off the end without a `{name}`"),
+                "A function with a return type ends in a value of it or never ends.",
+                "end with an expression or a `return`",
+            );
+        }
+    }
+
+    fn span(&self, node: &SyntaxNode) -> Span {
+        node_span(self.file, node)
+    }
+
+    fn report(
+        &mut self,
+        code: Code,
+        span: Span,
+        message: impl Into<String>,
+        rule: &str,
+        help: impl Into<String>,
+    ) {
+        self.diags.push(error(code, span, message, rule, help));
+    }
+
+    fn warn(
+        &mut self,
+        code: Code,
+        span: Span,
+        message: impl Into<String>,
+        rule: &str,
+        help: impl Into<String>,
+    ) {
+        self.diags.push(warning(code, span, message, rule, help));
+    }
+
+    fn unsupported(&mut self, span: Span, what: &str) {
+        self.diags.push(crate::report::unsupported(span, what));
+    }
+
+    fn local(&mut self, name: Symbol, ty: Ty, mutable: bool, span: Span) -> LocalId {
+        self.body.locals.push(crate::body::Local {
+            name,
+            ty,
+            mutable,
+            deferred: false,
+            span,
+        });
+        self.body.locals.len() as u32 - 1
+    }
+
+    fn push(&mut self, ty: Ty, span: Span, kind: ExprKind) -> ExprId {
+        self.body.exprs.push(Expr { ty, span, kind });
+        self.body.exprs.len() as u32 - 1
+    }
+
+    fn poison(&mut self, span: Span) -> ExprId {
+        self.push(Ty::Error, span, ExprKind::Error)
+    }
+
+    fn ty_of(&self, id: ExprId) -> Ty {
+        self.table.resolve(self.body.expr(id).ty)
+    }
+
+    fn name_of_ty(&self, ty: Ty) -> String {
+        match self.table.resolve(ty) {
+            Ty::Null => "Null".into(),
+            Ty::Never => "Never".into(),
+            Ty::Bool => "Bool".into(),
+            Ty::Char => "Char".into(),
+            Ty::Int(int) => int.name().into(),
+            Ty::Float(crate::ty::FloatTy::F32) => "Float32".into(),
+            Ty::Float(crate::ty::FloatTy::F64) => "Float".into(),
+            Ty::String => "String".into(),
+            Ty::StrSlice => "StrSlice".into(),
+            Ty::Adt(def) => self
+                .map
+                .def(def)
+                .map_or_else(|| "?".into(), |d| d.name.to_string()),
+            var @ Ty::Var(_) => match self.table.kind(var) {
+                Some(VarKind::Int) => "{integer}".into(),
+                Some(VarKind::Float) => "{float}".into(),
+                _ => "_".into(),
+            },
+            Ty::Error => "{unknown}".into(),
+        }
+    }
+
+    /// Requires the value `id` to have the type `expected`.
+    fn coerce(&mut self, id: ExprId, expected: Ty, site: Site) -> ExprId {
+        self.coerce_as(id, expected, site, Code::E2001, "mismatched types")
+    }
+
+    fn coerce_as(
+        &mut self,
+        id: ExprId,
+        expected: Ty,
+        site: Site,
+        code: Code,
+        message: &str,
+    ) -> ExprId {
+        let found = self.ty_of(id);
+        let expected = self.table.resolve(expected);
+        if found == Ty::Never {
+            return id;
+        }
+        if site == Site::Borrow && expected == Ty::StrSlice && found == Ty::String {
+            let span = self.body.expr(id).span;
+            return self.push(Ty::StrSlice, span, ExprKind::Borrow(id));
+        }
+        if !self.table.unify(expected, found) {
+            self.mismatch(id, expected, found, code, message);
+        }
+        id
+    }
+
+    /// The expression that gives the value of `id`: a block is not what is
+    /// wrong, the expression it ends in is.
+    fn value_of(&self, mut id: ExprId) -> ExprId {
+        while let ExprKind::Block {
+            tail: Some(tail), ..
+        } = self.body.expr(id).kind
+        {
+            id = tail;
+        }
+        id
+    }
+
+    fn value_span(&self, id: ExprId) -> Span {
+        self.body.expr(self.value_of(id)).span
+    }
+
+    fn mismatch(&mut self, id: ExprId, expected: Ty, found: Ty, code: Code, message: &str) {
+        let id = self.value_of(id);
+        let span = self.body.expr(id).span;
+        let integer = self.table.kind(found) == Some(VarKind::Int)
+            || matches!(self.body.expr(id).kind, ExprKind::Literal(Literal::Int(_)));
+        let float = matches!(self.table.resolve(expected), Ty::Float(_))
+            || self.table.kind(expected) == Some(VarKind::Float);
+        if float && integer {
+            let mut diag = error(
+                Code::E2007,
+                span,
+                "an integer literal cannot be a float",
+                "An integer literal never takes a float type.",
+                "write the number with a decimal point",
+            );
+            if let ExprKind::Literal(Literal::Int(value)) = self.body.expr(id).kind {
+                diag = diag.suggest_machine(span, "write a float", format!("{value}.0"));
+            }
+            self.diags.push(diag);
+            return;
+        }
+        let (expected, found) = (self.name_of_ty(expected), self.name_of_ty(found));
+        self.report(
+            code,
+            span,
+            format!("{message}: expected `{expected}`, found `{found}`"),
+            "There are no implicit conversions between types.",
+            format!("give a `{expected}` here, converting with `as` if needed"),
+        );
+    }
+
+    /// Adds a branch to a join.
+    fn branch(&mut self, join: &mut Join, value: &ast::Expr, code: Code) -> ExprId {
+        let hint = join.expected.or(join.found);
+        let id = self.expr(value, hint);
+        self.join(join, id, code)
+    }
+
+    fn join(&mut self, join: &mut Join, id: ExprId, code: Code) -> ExprId {
+        let found = self.ty_of(id);
+        if found != Ty::Never {
+            join.reached = true;
+        }
+        if let Some(expected) = join.expected {
+            return self.coerce(id, expected, Site::Plain);
+        }
+        if found == Ty::Never {
+            return id;
+        }
+        match join.found {
+            None => join.found = Some(found),
+            Some(first) => {
+                return self.coerce_as(id, first, Site::Plain, code, "branches differ");
+            }
+        }
+        id
+    }
+
+    fn finish(mut self) -> Checked {
+        self.write_back();
+        self.check_literals();
+        let mut body = std::mem::take(&mut self.body);
+        let clean = !self
+            .diags
+            .iter()
+            .any(|d| d.code().info().severity == mote_base::Severity::Error);
+        exhaustive::check(self.cx, self.map, &body, &mut self.diags);
+        if clean {
+            flow::check(&body, &mut self.diags);
+        }
+        body.params.shrink_to_fit();
+        self.used.sort_unstable();
+        self.used.dedup();
+        Checked {
+            body,
+            diags: self.diags,
+            imports: self.used,
+        }
+    }
+
+    /// Replaces every variable by its type.
+    fn write_back(&mut self) {
+        let mut unknown: Option<Span> = None;
+        let mut settle = |table: &InferTable, ty: &mut Ty, span: Span| {
+            let mut found = table.default_of(*ty);
+            if let Ty::Var(_) = found {
+                if unknown.is_none_or(|first| span.lo() < first.lo()) {
+                    unknown = Some(span);
+                }
+                found = Ty::Error;
+            }
+            *ty = found;
+        };
+        for local in &mut self.body.locals {
+            settle(&self.table, &mut local.ty, local.span);
+        }
+        for pat in &mut self.body.pats {
+            settle(&self.table, &mut pat.ty, pat.span);
+        }
+        for expr in &mut self.body.exprs {
+            settle(&self.table, &mut expr.ty, expr.span);
+        }
+        // Another error usually explains an unknown type.
+        if let Some(span) = unknown
+            && self.diags.is_empty()
+        {
+            self.report(
+                Code::E2009,
+                span,
+                "cannot infer the type",
+                "Local types are inferred from their use in the function.",
+                "write the type",
+            );
+        }
+    }
+
+    fn check_literals(&mut self) {
+        let mut found: Vec<(Code, Span, String)> = Vec::new();
+        let mut casts: Vec<(Code, Span, String)> = Vec::new();
+        for (id, expr) in self.body.exprs.iter().enumerate() {
+            match (&expr.kind, expr.ty) {
+                (ExprKind::Literal(Literal::Int(value)), Ty::Int(int))
+                    if !int.holds(*value, self.negated.contains(&(id as u32))) =>
+                {
+                    let sign = if self.negated.contains(&(id as u32)) {
+                        "-"
+                    } else {
+                        ""
+                    };
+                    let name = int.name();
+                    found.push((
+                        Code::E2002,
+                        expr.span,
+                        format!("`{sign}{value}` does not fit `{name}`"),
+                    ));
+                }
+                (ExprKind::Cast(operand), target) => {
+                    let operand = self.body.expr(*operand);
+                    if operand.ty == target && target != Ty::Error {
+                        casts.push((Code::W2003, expr.span, "this cast changes nothing".into()));
+                    } else if let (ExprKind::Literal(Literal::Int(value)), Ty::Int(int)) =
+                        (&operand.kind, target)
+                        && !int.holds(*value, false)
+                    {
+                        casts.push((
+                            Code::W2004,
+                            expr.span,
+                            format!("casting `{value}` to `{}` changes its value", int.name()),
+                        ));
+                    }
+                }
+                _ => {}
+            }
+        }
+        for pat in &self.body.pats {
+            let PatKind::Range { low, high, .. } = &pat.kind else {
+                continue;
+            };
+            let Ty::Int(int) = pat.ty else {
+                continue;
+            };
+            for bound in [low, high].into_iter().flatten() {
+                if !int.holds(bound.magnitude, bound.negative) {
+                    found.push((
+                        Code::E2002,
+                        pat.span,
+                        format!("this value does not fit `{}`", int.name()),
+                    ));
+                }
+            }
+        }
+        for (code, span, message) in found {
+            self.report(
+                code,
+                span,
+                message,
+                "A literal fits its type.",
+                "use a wider type or a smaller number",
+            );
+        }
+        for (code, span, message) in casts {
+            self.warn(
+                code,
+                span,
+                message,
+                "A cast converts a value to another type.",
+                "remove the cast or write the value you mean",
+            );
+        }
+    }
+
+    fn pat_id(&mut self, ty: Ty, span: Span, kind: PatKind) -> PatId {
+        self.body.pats.push(crate::body::Pat { ty, span, kind });
+        self.body.pats.len() as u32 - 1
+    }
+}

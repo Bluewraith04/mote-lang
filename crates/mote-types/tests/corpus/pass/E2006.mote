@@ -1,0 +1,11 @@
+enum Color {
+    Red
+}
+
+fn main() {
+    let a = true as Int
+    let b = Color.Red as Int32
+    let c = 'a' as UInt32
+    let d = 1.5 as Int
+    let e = 65u8 as Char
+}

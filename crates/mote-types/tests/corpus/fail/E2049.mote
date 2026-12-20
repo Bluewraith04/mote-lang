@@ -1,0 +1,10 @@
+struct Pair(Int, Int)
+
+fn main() {
+    match 1 {
+        true => {} //~ E2049
+        5..=1 => {} //~ E2049
+        _ => {}
+    }
+    let Pair(a) = Pair(1, 2) //~ E2049
+}

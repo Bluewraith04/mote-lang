@@ -1,0 +1,28 @@
+TITLE
+    missing argument
+
+RULE
+    A parameter without a default is given.
+
+WHY
+    It has no value of its own.
+
+WRONG
+        fn two(a: Int, b: Int = 0) {}
+
+        fn main() {
+            two(b: 1)
+        }
+
+RIGHT
+        fn two(a: Int, b: Int = 0) {}
+
+        fn main() {
+            two(a: 1)
+        }
+
+FIXES
+    1. Pass the argument.
+
+SEE ALSO
+    E2036

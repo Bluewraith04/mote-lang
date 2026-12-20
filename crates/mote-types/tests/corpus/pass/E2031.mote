@@ -1,0 +1,6 @@
+fn bump(var n: Int) {}
+
+fn main() {
+    var total = 0
+    bump(var total)
+}

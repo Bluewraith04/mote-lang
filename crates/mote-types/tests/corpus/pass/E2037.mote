@@ -1,0 +1,5 @@
+struct Id(Int)
+
+fn main() {
+    let id = Id(1)
+}

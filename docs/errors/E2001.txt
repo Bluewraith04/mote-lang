@@ -1,0 +1,25 @@
+TITLE
+    mismatched types
+
+RULE
+    A value has the type that its place asks for.
+
+WHY
+    There are no implicit conversions between types.
+
+WRONG
+        fn main() {
+            let flag: Bool = 1
+        }
+
+RIGHT
+        fn main() {
+            let flag: Bool = 1 != 0
+        }
+
+FIXES
+    1. Give a value of the expected type.
+    2. Convert with "as" where a cast exists.
+
+SEE ALSO
+    E2004, E2006

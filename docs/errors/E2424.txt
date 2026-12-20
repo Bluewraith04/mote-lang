@@ -1,0 +1,28 @@
+TITLE
+    named argument for a positional-only parameter
+
+RULE
+    A parameter starting with "_" is passed by position only.
+
+WHY
+    Its name is not part of what callers may rely on.
+
+WRONG
+        fn one(_count: Int) {}
+
+        fn main() {
+            one(_count: 1)
+        }
+
+RIGHT
+        fn one(_count: Int) {}
+
+        fn main() {
+            one(1)
+        }
+
+FIXES
+    1. Remove the name.
+
+SEE ALSO
+    E2420

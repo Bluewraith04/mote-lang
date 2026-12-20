@@ -1,0 +1,24 @@
+TITLE
+    initializer is not a constant expression
+
+RULE
+    A discriminant is an integer literal, possibly negated.
+
+WHY
+    The number is part of the type and is read from the declaration.
+
+WRONG
+        enum Code {
+            First = 1 + 1
+        }
+
+RIGHT
+        enum Code {
+            First = 2
+        }
+
+FIXES
+    1. Write the number.
+
+SEE ALSO
+    E2022

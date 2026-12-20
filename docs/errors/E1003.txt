@@ -1,0 +1,24 @@
+TITLE
+    name declared twice in one scope
+
+RULE
+    A scope has one namespace.
+
+WHY
+    A use of the name would not say which declaration it means.
+
+WRONG
+        struct Item
+
+        fn Item() {}
+
+RIGHT
+        struct Item
+
+        fn make_item() {}
+
+FIXES
+    1. Rename one of the two.
+
+SEE ALSO
+    E1004

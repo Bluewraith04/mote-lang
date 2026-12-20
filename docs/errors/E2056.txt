@@ -1,0 +1,24 @@
+TITLE
+    if and else branches have different types
+
+RULE
+    Every branch of an "if" has the same type.
+
+WHY
+    The "if" is one value with one type.
+
+WRONG
+        fn pick(flag: Bool) {
+            let n = if flag { 1 } else { false }
+        }
+
+RIGHT
+        fn pick(flag: Bool) {
+            let n = if flag { 1 } else { 0 }
+        }
+
+FIXES
+    1. Make the branches agree.
+
+SEE ALSO
+    E2055, E2057

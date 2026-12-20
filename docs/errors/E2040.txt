@@ -1,0 +1,34 @@
+TITLE
+    use of a possibly unassigned variable
+
+RULE
+    A binding is assigned on every path before it is read.
+
+WHY
+    Reading it would read memory that holds nothing.
+
+WRONG
+        fn pick(flag: Bool) -> Int {
+            let n: Int
+            if flag {
+                n = 1
+            }
+            n
+        }
+
+RIGHT
+        fn pick(flag: Bool) -> Int {
+            let n: Int
+            if flag {
+                n = 1
+            } else {
+                n = 2
+            }
+            n
+        }
+
+FIXES
+    1. Assign it on each path.
+
+SEE ALSO
+    E2041

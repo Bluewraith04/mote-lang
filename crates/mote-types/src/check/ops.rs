@@ -1,0 +1,396 @@
+//! Operators, assignment, places and casts.
+
+use mote_base::{Code, Span};
+use mote_syntax::ast::{self, AstNode};
+use mote_syntax::{SyntaxElement, SyntaxNode, SyntaxToken};
+
+use super::{Checker, Site};
+use crate::body::{BinaryOp, ExprId, ExprKind, Literal, UnaryOp};
+use crate::infer::VarKind;
+use crate::lower::TypeScope;
+use crate::ty::{DefKind, Ty};
+
+/// The kind of value an operator looks at.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Class {
+    Signed,
+    Unsigned,
+    Float,
+    Bool,
+    Char,
+    Text,
+    Other,
+    /// Reported, or not known.
+    Unknown,
+}
+
+impl Class {
+    fn integer(self) -> bool {
+        matches!(self, Class::Signed | Class::Unsigned)
+    }
+}
+
+/// Whether a place can be changed.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum Place {
+    Mutable,
+    /// The root binding cannot change.
+    Immutable(crate::body::LocalId),
+    Temporary,
+}
+
+/// The operator token of a node.
+fn operator(node: &SyntaxNode) -> Option<SyntaxToken> {
+    node.children_with_tokens()
+        .filter_map(SyntaxElement::into_token)
+        .find(|t| {
+            let text = t.text();
+            !text.trim().is_empty() && !text.starts_with('/')
+                || text.starts_with("/=")
+                || text == "/"
+        })
+}
+
+fn binary_op(text: &str) -> Option<BinaryOp> {
+    Some(match text {
+        "+" => BinaryOp::Add,
+        "-" => BinaryOp::Subtract,
+        "*" => BinaryOp::Multiply,
+        "/" => BinaryOp::Divide,
+        "%" => BinaryOp::Remainder,
+        "&" => BinaryOp::BitAnd,
+        "|" => BinaryOp::BitOr,
+        "^" => BinaryOp::BitXor,
+        "<<" => BinaryOp::ShiftLeft,
+        ">>" => BinaryOp::ShiftRight,
+        "==" => BinaryOp::Equal,
+        "!=" => BinaryOp::NotEqual,
+        "<" => BinaryOp::Less,
+        "<=" => BinaryOp::LessEqual,
+        ">" => BinaryOp::Greater,
+        ">=" => BinaryOp::GreaterEqual,
+        "&&" => BinaryOp::And,
+        "||" => BinaryOp::Or,
+        _ => return None,
+    })
+}
+
+impl Checker<'_, '_> {
+    fn class(&self, ty: Ty) -> Class {
+        match self.table.resolve(ty) {
+            Ty::Int(int) if int.signed() => Class::Signed,
+            Ty::Int(_) => Class::Unsigned,
+            Ty::Float(_) => Class::Float,
+            Ty::Bool => Class::Bool,
+            Ty::Char => Class::Char,
+            Ty::String | Ty::StrSlice => Class::Text,
+            var @ Ty::Var(_) => match self.table.kind(var) {
+                Some(VarKind::Int) => Class::Signed,
+                Some(VarKind::Float) => Class::Float,
+                _ => Class::Unknown,
+            },
+            Ty::Error | Ty::Never => Class::Unknown,
+            Ty::Null | Ty::Adt(_) => Class::Other,
+        }
+    }
+
+    fn undefined(&mut self, op: &str, ty: Ty, span: Span, help: &str) {
+        let name = self.name_of_ty(ty);
+        self.report(
+            Code::E2005,
+            span,
+            format!("`{op}` is not defined for `{name}`"),
+            "Operators work on the built-in number, character and boolean types.",
+            help,
+        );
+    }
+
+    pub(super) fn prefix(
+        &mut self,
+        prefix: &ast::PrefixExpr,
+        span: Span,
+        expected: Option<Ty>,
+    ) -> ExprId {
+        let (Some(token), Some(operand)) = (operator(prefix.syntax()), prefix.operand()) else {
+            return self.poison(span);
+        };
+        let id = self.expr(&operand, expected);
+        let ty = self.ty_of(id);
+        let class = self.class(ty);
+        let (op, fits) = match token.text() {
+            "-" => (
+                UnaryOp::Negate,
+                matches!(class, Class::Signed | Class::Float),
+            ),
+            "!" => (UnaryOp::Not, class == Class::Bool),
+            _ => (UnaryOp::BitNot, class.integer()),
+        };
+        if op == UnaryOp::Negate
+            && matches!(self.body.expr(id).kind, ExprKind::Literal(Literal::Int(_)))
+            && !self.negated.insert(id)
+        {
+            self.negated.remove(&id);
+        }
+        if !fits && class != Class::Unknown {
+            let help = match op {
+                UnaryOp::Not if class.integer() => "use `~` to flip the bits",
+                _ => "use an operand of a fitting type",
+            };
+            self.negated.remove(&id);
+            self.undefined(token.text(), ty, span, help);
+            return self.poison(span);
+        }
+        self.push(ty, span, ExprKind::Unary { op, operand: id })
+    }
+
+    pub(super) fn binary(
+        &mut self,
+        binary: &ast::BinaryExpr,
+        span: Span,
+        expected: Option<Ty>,
+    ) -> ExprId {
+        let (Some(token), Some(lhs), Some(rhs)) =
+            (operator(binary.syntax()), binary.lhs(), binary.rhs())
+        else {
+            return self.poison(span);
+        };
+        let text = token.text().to_string();
+        let Some(op) = binary_op(&text) else {
+            self.expr(&lhs, None);
+            self.expr(&rhs, None);
+            self.unsupported(span, "optional values");
+            return self.poison(span);
+        };
+        if matches!(op, BinaryOp::And | BinaryOp::Or) {
+            let side = |this: &mut Self, value: &ast::Expr| {
+                let id = this.expr(value, Some(Ty::Bool));
+                this.coerce_as(id, Ty::Bool, Site::Plain, Code::E2008, "not a condition")
+            };
+            let lhs = side(self, &lhs);
+            let rhs = side(self, &rhs);
+            return self.push(Ty::Bool, span, ExprKind::Binary { op, lhs, rhs });
+        }
+        let compares = matches!(
+            op,
+            BinaryOp::Equal
+                | BinaryOp::NotEqual
+                | BinaryOp::Less
+                | BinaryOp::LessEqual
+                | BinaryOp::Greater
+                | BinaryOp::GreaterEqual
+        );
+        let hint = expected.filter(|_| !compares);
+        let left = self.expr(&lhs, hint);
+        let left_ty = self.ty_of(left);
+        let (right, result) = self.operands(op, &text, left, left_ty, &rhs, span);
+        let result = if compares && result != Ty::Error {
+            Ty::Bool
+        } else {
+            result
+        };
+        let kind = ExprKind::Binary {
+            op,
+            lhs: left,
+            rhs: right,
+        };
+        self.push(result, span, kind)
+    }
+
+    /// Checks the right operand against the left and the operator against
+    /// both. Gives the operand and the type computed in.
+    fn operands(
+        &mut self,
+        op: BinaryOp,
+        text: &str,
+        left: ExprId,
+        left_ty: Ty,
+        rhs: &ast::Expr,
+        span: Span,
+    ) -> (ExprId, Ty) {
+        use BinaryOp as B;
+        if matches!(op, B::ShiftLeft | B::ShiftRight) {
+            let right = self.expr(rhs, None);
+            let right_ty = self.ty_of(right);
+            for (ty, class) in [
+                (left_ty, self.class(left_ty)),
+                (right_ty, self.class(right_ty)),
+            ] {
+                if !class.integer() && class != Class::Unknown {
+                    self.undefined(text, ty, span, "shift integers");
+                    return (right, Ty::Error);
+                }
+            }
+            return (right, left_ty);
+        }
+        let right = self.expr(rhs, Some(left_ty));
+        let right_ty = self.ty_of(right);
+        if right_ty != Ty::Never && !self.table.unify(left_ty, right_ty) {
+            // A literal of the other class has its own message.
+            let literal = [(left, right_ty), (right, left_ty)]
+                .into_iter()
+                .find(|&(id, other)| {
+                    matches!(self.body.expr(id).kind, ExprKind::Literal(Literal::Int(_)))
+                        && self.class(other) == Class::Float
+                });
+            if let Some((id, other)) = literal {
+                let found = self.ty_of(id);
+                self.mismatch(id, other, found, Code::E2004, "operands differ");
+            } else {
+                let (a, b) = (self.name_of_ty(left_ty), self.name_of_ty(right_ty));
+                self.report(
+                    Code::E2004,
+                    span,
+                    format!("the operands of `{text}` are `{a}` and `{b}`"),
+                    "Both operands of an operator have the same type.",
+                    format!("cast one side, as in `value as {a}`"),
+                );
+            }
+            return (right, Ty::Error);
+        }
+        let class = self.class(left_ty);
+        if class == Class::Unknown {
+            return (right, self.table.resolve(left_ty));
+        }
+        let fits = match op {
+            B::Add | B::Subtract | B::Multiply | B::Divide | B::Remainder => {
+                class.integer() || class == Class::Float
+            }
+            B::BitAnd | B::BitOr | B::BitXor => class.integer() || class == Class::Bool,
+            B::Equal | B::NotEqual => {
+                class.integer() || matches!(class, Class::Float | Class::Bool | Class::Char)
+            }
+            _ => class.integer() || matches!(class, Class::Float | Class::Bool | Class::Char),
+        };
+        if fits {
+            return (right, left_ty);
+        }
+        let adt = matches!(self.table.resolve(left_ty), Ty::Adt(_));
+        if class == Class::Text {
+            self.unsupported(span, "operators on strings");
+        } else if adt {
+            self.undefined(text, left_ty, span, "compare the parts with `match`");
+        } else {
+            self.undefined(text, left_ty, span, "use operands of a fitting type");
+        }
+        (right, Ty::Error)
+    }
+
+    pub(super) fn place(&self, id: ExprId) -> Place {
+        match self.body.expr(id).kind {
+            ExprKind::Local(local) => {
+                if self.body.local(local).mutable {
+                    Place::Mutable
+                } else {
+                    Place::Immutable(local)
+                }
+            }
+            ExprKind::Field { base, .. } => self.place(base),
+            // A reported expression is not reported again.
+            ExprKind::Error => Place::Mutable,
+            _ => Place::Temporary,
+        }
+    }
+
+    pub(super) fn assign(&mut self, assign: &ast::AssignExpr, span: Span) -> ExprId {
+        let (Some(token), Some(target), Some(value)) =
+            (operator(assign.syntax()), assign.target(), assign.value())
+        else {
+            return self.poison(span);
+        };
+        let place = self.expr(&target, None);
+        let place_ty = self.ty_of(place);
+        match self.place(place) {
+            Place::Mutable => {}
+            // A declaration without a value is assigned once.
+            Place::Immutable(local)
+                if self.body.local(local).deferred
+                    && token.text() == "="
+                    && matches!(self.body.expr(place).kind, ExprKind::Local(_)) => {}
+            Place::Immutable(local) => {
+                let name = self.body.local(local).name;
+                let at = self.body.expr(place).span;
+                let declared = self.body.local(local).span;
+                self.diags.push(
+                    crate::report::error(
+                        Code::E2041,
+                        at,
+                        format!("`{name}` cannot be changed"),
+                        "Only a `var` binding or parameter changes.",
+                        "declare it with `var`",
+                    )
+                    .secondary(declared, "declared here"),
+                );
+            }
+            Place::Temporary => {
+                let at = self.body.expr(place).span;
+                self.report(
+                    Code::E2042,
+                    at,
+                    "this cannot be assigned to",
+                    "A variable or a field of one is assigned.",
+                    "assign to a variable",
+                );
+            }
+        }
+        let text = token.text().to_string();
+        let (value, op) = if text == "=" {
+            let id = self.expr(&value, Some(place_ty));
+            (self.coerce(id, place_ty, Site::Plain), None)
+        } else if let Some(op) = binary_op(text.trim_end_matches('=')) {
+            (
+                self.operands(op, &text, place, place_ty, &value, span).0,
+                Some(op),
+            )
+        } else {
+            self.unsupported(span, "optional values");
+            (self.expr(&value, None), None)
+        };
+        self.push(Ty::Null, span, ExprKind::Assign { op, place, value })
+    }
+
+    pub(super) fn cast(&mut self, cast: &ast::CastExpr, span: Span) -> ExprId {
+        let (Some(operand), Some(written)) = (cast.expr(), cast.ty()) else {
+            return self.poison(span);
+        };
+        let operand = self.expr(&operand, None);
+        let target = TypeScope {
+            cx: self.cx,
+            map: self.map,
+            module: self.module,
+            file: self.file,
+            self_ty: self.owner.map(Ty::Adt),
+            used: &mut self.used,
+            diags: &mut self.diags,
+        }
+        .lower(&written);
+        let source = self.ty_of(operand);
+        let (from, to) = (self.class(source), self.class(target));
+        let allowed = source == target
+            || from == Class::Unknown
+            || to == Class::Unknown
+            || (from.integer() && (to.integer() || to == Class::Float))
+            || (from == Class::Float && (to.integer() || to == Class::Float))
+            || (matches!(from, Class::Bool | Class::Char) && to.integer())
+            || (self.table.resolve(source) == Ty::Int(crate::ty::IntTy::U8) && to == Class::Char)
+            || (to.integer() && self.c_like(source));
+        if !allowed {
+            let (a, b) = (self.name_of_ty(source), self.name_of_ty(target));
+            self.report(
+                Code::E2006,
+                span,
+                format!("cannot cast `{a}` to `{b}`"),
+                "`as` converts between numbers and from booleans, characters and unit enums.",
+                "compare or `match` to get the value",
+            );
+            return self.poison(span);
+        }
+        self.push(target, span, ExprKind::Cast(operand))
+    }
+
+    fn c_like(&mut self, ty: Ty) -> bool {
+        let Ty::Adt(def) = self.table.resolve(ty) else {
+            return false;
+        };
+        self.kind_of(def) == Some(DefKind::Enum) && self.adt(def).is_some_and(|a| a.is_c_like())
+    }
+}

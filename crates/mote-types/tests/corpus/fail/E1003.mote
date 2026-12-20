@@ -1,0 +1,11 @@
+struct Item
+
+fn Item() {} //~ E1003
+
+struct Point {
+    x: Int
+    x: Int //~ E1003
+}
+
+fn take(a: Int, a: Int) {} //~ E1003
+fn main() {}

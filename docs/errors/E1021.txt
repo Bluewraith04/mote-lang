@@ -1,0 +1,30 @@
+TITLE
+    import names an enum variant
+
+RULE
+    Variants are reached through their enum.
+
+WHY
+    The enum name says what a variant belongs to.
+
+WRONG
+        import self.Color.Red
+
+        enum Color {
+            Red
+        }
+
+RIGHT
+        enum Color {
+            Red
+        }
+
+        fn main() {
+            let red = Color.Red
+        }
+
+FIXES
+    1. Import the enum and write "Enum.Variant".
+
+SEE ALSO
+    E1002

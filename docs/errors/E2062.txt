@@ -1,0 +1,25 @@
+TITLE
+    function body does not produce its return type
+
+RULE
+    A function with a return type ends in a value of it, or never ends.
+
+WHY
+    The caller expects a value.
+
+WRONG
+        fn answer() -> Int {
+            let n = 42
+        }
+
+RIGHT
+        fn answer() -> Int {
+            let n = 42
+            n
+        }
+
+FIXES
+    1. End with an expression or a "return".
+
+SEE ALSO
+    E2001

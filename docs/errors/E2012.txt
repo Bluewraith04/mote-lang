@@ -1,0 +1,35 @@
+TITLE
+    missing fields in struct literal
+
+RULE
+    A literal sets every field.
+
+WHY
+    There is no value a field has on its own.
+
+WRONG
+        struct Point {
+            x: Int
+            y: Int
+        }
+
+        fn main() {
+            let p = Point { x: 1 }
+        }
+
+RIGHT
+        struct Point {
+            x: Int
+            y: Int
+        }
+
+        fn main() {
+            let p = Point { x: 1, y: 0 }
+        }
+
+FIXES
+    1. Set the missing fields.
+    2. Take them from another value with "..other".
+
+SEE ALSO
+    E2013

@@ -1,0 +1,24 @@
+TITLE
+    redundant cast
+
+RULE
+    A cast converts a value to another type.
+
+WHY
+    A cast to the same type suggests a conversion that does not happen.
+
+WRONG
+        fn same(a: Int) -> Int {
+            a as Int
+        }
+
+RIGHT
+        fn same(a: Int) -> Int {
+            a
+        }
+
+FIXES
+    1. Remove the cast.
+
+SEE ALSO
+    E2006

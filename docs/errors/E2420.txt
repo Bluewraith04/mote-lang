@@ -1,0 +1,28 @@
+TITLE
+    unknown parameter name in a named argument
+
+RULE
+    A named argument names a parameter.
+
+WHY
+    The value would reach no parameter.
+
+WRONG
+        fn one(count: Int) {}
+
+        fn main() {
+            one(cuont: 1)
+        }
+
+RIGHT
+        fn one(count: Int) {}
+
+        fn main() {
+            one(count: 1)
+        }
+
+FIXES
+    1. Check the spelling.
+
+SEE ALSO
+    E2421, E2424

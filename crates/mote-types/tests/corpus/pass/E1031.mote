@@ -1,0 +1,5 @@
+pub struct Open
+
+pub import self.Open as Shown
+
+fn main() {}

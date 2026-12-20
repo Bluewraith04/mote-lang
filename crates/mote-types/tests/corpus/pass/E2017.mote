@@ -1,0 +1,10 @@
+struct Node {
+    next: Int
+}
+
+struct Tree {
+    left: Node
+    right: Node
+}
+
+fn main() {}

@@ -1,0 +1,648 @@
+//! The declared types of each definition.
+
+use std::sync::Arc;
+
+use mote_base::{Code, Diag, FileId, Span, StableHash, StableHasher, Symbol, intern};
+use mote_db::syntax::ast_node;
+use mote_db::{Cx, Participant, query};
+use mote_syntax::ast::{self, *};
+use mote_syntax::{SyntaxKind, SyntaxNode, literals};
+
+use crate::collect::{name_of, visibility};
+use crate::defs::{DefData, DefMap, Vis, def_map};
+use crate::lower::TypeScope;
+use crate::report::{attributes, error, first_token, node_span, unsupported};
+use crate::ty::{DefId, DefKind, IntTy, Ty};
+
+/// How a parameter is passed.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Convention {
+    Read,
+    Var,
+    Own,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ParamSig {
+    pub name: Symbol,
+    pub convention: Convention,
+    pub ty: Ty,
+    pub has_default: bool,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct FnSig {
+    pub receiver: Option<(Convention, Ty)>,
+    pub params: Vec<ParamSig>,
+    pub ret: Ty,
+}
+
+/// How the fields of a struct or variant are written.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Shape {
+    Unit,
+    Tuple,
+    Named,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct FieldSig {
+    /// The position, as text, for a tuple field.
+    pub name: Symbol,
+    pub ty: Ty,
+    pub vis: Vis,
+}
+
+/// A struct, or one variant of an enum.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct VariantSig {
+    pub name: Symbol,
+    pub shape: Shape,
+    pub fields: Vec<FieldSig>,
+    pub discriminant: i128,
+}
+
+/// The layout-relevant shape of a struct or enum; a struct has one variant.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct AdtSig {
+    pub is_enum: bool,
+    pub variants: Vec<VariantSig>,
+}
+
+impl AdtSig {
+    /// Whether every variant is a unit, so the value is its discriminant.
+    pub fn is_c_like(&self) -> bool {
+        self.is_enum && self.variants.iter().all(|v| v.shape == Shape::Unit)
+    }
+
+    pub fn repr(&self) -> IntTy {
+        IntTy::I32
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum SigKind {
+    Fn(FnSig),
+    Adt(AdtSig),
+    Missing,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Signature {
+    pub kind: SigKind,
+    /// The imports the written types went through.
+    pub imports: Vec<u32>,
+}
+
+impl StableHash for Signature {
+    fn stable_hash(&self, hasher: &mut StableHasher) {
+        self.imports.stable_hash(hasher);
+        match &self.kind {
+            SigKind::Fn(f) => {
+                hasher.write_u8(0);
+                if let Some((convention, ty)) = f.receiver {
+                    hasher.write_u8(convention as u8);
+                    ty.stable_hash(hasher);
+                }
+                hasher.write_u64(f.params.len() as u64);
+                for p in &f.params {
+                    p.name.stable_hash(hasher);
+                    hasher.write_u8(p.convention as u8);
+                    p.ty.stable_hash(hasher);
+                    p.has_default.stable_hash(hasher);
+                }
+                f.ret.stable_hash(hasher);
+            }
+            SigKind::Adt(adt) => {
+                hasher.write_u8(1);
+                adt.is_enum.stable_hash(hasher);
+                hasher.write_u64(adt.variants.len() as u64);
+                for v in &adt.variants {
+                    v.name.stable_hash(hasher);
+                    hasher.write_u8(v.shape as u8);
+                    hasher.write_u128(v.discriminant as u128);
+                    hasher.write_u64(v.fields.len() as u64);
+                    for f in &v.fields {
+                        f.name.stable_hash(hasher);
+                        f.ty.stable_hash(hasher);
+                        hasher.write_u8(f.vis as u8);
+                    }
+                }
+            }
+            SigKind::Missing => hasher.write_u8(2),
+        }
+    }
+}
+
+impl Signature {
+    pub fn as_fn(&self) -> Option<&FnSig> {
+        match &self.kind {
+            SigKind::Fn(f) => Some(f),
+            _ => None,
+        }
+    }
+
+    pub fn as_adt(&self) -> Option<&AdtSig> {
+        match &self.kind {
+            SigKind::Adt(adt) => Some(adt),
+            _ => None,
+        }
+    }
+}
+
+/// What a type alias stands for.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Alias {
+    pub ty: Ty,
+    pub imports: Vec<u32>,
+}
+
+impl StableHash for Alias {
+    fn stable_hash(&self, hasher: &mut StableHasher) {
+        self.ty.stable_hash(hasher);
+        self.imports.stable_hash(hasher);
+    }
+}
+
+/// The declaration of `def` in the current tree.
+pub(crate) fn declaration(cx: &Cx<'_>, map: &DefMap, def: DefId) -> Option<(FileId, SyntaxNode)> {
+    let data = map.def(def)?;
+    let file = map.modules[data.module].file;
+    Some((file, ast_node(cx, data.ast)?))
+}
+
+/// The span of the name of a definition.
+pub(crate) fn name_span(cx: &Cx<'_>, map: &DefMap, def: DefId) -> Option<Span> {
+    let (file, node) = declaration(cx, map, def)?;
+    let name = node.children().find_map(ast::Name::cast)?;
+    Some(node_span(file, name.syntax()))
+}
+
+fn emit_all(cx: &Cx<'_>, diags: Vec<Diag>) {
+    cx.diags(|sink| {
+        for diag in diags {
+            if diag.code().info().severity == mote_base::Severity::Error {
+                diag.emit(sink);
+            } else {
+                diag.emit_warning(sink);
+            }
+        }
+    });
+}
+
+fn alias_cycle(cx: &Cx<'_>, key: DefId, participants: &[Participant]) -> Alias {
+    // One member of the cycle reports it.
+    let first = participants
+        .iter()
+        .filter_map(|p| p.key::<AliasType>())
+        .min();
+    if first == Some(key) {
+        let map = def_map(cx, ());
+        if let Some(span) = name_span(cx, &map, key) {
+            emit_all(
+                cx,
+                vec![error(
+                    Code::E2085,
+                    span,
+                    "this type alias refers to itself",
+                    "A type alias stands for a type that exists without it.",
+                    "name a struct, an enum or a primitive",
+                )],
+            );
+        }
+    }
+    Alias {
+        ty: Ty::Error,
+        imports: Vec::new(),
+    }
+}
+
+query! {
+    /// The type behind a `type` declaration.
+    pub struct AliasType as fn alias_type(cx, def: DefId) -> Alias,
+    recover = alias_cycle
+    {
+        let map = def_map(cx, ());
+        let mut diags = Vec::new();
+        let mut imports = Vec::new();
+        let ty = declaration(cx, &map, def)
+            .and_then(|(file, node)| {
+                let written = ast::TypeItem::cast(node)?.ty()?;
+                let data = map.def(def)?;
+                let mut scope = TypeScope {
+                    cx,
+                    map: &map,
+                    module: data.module,
+                    file,
+                    self_ty: None,
+                    used: &mut imports,
+                    diags: &mut diags,
+                };
+                let ty = scope.lower(&written);
+                let span = node_span(file, written.syntax());
+                private_in_public(&map, data.vis, ty, span, &mut diags);
+                Some(ty)
+            })
+            .unwrap_or(Ty::Error);
+        emit_all(cx, diags);
+        Alias { ty, imports }
+    }
+}
+
+query! {
+    /// The signature of a function, struct or enum.
+    pub struct ItemSignature as fn item_signature(cx, def: DefId) -> Arc<Signature> {
+        let map = def_map(cx, ());
+        let mut diags = Vec::new();
+        let mut imports = Vec::new();
+        let kind = lower_item(cx, &map, def, &mut imports, &mut diags);
+        emit_all(cx, diags);
+        imports.sort_unstable();
+        imports.dedup();
+        Arc::new(Signature { kind, imports })
+    }
+}
+
+/// E1035: a signature names a type that its users cannot see.
+fn private_in_public(map: &DefMap, level: Vis, ty: Ty, span: Span, diags: &mut Vec<Diag>) {
+    let Ty::Adt(def) = ty else {
+        return;
+    };
+    let Some(data) = map.def(def) else {
+        return;
+    };
+    if data.vis < level {
+        diags.push(error(
+            Code::E1035,
+            span,
+            format!(
+                "the {} type `{}` appears in a {} signature",
+                data.vis.describe(),
+                data.name,
+                level.describe()
+            ),
+            "A signature names only types as visible as the item.",
+            format!(
+                "make `{}` {} or lower the item",
+                data.name,
+                level.describe()
+            ),
+        ));
+    }
+}
+
+fn lower_item(
+    cx: &Cx<'_>,
+    map: &DefMap,
+    def: DefId,
+    imports: &mut Vec<u32>,
+    diags: &mut Vec<Diag>,
+) -> SigKind {
+    let (Some(data), Some((file, node))) = (map.def(def), declaration(cx, map, def)) else {
+        return SigKind::Missing;
+    };
+    let mut scope = TypeScope {
+        cx,
+        map,
+        module: data.module,
+        file,
+        self_ty: match (data.owner, data.kind) {
+            (Some(owner), _) => Some(Ty::Adt(owner)),
+            (None, DefKind::Struct | DefKind::Enum) => Some(Ty::Adt(def)),
+            _ => None,
+        },
+        used: imports,
+        diags,
+    };
+    let Some(item) = ast::Item::cast(node.clone()) else {
+        // A function inside an `extend` block.
+        return match ast::FnItem::cast(node) {
+            Some(f) => SigKind::Fn(function(&mut scope, data, &f)),
+            None => SigKind::Missing,
+        };
+    };
+    match item {
+        ast::Item::FnItem(f) => SigKind::Fn(function(&mut scope, data, &f)),
+        ast::Item::StructItem(s) => SigKind::Adt(structure(&mut scope, data, &s)),
+        ast::Item::EnumItem(e) => SigKind::Adt(enumeration(&mut scope, data, &e)),
+        _ => SigKind::Missing,
+    }
+}
+
+fn duplicate(name: Symbol, span: Span, what: &str) -> Diag {
+    error(
+        Code::E1003,
+        span,
+        format!("`{name}` is declared twice in one {what}"),
+        "A scope has one namespace.",
+        "rename one of the two",
+    )
+}
+
+/// The type of a field, which may not be a borrow.
+fn stored(scope: &mut TypeScope<'_, '_>, written: Option<ast::Type>, level: Vis) -> Ty {
+    let Some(written) = written else {
+        return Ty::Error;
+    };
+    let ty = scope.lower(&written);
+    let span = node_span(scope.file, written.syntax());
+    if ty == Ty::StrSlice {
+        scope.diags.push(error(
+            Code::E2018,
+            span,
+            "a field cannot hold a `StrSlice`",
+            "A borrow type is not stored in a struct or enum.",
+            "store a `String`",
+        ));
+    }
+    private_in_public(scope.map, level, ty, span, scope.diags);
+    ty
+}
+
+fn function(scope: &mut TypeScope<'_, '_>, data: &DefData, f: &ast::FnItem) -> FnSig {
+    let file = scope.file;
+    let level = data.vis;
+    // Generic functions are reported where they are declared; their
+    // parameter types are unknown.
+    let generic = f.generic_params().is_some();
+    let lower = |scope: &mut TypeScope<'_, '_>, written: Option<ast::Type>| -> Ty {
+        let Some(written) = written else {
+            return Ty::Error;
+        };
+        let before = scope.diags.len();
+        let ty = scope.lower(&written);
+        if generic {
+            scope.diags.truncate(before);
+        }
+        let span = node_span(file, written.syntax());
+        private_in_public(scope.map, level, ty, span, scope.diags);
+        ty
+    };
+
+    let mut receiver = None;
+    let mut params: Vec<ParamSig> = Vec::new();
+    if let Some(list) = f.params() {
+        if let Some(own) = list.self_param() {
+            scope.diags.extend(attributes(file, &own));
+            let convention = convention(own.var_token().is_some(), own.own_token().is_some());
+            let span = node_span(file, own.syntax());
+            match (data.owner, scope.self_ty) {
+                (Some(_), Some(ty)) => {
+                    if let Some(written) = own.ty() {
+                        let written = lower(scope, Some(written));
+                        if written != ty && written != Ty::Error {
+                            scope.diags.push(error(
+                                Code::E2001,
+                                span,
+                                "`self` has the type of the `extend` block",
+                                "The receiver is a value of the extended type.",
+                                "remove the annotation",
+                            ));
+                        }
+                    }
+                    receiver = Some((convention, ty));
+                }
+                _ => scope.diags.push(error(
+                    Code::E1015,
+                    span,
+                    "`self` is used outside an `extend` block",
+                    "`self` is the receiver of a method.",
+                    "name the parameter and give it a type",
+                )),
+            }
+        }
+        for param in list.params() {
+            scope.diags.extend(attributes(file, &param));
+            let convention = convention(param.var_token().is_some(), param.own_token().is_some());
+            let (name, span) = name_of(file, &param)
+                .unwrap_or_else(|| (intern("_"), node_span(file, param.syntax())));
+            if params.iter().any(|p| p.name == name) {
+                scope.diags.push(duplicate(name, span, "parameter list"));
+            }
+            let ty = lower(scope, param.ty());
+            let has_default = param.default().is_some();
+            if has_default && convention == Convention::Var {
+                scope.diags.push(error(
+                    Code::E2429,
+                    span,
+                    "a `var` parameter cannot have a default",
+                    "A `var` argument is a place of the caller.",
+                    "remove the default",
+                ));
+            } else if !has_default && params.iter().any(|p| p.has_default) {
+                scope.diags.push(error(
+                    Code::E2428,
+                    span,
+                    format!("`{name}` has no default but follows a parameter with one"),
+                    "Parameters with defaults come last.",
+                    "give it a default or move it forward",
+                ));
+            }
+            params.push(ParamSig {
+                name,
+                convention,
+                ty,
+                has_default,
+            });
+        }
+    }
+    let ret = match f.ret_type().and_then(|r| r.ty()) {
+        Some(written) => lower(scope, Some(written)),
+        None => Ty::Null,
+    };
+    FnSig {
+        receiver,
+        params,
+        ret,
+    }
+}
+
+fn convention(var: bool, own: bool) -> Convention {
+    match (var, own) {
+        (true, _) => Convention::Var,
+        (_, true) => Convention::Own,
+        _ => Convention::Read,
+    }
+}
+
+fn named_fields(
+    scope: &mut TypeScope<'_, '_>,
+    fields: impl Iterator<Item = ast::Field>,
+    outer: Vis,
+    inherit: bool,
+) -> Vec<FieldSig> {
+    let file = scope.file;
+    let mut out: Vec<FieldSig> = Vec::new();
+    for field in fields {
+        scope.diags.extend(attributes(file, &field));
+        let Some((name, span)) = name_of(file, &field) else {
+            continue;
+        };
+        if out.iter().any(|f| f.name == name) {
+            scope.diags.push(duplicate(name, span, "type"));
+            continue;
+        }
+        if let Some(default) = field.default() {
+            let span = node_span(file, default.syntax());
+            scope.diags.push(unsupported(span, "field defaults"));
+        }
+        let vis = if inherit { outer } else { visibility(&field) };
+        out.push(FieldSig {
+            name,
+            ty: stored(scope, field.ty(), vis.min(outer)),
+            vis,
+        });
+    }
+    out
+}
+
+fn structure(scope: &mut TypeScope<'_, '_>, data: &DefData, s: &ast::StructItem) -> AdtSig {
+    let file = scope.file;
+    let generic = s.generic_params().is_some();
+    let before = scope.diags.len();
+    let (shape, fields) = if let Some(list) = s.fields() {
+        (
+            Shape::Named,
+            named_fields(scope, list.fields(), data.vis, false),
+        )
+    } else if let Some(list) = s.tuple_fields() {
+        let fields = list.fields().enumerate().map(|(at, field)| {
+            scope.diags.extend(attributes(file, &field));
+            let vis = visibility(&field);
+            FieldSig {
+                name: intern(&at.to_string()),
+                ty: stored(scope, field.ty(), vis.min(data.vis)),
+                vis,
+            }
+        });
+        (Shape::Tuple, fields.collect())
+    } else {
+        (Shape::Unit, Vec::new())
+    };
+    if generic {
+        scope.diags.truncate(before);
+    }
+    AdtSig {
+        is_enum: false,
+        variants: vec![VariantSig {
+            name: data.name,
+            shape,
+            fields,
+            discriminant: 0,
+        }],
+    }
+}
+
+fn enumeration(scope: &mut TypeScope<'_, '_>, data: &DefData, e: &ast::EnumItem) -> AdtSig {
+    let file = scope.file;
+    let generic = e.generic_params().is_some();
+    let before = scope.diags.len();
+    let mut variants: Vec<VariantSig> = Vec::new();
+    let mut explicit: Vec<Span> = Vec::new();
+    let mut next: i128 = 0;
+    for variant in e.variants().into_iter().flat_map(|l| l.variants()) {
+        scope.diags.extend(attributes(file, &variant));
+        let Some((name, span)) = name_of(file, &variant) else {
+            continue;
+        };
+        if variants.iter().any(|v| v.name == name) {
+            scope.diags.push(duplicate(name, span, "enum"));
+        }
+        let (shape, fields) = match variant.fields() {
+            None => (Shape::Unit, Vec::new()),
+            Some(list) if list.types().next().is_some() => {
+                let fields = list.types().enumerate().map(|(at, ty)| FieldSig {
+                    name: intern(&at.to_string()),
+                    ty: stored(scope, Some(ty), data.vis),
+                    vis: data.vis,
+                });
+                (Shape::Tuple, fields.collect())
+            }
+            Some(list) => {
+                let named =
+                    first_token(list.syntax()).is_some_and(|t| t.kind() == SyntaxKind::L_BRACE);
+                let shape = if named { Shape::Named } else { Shape::Tuple };
+                (shape, named_fields(scope, list.fields(), data.vis, true))
+            }
+        };
+        let mut value = next;
+        let mut at = span;
+        if let Some(written) = variant.discr().and_then(|d| d.value()) {
+            at = node_span(file, written.syntax());
+            explicit.push(at);
+            match constant_integer(&written) {
+                Some(found) => value = found,
+                None => scope.diags.push(error(
+                    Code::E2080,
+                    at,
+                    "a discriminant is an integer literal",
+                    "A discriminant is a constant.",
+                    "write a number",
+                )),
+            }
+        }
+        if i32::try_from(value).is_err() {
+            scope.diags.push(error(
+                Code::E2022,
+                at,
+                format!("the discriminant {value} does not fit `Int32`"),
+                "The discriminant of an enum is an `Int32`.",
+                "choose a smaller number",
+            ));
+        } else if let Some(other) = variants.iter().find(|v| v.discriminant == value) {
+            scope.diags.push(error(
+                Code::E2020,
+                at,
+                format!(
+                    "`{name}` and `{}` have the discriminant {value}",
+                    other.name
+                ),
+                "Discriminants are distinct.",
+                "choose another number",
+            ));
+        }
+        next = value.saturating_add(1);
+        variants.push(VariantSig {
+            name,
+            shape,
+            fields,
+            discriminant: value,
+        });
+    }
+    if variants.iter().any(|v| v.shape != Shape::Unit) {
+        for span in explicit {
+            scope.diags.push(error(
+                Code::E2021,
+                span,
+                "an enum with payloads has no explicit discriminants",
+                "Discriminants are written only when every variant is a unit.",
+                "remove the value",
+            ));
+        }
+    }
+    if generic {
+        scope.diags.truncate(before);
+    }
+    AdtSig {
+        is_enum: true,
+        variants,
+    }
+}
+
+/// The value of an integer literal, possibly negated.
+fn constant_integer(expr: &ast::Expr) -> Option<i128> {
+    match expr {
+        ast::Expr::Literal(literal) => {
+            let token = first_token(literal.syntax())?;
+            (token.kind() == SyntaxKind::INT)
+                .then(|| literals::int_value(token.text()))?
+                .and_then(|v| i128::try_from(v).ok())
+        }
+        ast::Expr::PrefixExpr(prefix) => {
+            let negated = first_token(prefix.syntax()).is_some_and(|t| t.text() == "-");
+            let value = constant_integer(&prefix.operand()?)?;
+            negated.then(|| -value)
+        }
+        _ => None,
+    }
+}

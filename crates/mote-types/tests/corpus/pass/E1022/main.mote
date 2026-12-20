@@ -1,0 +1,5 @@
+import self.other.thing
+
+fn main() {
+    thing()
+}

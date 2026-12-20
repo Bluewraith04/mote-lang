@@ -1,0 +1,28 @@
+TITLE
+    parameter given twice
+
+RULE
+    A parameter is given once.
+
+WHY
+    One of the two values would be dropped.
+
+WRONG
+        fn one(count: Int) {}
+
+        fn main() {
+            one(1, count: 2)
+        }
+
+RIGHT
+        fn one(count: Int) {}
+
+        fn main() {
+            one(1)
+        }
+
+FIXES
+    1. Remove one of the arguments.
+
+SEE ALSO
+    E2420

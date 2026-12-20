@@ -14,6 +14,8 @@ pub struct Limits {
     pub instantiation_depth: u32,
     pub solver_depth: u32,
     pub layout_reentry_depth: u32,
+    /// Most cells of a pattern matrix an exhaustiveness check looks at.
+    pub pattern_cells: u64,
     pub max_file_bytes: u64,
     pub arena_items: u32,
     /// Most bytes of interned data before a database is over its limit.
@@ -30,6 +32,7 @@ impl Default for Limits {
             instantiation_depth: 128,
             solver_depth: 128,
             layout_reentry_depth: 64,
+            pattern_cells: 4_000_000,
             max_file_bytes: u64::from(u32::MAX),
             arena_items: MAX_ITEMS,
             interner_bytes: 4 << 30,

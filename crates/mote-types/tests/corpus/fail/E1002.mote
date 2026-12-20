@@ -1,0 +1,11 @@
+struct Point {
+    x: Int
+}
+
+fn helper() {}
+
+fn take(value: helper) {} //~ E1002
+
+fn main() {
+    let p = Point //~ E1002
+}

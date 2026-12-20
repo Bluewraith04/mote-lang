@@ -1,0 +1,33 @@
+TITLE
+    name is a <kind>, expected a <kind>
+
+RULE
+    A name is used as what it declares: a value, a type or a module.
+
+WHY
+    A struct with fields is not a value, and a function is not a type.
+
+WRONG
+        struct Point {
+            x: Int
+        }
+
+        fn main() {
+            let p = Point
+        }
+
+RIGHT
+        struct Point {
+            x: Int
+        }
+
+        fn main() {
+            let p = Point { x: 0 }
+        }
+
+FIXES
+    1. Construct the struct or call the function.
+    2. Name a type where a type is expected.
+
+SEE ALSO
+    E1001

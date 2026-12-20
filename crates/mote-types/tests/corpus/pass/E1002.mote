@@ -1,0 +1,8 @@
+struct Point
+
+fn take(value: Point) {}
+
+fn main() {
+    let p = Point
+    take(p)
+}

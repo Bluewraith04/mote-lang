@@ -1,0 +1,24 @@
+TITLE
+    unknown literal suffix
+
+RULE
+    A suffix names a built-in number type.
+
+WHY
+    The suffix gives the literal its type.
+
+WRONG
+        fn main() {
+            let a = 1u7
+        }
+
+RIGHT
+        fn main() {
+            let a = 1u8
+        }
+
+FIXES
+    1. Use one of i8 to i128, u8 to u128, isize, usize, f32 or f64.
+
+SEE ALSO
+    E2002

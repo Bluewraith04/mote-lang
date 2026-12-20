@@ -1,0 +1,10 @@
+import self.vault.secret //~ E1030
+
+struct Safe
+
+fn main() {
+    self_check()
+    pkg.vault.open_secret() //~ E1030
+}
+
+fn self_check() {}

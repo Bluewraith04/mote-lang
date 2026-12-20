@@ -128,6 +128,12 @@ dependencies = [
 [[package]]
 name = "mote-types"
 version = "0.1.0"
+dependencies = [
+ "mote-base",
+ "mote-db",
+ "mote-syntax",
+ "rustc-hash",
+]
 
 [[package]]
 name = "object"

@@ -1,0 +1,5 @@
+pub fn thing() {}
+
+fn main() {
+    pkg.child.run()
+}

@@ -1,0 +1,9 @@
+trait Show {} //~ E8775
+
+fn generic<T>(value: Int) {} //~ E8775
+
+fn main() {
+    let pair = (1, 2) //~ E8775
+    let list = [1, 2] //~ E8775
+    let double = |x| x //~ E8775
+}

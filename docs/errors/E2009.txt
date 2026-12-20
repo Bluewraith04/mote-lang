@@ -1,0 +1,24 @@
+TITLE
+    cannot infer type
+
+RULE
+    Local types are inferred from their use in one function.
+
+WHY
+    A type that nothing fixes would have to be guessed.
+
+WRONG
+        fn main() {
+            let value
+        }
+
+RIGHT
+        fn main() {
+            let value: Int
+        }
+
+FIXES
+    1. Write the type.
+
+SEE ALSO
+    E2001

@@ -1,0 +1,25 @@
+TITLE
+    invalid cast
+
+RULE
+    "as" converts between numbers, and from booleans, characters and unit
+    enums to integers, and from UInt8 to Char.
+
+WHY
+    Other conversions can fail or have no single meaning.
+
+WRONG
+        fn main() {
+            let a = 1 as Bool
+        }
+
+RIGHT
+        fn main() {
+            let a = 1 != 0
+        }
+
+FIXES
+    1. Compare or "match" to get the value.
+
+SEE ALSO
+    W2003

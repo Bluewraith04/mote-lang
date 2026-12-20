@@ -1,0 +1,8 @@
+fn bump(var n: Int, by: Int = 1) {
+    n += by
+}
+
+fn main() {
+    var n = 0
+    bump(var n)
+}

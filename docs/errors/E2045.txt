@@ -1,0 +1,30 @@
+TITLE
+    non-exhaustive match
+
+RULE
+    Every value of the matched type matches an arm without a guard.
+
+WHY
+    A value with no arm would have no result.
+
+WRONG
+        fn pick(flag: Bool) {
+            match flag {
+                true => {}
+            }
+        }
+
+RIGHT
+        fn pick(flag: Bool) {
+            match flag {
+                true => {}
+                false => {}
+            }
+        }
+
+FIXES
+    1. Add arms for the values named in the message.
+    2. Add a "_" arm.
+
+SEE ALSO
+    W2001

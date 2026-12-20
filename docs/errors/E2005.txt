@@ -1,0 +1,25 @@
+TITLE
+    operator not defined for this type
+
+RULE
+    Operators work on the built-in number, character and boolean types.
+
+WHY
+    An operator has one meaning for each type that has it.
+
+WRONG
+        fn main() {
+            let a = !1
+        }
+
+RIGHT
+        fn main() {
+            let a = ~1
+        }
+
+FIXES
+    1. Use an operand of a fitting type.
+    2. Use "~" to flip the bits of an integer.
+
+SEE ALSO
+    E2004

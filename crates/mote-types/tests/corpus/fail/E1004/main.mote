@@ -1,0 +1,5 @@
+import self.other.value //~ E1004
+
+fn value() {}
+
+fn main() {}

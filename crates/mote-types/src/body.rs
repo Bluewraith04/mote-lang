@@ -1,0 +1,260 @@
+//! A checked function body: every expression with its type and meaning.
+//!
+//! Spans are relative to the start of the function, so an edit elsewhere in
+//! the file leaves a body unchanged.
+
+use std::sync::Arc;
+
+use mote_base::{Span, Symbol};
+
+use crate::defs::Builtin;
+use crate::ty::{DefId, Ty};
+
+/// An index into [`TypedBody::exprs`].
+pub type ExprId = u32;
+/// An index into [`TypedBody::pats`].
+pub type PatId = u32;
+/// An index into [`TypedBody::locals`].
+pub type LocalId = u32;
+/// Tells the loops of one body apart.
+pub type LoopId = u32;
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Local {
+    pub name: Symbol,
+    pub ty: Ty,
+    pub mutable: bool,
+    /// Declared without a value and assigned in the body.
+    pub deferred: bool,
+    pub span: Span,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Literal {
+    Int(u128),
+    /// The bits of the value as an `f64`.
+    Float(u64),
+    Bool(bool),
+    Char(char),
+    String(Arc<str>),
+    Null,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum UnaryOp {
+    Negate,
+    Not,
+    BitNot,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum BinaryOp {
+    Add,
+    Subtract,
+    Multiply,
+    Divide,
+    Remainder,
+    BitAnd,
+    BitOr,
+    BitXor,
+    ShiftLeft,
+    ShiftRight,
+    Equal,
+    NotEqual,
+    Less,
+    LessEqual,
+    Greater,
+    GreaterEqual,
+    /// Short circuits.
+    And,
+    /// Short circuits.
+    Or,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Callee {
+    Function(DefId),
+    Builtin(Builtin),
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum ExprKind {
+    Error,
+    Literal(Literal),
+    Local(LocalId),
+    /// A struct or variant value. Fields are in the order written; the
+    /// others come from `base`.
+    Construct {
+        adt: DefId,
+        variant: u32,
+        fields: Vec<(u32, ExprId)>,
+        base: Option<ExprId>,
+    },
+    Field {
+        base: ExprId,
+        field: u32,
+    },
+    /// Arguments are in the order written, each with its parameter. A
+    /// parameter without an argument takes its default.
+    Call {
+        callee: Callee,
+        receiver: Option<ExprId>,
+        args: Vec<(u32, ExprId)>,
+    },
+    Unary {
+        op: UnaryOp,
+        operand: ExprId,
+    },
+    Binary {
+        op: BinaryOp,
+        lhs: ExprId,
+        rhs: ExprId,
+    },
+    Assign {
+        op: Option<BinaryOp>,
+        place: ExprId,
+        value: ExprId,
+    },
+    /// A conversion to the type of the expression.
+    Cast(ExprId),
+    /// A `String` seen as a `StrSlice`.
+    Borrow(ExprId),
+    Block {
+        stmts: Vec<Stmt>,
+        tail: Option<ExprId>,
+    },
+    If {
+        conditions: Vec<Condition>,
+        then: ExprId,
+        otherwise: Option<ExprId>,
+    },
+    Match {
+        scrutinee: ExprId,
+        /// `var` bindings name the scrutinee's storage.
+        in_place: bool,
+        arms: Vec<Arm>,
+    },
+    Loop {
+        id: LoopId,
+        body: ExprId,
+    },
+    While {
+        id: LoopId,
+        conditions: Vec<Condition>,
+        body: ExprId,
+    },
+    For {
+        id: LoopId,
+        pat: PatId,
+        start: ExprId,
+        end: ExprId,
+        inclusive: bool,
+        body: ExprId,
+    },
+    Break {
+        target: LoopId,
+        value: Option<ExprId>,
+    },
+    Continue {
+        target: LoopId,
+    },
+    Return(Option<ExprId>),
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Condition {
+    Test(ExprId),
+    Let { pat: PatId, value: ExprId },
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Stmt {
+    Expr(ExprId),
+    Let {
+        pat: PatId,
+        init: Option<ExprId>,
+        otherwise: Option<ExprId>,
+    },
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Arm {
+    pub pat: PatId,
+    pub guard: Option<ExprId>,
+    pub body: ExprId,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Expr {
+    pub ty: Ty,
+    pub span: Span,
+    pub kind: ExprKind,
+}
+
+/// An integer or character written in a pattern: its sign and magnitude.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Bound {
+    pub negative: bool,
+    pub magnitude: u128,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum PatKind {
+    /// A pattern that was reported; it matches anything.
+    Error,
+    Wild,
+    Binding {
+        local: LocalId,
+        sub: Option<PatId>,
+    },
+    Bool(bool),
+    Null,
+    String(Arc<str>),
+    /// Integers or characters; a missing bound is the end of the type.
+    Range {
+        low: Option<Bound>,
+        high: Option<Bound>,
+        inclusive: bool,
+    },
+    /// A struct or variant; `fields` has one pattern for every field.
+    Variant {
+        adt: DefId,
+        variant: u32,
+        fields: Vec<PatId>,
+    },
+    Or(Vec<PatId>),
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Pat {
+    pub ty: Ty,
+    pub span: Span,
+    pub kind: PatKind,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct TypedBody {
+    pub exprs: Vec<Expr>,
+    pub pats: Vec<Pat>,
+    pub locals: Vec<Local>,
+    /// The locals of the receiver, if any, and of the parameters.
+    pub params: Vec<LocalId>,
+    /// The body block.
+    pub root: ExprId,
+    /// The default of each parameter that has one, by position.
+    pub defaults: Vec<(u32, ExprId)>,
+}
+
+impl TypedBody {
+    pub fn expr(&self, id: ExprId) -> &Expr {
+        &self.exprs[id as usize]
+    }
+
+    pub fn pat(&self, id: PatId) -> &Pat {
+        &self.pats[id as usize]
+    }
+
+    pub fn local(&self, id: LocalId) -> &Local {
+        &self.locals[id as usize]
+    }
+}

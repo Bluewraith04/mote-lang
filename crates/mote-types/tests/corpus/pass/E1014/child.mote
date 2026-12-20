@@ -1,0 +1,5 @@
+import super.thing
+
+pub fn run() {
+    thing()
+}

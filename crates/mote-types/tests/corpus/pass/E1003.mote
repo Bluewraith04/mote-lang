@@ -1,0 +1,8 @@
+struct Item
+
+fn item() {}
+
+fn main() {
+    let item = 1
+    let item = item + 1
+}

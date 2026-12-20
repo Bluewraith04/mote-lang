@@ -1,0 +1,7 @@
+fn main() {
+    let a = true & false
+    let b = 'a' < 'b'
+    let c = !true
+    let d = -1
+    let e = ~1u8 << 2
+}

@@ -1,0 +1,6 @@
+import std.sys.exit
+import std.sys.exit //~ W1001
+
+fn main() {
+    exit(0)
+}

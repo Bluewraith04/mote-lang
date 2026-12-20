@@ -1,0 +1,20 @@
+TITLE
+    parameter without default after one with a default
+
+RULE
+    Parameters with defaults come last.
+
+WHY
+    Positional arguments fill parameters in order.
+
+WRONG
+        fn two(a: Int = 0, b: Int) {}
+
+RIGHT
+        fn two(b: Int, a: Int = 0) {}
+
+FIXES
+    1. Move the parameter in front, or give it a default.
+
+SEE ALSO
+    E2429

@@ -1,0 +1,30 @@
+TITLE
+    "var" marker on an immutable or temporary place
+
+RULE
+    "var" goes on a "var" binding, a "var" parameter or a field of one.
+
+WHY
+    A change to a fixed or temporary value would be lost or forbidden.
+
+WRONG
+        fn bump(var n: Int) {}
+
+        fn main() {
+            let total = 0
+            bump(var total)
+        }
+
+RIGHT
+        fn bump(var n: Int) {}
+
+        fn main() {
+            var total = 0
+            bump(var total)
+        }
+
+FIXES
+    1. Declare the variable with "var".
+
+SEE ALSO
+    E2041

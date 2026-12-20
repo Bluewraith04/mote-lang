@@ -1,0 +1,182 @@
+//! Checks that look at the whole package: types that hold themselves, names
+//! shared by fields and methods, and imports nothing uses.
+
+use mote_base::{Code, FileId, Span, Symbol};
+use mote_db::syntax::ast_node;
+use mote_db::{Cx, query};
+use mote_syntax::ast::{self, AstNode};
+use rustc_hash::FxHashSet;
+
+use crate::collect::{name_of, name_ref};
+use crate::defs::{DefMap, Entity, Vis, def_map};
+use crate::report::{error, warning};
+use crate::sig::{alias_type, item_signature, name_span};
+use crate::ty::{DefId, DefKind, Ty};
+use crate::typecheck::typecheck_body;
+
+/// The structs and enums a value of `def` holds directly.
+fn held(cx: &Cx<'_>, def: DefId) -> Vec<DefId> {
+    let signature = item_signature(cx, def);
+    let Some(adt) = signature.as_adt() else {
+        return Vec::new();
+    };
+    adt.variants
+        .iter()
+        .flat_map(|v| &v.fields)
+        .filter_map(|f| match f.ty {
+            Ty::Adt(inner) => Some(inner),
+            _ => None,
+        })
+        .collect()
+}
+
+/// E2017: each cycle is reported at the first of its types.
+fn recursive_types(cx: &Cx<'_>, map: &DefMap) {
+    for (at, data) in map.defs.iter().enumerate() {
+        if !matches!(data.kind, DefKind::Struct | DefKind::Enum) {
+            continue;
+        }
+        let mut pending = held(cx, data.def);
+        let mut seen = FxHashSet::default();
+        let mut cycle = false;
+        while let Some(next) = pending.pop() {
+            if next == data.def {
+                cycle = true;
+                break;
+            }
+            // A cycle through an earlier type was reported there.
+            let later = map.index.get(&next).is_some_and(|&i| i as usize > at);
+            if later && seen.insert(next) {
+                pending.extend(held(cx, next));
+            }
+        }
+        if let Some(span) = name_span(cx, map, data.def).filter(|_| cycle) {
+            let diag = error(
+                Code::E2017,
+                span,
+                format!("`{}` holds itself and would have no size", data.name),
+                "A value holds its fields directly.",
+                "break the cycle, for example with an index into a collection",
+            );
+            cx.diags(|sink| {
+                diag.emit(sink);
+            });
+        }
+    }
+}
+
+/// E2555: `value.name` must mean one thing.
+fn shared_names(cx: &Cx<'_>, map: &DefMap) {
+    for data in &map.defs {
+        if data.kind != DefKind::Struct || data.methods.is_empty() {
+            continue;
+        }
+        let signature = item_signature(cx, data.def);
+        let Some(adt) = signature.as_adt() else {
+            continue;
+        };
+        for &(name, method) in &data.methods {
+            let field = adt.variants.iter().flat_map(|v| &v.fields);
+            if !field.into_iter().any(|f| f.name == name) {
+                continue;
+            }
+            if let Some(span) = name_span(cx, map, method) {
+                let diag = error(
+                    Code::E2555,
+                    span,
+                    format!("`{name}` is both a field and a method of `{}`", data.name),
+                    "A field and a method of one type have different names.",
+                    "rename one of the two",
+                );
+                cx.diags(|sink| {
+                    diag.emit(sink);
+                });
+            }
+        }
+    }
+}
+
+/// The span of the name that the `wanted`th leaf of an import binds, counted
+/// as the resolver counts them.
+fn leaf_span(
+    file: FileId,
+    tree: &ast::ImportTree,
+    prefix: Option<Span>,
+    wanted: u32,
+    leaf: &mut u32,
+) -> Option<Span> {
+    let last = tree
+        .path()
+        .and_then(|p| p.segments().filter_map(|s| name_ref(file, &s)).last())
+        .map(|(_, span): (Symbol, Span)| span)
+        .or(prefix);
+    match tree.list() {
+        Some(list) => list.trees().find_map(|inner| {
+            mote_base::stack_guard(|| leaf_span(file, &inner, last, wanted, leaf))
+        }),
+        None => {
+            let span = last?;
+            if *leaf == wanted {
+                return Some(name_of(file, tree).map_or(span, |(_, s)| s));
+            }
+            *leaf += 1;
+            None
+        }
+    }
+}
+
+/// W1002: a private import that no path goes through.
+fn unused_imports(cx: &Cx<'_>, map: &DefMap) {
+    let mut used: FxHashSet<u32> = map.used.iter().copied().collect();
+    for data in &map.defs {
+        match data.kind {
+            DefKind::Alias => used.extend(alias_type(cx, data.def).imports),
+            DefKind::Struct | DefKind::Enum => {
+                used.extend(&item_signature(cx, data.def).imports);
+            }
+            DefKind::Function => {
+                used.extend(&item_signature(cx, data.def).imports);
+                used.extend(&typecheck_body(cx, data.def).imports);
+            }
+            DefKind::Module => {}
+        }
+    }
+    for (at, import) in map.imports.iter().enumerate() {
+        let at = at as u32;
+        let module = &map.modules[import.module];
+        let bound = module
+            .names
+            .get(&import.name)
+            .filter(|b| b.import == Some(at));
+        let checked =
+            bound.is_some_and(|b| !matches!(b.entity, Entity::Error | Entity::Unsupported));
+        if !checked || import.vis != Vis::Private || used.contains(&at) {
+            continue;
+        }
+        let span = ast_node(cx, import.ast)
+            .and_then(ast::ImportItem::cast)
+            .and_then(|item| item.tree())
+            .and_then(|tree| leaf_span(module.file, &tree, None, import.leaf, &mut 0));
+        if let Some(span) = span {
+            let diag = warning(
+                Code::W1002,
+                span,
+                format!("the import `{}` is not used", import.name),
+                "An import is there to be used.",
+                "remove it",
+            );
+            cx.diags(|sink| diag.emit_warning(sink));
+        }
+    }
+}
+
+query! {
+    /// The checks over every declaration and body together.
+    pub struct PackageChecks as fn package_checks(cx, key: ()) -> () {
+        let () = key;
+        let map = def_map(cx, ());
+        recursive_types(cx, &map);
+        shared_names(cx, &map);
+        unused_imports(cx, &map);
+    }
+}

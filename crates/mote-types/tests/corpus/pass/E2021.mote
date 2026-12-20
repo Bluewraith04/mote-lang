@@ -1,0 +1,6 @@
+enum Value {
+    Empty
+    Number(Int)
+}
+
+fn main() {}

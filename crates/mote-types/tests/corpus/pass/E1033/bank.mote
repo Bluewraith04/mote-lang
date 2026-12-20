@@ -1,0 +1,9 @@
+pub struct Account {
+    balance: Int
+}
+
+extend Account {
+    pub fn empty() -> Account {
+        Account { balance: 0 }
+    }
+}

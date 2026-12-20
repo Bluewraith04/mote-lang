@@ -1,0 +1,6 @@
+fn bump(var n: Int) {}
+
+fn main() {
+    let total = 0
+    bump(var total) //~ E2033
+}

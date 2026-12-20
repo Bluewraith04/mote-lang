@@ -1,0 +1,3 @@
+import shapes.Circle //~ E1020
+
+fn main() {}

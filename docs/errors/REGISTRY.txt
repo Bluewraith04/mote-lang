@@ -55,7 +55,7 @@ E1014 | error | names | "super" used in the root module | active | - | - | - | -
 E1015 | error | names | "self" used as a module in an expression | active | - | - | - | -
 E1016 | error | names | unknown file attribute | active | - | - | - | -
 E1018 | error | names | import of a module excluded by @@when | active | - | - | - | -
-E1020 | error | names | import path does not start with pkg, super, self, | active | - | - | - | -
+E1020 | error | names | import path does not start with pkg, super, self, std or a dependency | active | - | - | - | -
 E1021 | error | names | import names an enum variant | active | - | - | - | -
 E1022 | error | names | cyclic imports | active | - | - | - | -
 E1030 | error | names | item is private (or not pub(pkg)) | active | - | - | - | -
@@ -475,6 +475,7 @@ E8771 | error | tooling | conflicting flags | active | - | - | - | -
 E8772 | error | tooling | no mote.toml found for a command that needs one | active | - | - | - | -
 E8773 | error | tooling | more than one program or target matches | active | - | - | - | -
 E8774 | error | tooling | REPL binding would keep a borrow | active | - | - | - | -
+E8775 | error | tooling | construct not supported by this compiler | active | - | - | - | -
 E8780 | error | tooling | @test or @bench function has a wrong signature | active | - | - | - | -
 E8781 | error | tooling | unknown or malformed @test argument | active | - | - | - | -
 E9000 | error | internal | internal compiler error | active | - | - | - | -

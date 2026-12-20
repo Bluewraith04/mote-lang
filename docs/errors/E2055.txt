@@ -1,0 +1,30 @@
+TITLE
+    match arms have different types
+
+RULE
+    Every arm of a "match" has the same type.
+
+WHY
+    The "match" is one value with one type.
+
+WRONG
+        fn pick(flag: Bool) {
+            let n = match flag {
+                true => 1
+                false => "no"
+            }
+        }
+
+RIGHT
+        fn pick(flag: Bool) {
+            let n = match flag {
+                true => 1
+                false => 0
+            }
+        }
+
+FIXES
+    1. Make the arms agree.
+
+SEE ALSO
+    E2056

@@ -1,0 +1,24 @@
+TITLE
+    borrow type not allowed here
+
+RULE
+    A field does not hold a borrow type such as StrSlice.
+
+WHY
+    The borrowed text could be gone while the value still exists.
+
+WRONG
+        struct Holder {
+            text: StrSlice
+        }
+
+RIGHT
+        struct Holder {
+            text: String
+        }
+
+FIXES
+    1. Store the owning type.
+
+SEE ALSO
+    E2001

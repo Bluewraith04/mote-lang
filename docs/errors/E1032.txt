@@ -1,0 +1,35 @@
+TITLE
+    field is private
+
+RULE
+    A field is used only where it is visible.
+
+WHY
+    A private field may change without breaking other modules.
+
+WRONG
+        fn peek(account: pkg.bank.Account) -> Int {
+            account.balance
+        }
+
+        // file: bank.mote
+        pub struct Account {
+            balance: Int
+        }
+
+RIGHT
+        fn peek(account: pkg.bank.Account) -> Int {
+            account.balance
+        }
+
+        // file: bank.mote
+        pub struct Account {
+            pub balance: Int
+        }
+
+FIXES
+    1. Mark the field "pub(pkg)" or "pub".
+    2. Add a function that reads it.
+
+SEE ALSO
+    E1033

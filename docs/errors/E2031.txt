@@ -1,0 +1,30 @@
+TITLE
+    missing "var" marker on argument or receiver
+
+RULE
+    A call that changes an argument or receiver says so with "var".
+
+WHY
+    A reader sees at the call which values change.
+
+WRONG
+        fn bump(var n: Int) {}
+
+        fn main() {
+            var total = 0
+            bump(total)
+        }
+
+RIGHT
+        fn bump(var n: Int) {}
+
+        fn main() {
+            var total = 0
+            bump(var total)
+        }
+
+FIXES
+    1. Write "var" in front of the argument or receiver.
+
+SEE ALSO
+    E2032, E2033

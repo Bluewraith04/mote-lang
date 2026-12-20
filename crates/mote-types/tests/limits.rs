@@ -1,0 +1,51 @@
+//! Cases that are generated: limits, and file names one disk cannot hold.
+
+mod support;
+
+use mote_db::Limits;
+
+fn codes(files: &[(String, String)], limits: Limits) -> Vec<String> {
+    let found = support::check_with(files, limits);
+    found.into_iter().map(|(_, _, code)| code).collect()
+}
+
+fn main_file(text: String) -> Vec<(String, String)> {
+    vec![("main.mote".to_string(), text)]
+}
+
+/// A chain of operators is parsed without recursion and checked with it.
+fn sum(terms: usize) -> Vec<(String, String)> {
+    let sum = vec!["1"; terms].join(" + ");
+    main_file(format!("fn main() {{\n    let total = {sum}\n}}\n"))
+}
+
+#[test]
+fn deep_expressions_are_an_error() {
+    assert_eq!(codes(&sum(400), Limits::default()), [""; 0]);
+    assert_eq!(codes(&sum(600), Limits::default()), ["E2551"]);
+}
+
+#[test]
+fn large_pattern_matrices_are_an_error() {
+    let text =
+        "fn main() {\n    match 1 {\n        1 => {}\n        2 => {}\n        _ => {}\n    }\n}\n";
+    let small = Limits {
+        pattern_cells: 8,
+        ..Limits::default()
+    };
+    assert_eq!(
+        codes(&main_file(text.to_string()), Limits::default()),
+        [""; 0]
+    );
+    assert_eq!(codes(&main_file(text.to_string()), small), ["E2553"]);
+}
+
+#[test]
+fn module_names_differ_by_more_than_case() {
+    let files: Vec<(String, String)> = ["main", "shape", "Shape"]
+        .iter()
+        .map(|name| (format!("{name}.mote"), String::new()))
+        .collect();
+    let found = codes(&files, Limits::default());
+    assert!(found.contains(&"E1012".to_string()), "{found:?}");
+}

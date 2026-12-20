@@ -1,0 +1,28 @@
+TITLE
+    pattern matrix too large
+
+RULE
+    Checking the patterns of one "match" has a limit of 4 000 000 cells.
+
+WHY
+    Some sets of patterns take very long to check.
+
+WRONG
+    A "match" with very many arms over many fields at once.
+
+RIGHT
+        fn pick(a: Bool, b: Bool) {
+            match a {
+                true => match b {
+                    true => {}
+                    false => {}
+                }
+                false => {}
+            }
+        }
+
+FIXES
+    1. Split the "match" into smaller ones.
+
+SEE ALSO
+    E2045

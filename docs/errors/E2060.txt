@@ -1,0 +1,30 @@
+TITLE
+    unknown loop label
+
+RULE
+    A label names a loop around the statement. A lone name after "break" is
+    a label.
+
+WHY
+    A jump goes where the label says.
+
+WRONG
+        fn main() {
+            loop {
+                break outer
+            }
+        }
+
+RIGHT
+        fn main() {
+            outer: loop {
+                break outer
+            }
+        }
+
+FIXES
+    1. Check the spelling of the label.
+    2. Write "break (name)" to give the value of a variable.
+
+SEE ALSO
+    E2059

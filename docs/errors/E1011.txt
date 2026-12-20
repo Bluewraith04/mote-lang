@@ -1,0 +1,26 @@
+TITLE
+    module file name is not lower snake_case
+
+RULE
+    Module files and folders are named in lower snake_case.
+
+WHY
+    A file name is a module name, and it reads the same on every disk.
+
+WRONG
+        fn main() {}
+
+        // file: BadName.mote
+        pub struct Thing
+
+RIGHT
+        fn main() {}
+
+        // file: bad_name.mote
+        pub struct Thing
+
+FIXES
+    1. Rename the file.
+
+SEE ALSO
+    E1012

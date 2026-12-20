@@ -1,0 +1,5 @@
+import self.bank.Account
+
+fn main() {
+    let account = Account {} //~ E1033 E2012
+}

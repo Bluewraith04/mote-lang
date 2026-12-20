@@ -1,0 +1,19 @@
+enum Color {
+    Red
+    Green
+}
+
+fn main() {
+    let color = Color.Red
+    match color { //~ E2045
+        .Red => {}
+    }
+    let n: UInt8 = 1
+    match n { //~ E2045
+        0..=200 => {}
+    }
+    match true { //~ E2045
+        true if n > 0 => {}
+        false => {}
+    }
+}

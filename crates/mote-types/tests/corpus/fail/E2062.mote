@@ -1,0 +1,5 @@
+fn answer() -> Int { //~ E2062
+    let n = 42
+}
+
+fn main() {}

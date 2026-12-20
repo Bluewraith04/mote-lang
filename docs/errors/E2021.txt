@@ -1,0 +1,26 @@
+TITLE
+    explicit discriminant on enum with payloads
+
+RULE
+    Only an enum of unit variants has written numbers.
+
+WHY
+    A variant with fields is not a number.
+
+WRONG
+        enum Value {
+            Empty = 1
+            Number(Int)
+        }
+
+RIGHT
+        enum Value {
+            Empty
+            Number(Int)
+        }
+
+FIXES
+    1. Remove the number.
+
+SEE ALSO
+    E2020

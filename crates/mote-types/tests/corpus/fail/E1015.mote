@@ -1,0 +1,5 @@
+fn take(self) {} //~ E1015
+
+fn main() {
+    let here = self //~ E1015
+}

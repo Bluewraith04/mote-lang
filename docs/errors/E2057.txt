@@ -1,0 +1,29 @@
+TITLE
+    "if" without "else" has a non-Null value
+
+RULE
+    An "if" without "else" is Null.
+
+WHY
+    There would be no value when the condition is false.
+
+WRONG
+        fn pick(flag: Bool) {
+            if flag {
+                1
+            }
+        }
+
+RIGHT
+        fn pick(flag: Bool) {
+            if flag {
+                1;
+            }
+        }
+
+FIXES
+    1. Add ";" after the last expression.
+    2. Write an "else".
+
+SEE ALSO
+    E2056

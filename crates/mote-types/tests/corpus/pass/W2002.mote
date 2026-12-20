@@ -1,0 +1,6 @@
+fn main() {
+    if true {
+        return
+    }
+    let n = 1
+}

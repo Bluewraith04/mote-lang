@@ -1,0 +1,6 @@
+struct Holder {
+    text: StrSlice //~ E2018
+}
+
+
+fn main() {}

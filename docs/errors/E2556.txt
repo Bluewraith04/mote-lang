@@ -1,0 +1,21 @@
+TITLE
+    unknown attribute
+
+RULE
+    Attributes come from a closed list.
+
+WHY
+    An attribute that means nothing would be ignored.
+
+WRONG
+        @speedy
+        fn main() {}
+
+RIGHT
+        fn main() {}
+
+FIXES
+    1. Remove the attribute or check its spelling.
+
+SEE ALSO
+    E1016

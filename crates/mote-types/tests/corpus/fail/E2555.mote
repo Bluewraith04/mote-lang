@@ -1,0 +1,11 @@
+struct Page {
+    title: Int
+}
+
+extend Page {
+    fn title(self) -> Int { //~ E2555
+        0
+    }
+}
+
+fn main() {}

@@ -1,0 +1,30 @@
+TITLE
+    unexpected "var" marker
+
+RULE
+    "var" and "own" go on what the function changes or takes.
+
+WHY
+    A marker that means nothing would mislead the reader.
+
+WRONG
+        fn read(n: Int) {}
+
+        fn main() {
+            var total = 0
+            read(var total)
+        }
+
+RIGHT
+        fn read(n: Int) {}
+
+        fn main() {
+            var total = 0
+            read(total)
+        }
+
+FIXES
+    1. Remove the marker.
+
+SEE ALSO
+    E2031

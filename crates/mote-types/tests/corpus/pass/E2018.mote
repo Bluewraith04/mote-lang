@@ -1,0 +1,10 @@
+struct Holder {
+    text: String
+}
+
+fn length(text: StrSlice) {}
+
+fn main() {
+    let holder = Holder { text: "a" }
+    length(holder.text)
+}

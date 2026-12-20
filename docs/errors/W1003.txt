@@ -1,0 +1,20 @@
+TITLE
+    prelude name shadowed (lint shadowed-prelude, pedantic)
+
+RULE
+    The names of the prelude are visible in every module.
+
+WHY
+    A reader expects such a name to mean what it means elsewhere.
+
+WRONG
+        struct String
+
+RIGHT
+        struct Text
+
+FIXES
+    1. Choose another name.
+
+SEE ALSO
+    E1003

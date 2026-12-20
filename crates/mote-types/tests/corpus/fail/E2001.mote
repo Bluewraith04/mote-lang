@@ -1,0 +1,11 @@
+struct Point {
+    x: Int
+}
+
+fn main() {
+    let flag: Bool = 1 //~ E2001
+    let p = Point { x: "one" } //~ E2001
+    let n: Int = {
+        true //~ E2001
+    }
+}

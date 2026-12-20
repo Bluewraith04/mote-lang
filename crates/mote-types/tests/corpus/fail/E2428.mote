@@ -1,0 +1,3 @@
+fn two(a: Int = 0, b: Int) {} //~ E2428
+
+fn main() {}

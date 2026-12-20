@@ -1,0 +1,24 @@
+TITLE
+    literal cast changes the value
+
+RULE
+    A cast of a literal keeps its value.
+
+WHY
+    The number written is not the number the program uses.
+
+WRONG
+        fn main() {
+            let a = 300 as UInt8
+        }
+
+RIGHT
+        fn main() {
+            let a = 44 as UInt8
+        }
+
+FIXES
+    1. Write the value you mean.
+
+SEE ALSO
+    E2002
