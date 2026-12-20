@@ -172,7 +172,7 @@ pub(crate) fn declaration(cx: &Cx<'_>, map: &DefMap, def: DefId) -> Option<(File
 }
 
 /// The span of the name of a definition.
-pub(crate) fn name_span(cx: &Cx<'_>, map: &DefMap, def: DefId) -> Option<Span> {
+pub fn name_span(cx: &Cx<'_>, map: &DefMap, def: DefId) -> Option<Span> {
     let (file, node) = declaration(cx, map, def)?;
     let name = node.children().find_map(ast::Name::cast)?;
     Some(node_span(file, name.syntax()))

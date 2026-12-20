@@ -17,6 +17,7 @@ pub mod registry;
 pub mod render;
 pub mod source;
 pub mod span;
+pub mod target;
 pub mod text;
 pub mod trace;
 
@@ -37,6 +38,7 @@ pub use registry::{Code, CodeInfo, Status};
 pub use render::{ColorChoice, RenderOptions, render_human, render_json_line, render_json_summary};
 pub use source::{FileId, LoadError, NormPath, SourceMap, SourceProvider};
 pub use span::{DUMMY_SPAN, Expansion, ExpansionKind, ExpansionTable, ExpnId, Span, Spanned};
+pub use target::{Target, TargetSpec};
 pub use text::{
     BytePos, CroppedLine, DisplayCol, LineIndex, ScalarCol, Utf16Col, crop_line, display_width,
 };
