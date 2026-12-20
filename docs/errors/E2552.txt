@@ -1,0 +1,32 @@
+TITLE
+    too many inference variables in one body
+
+RULE
+    One function body has at most 1 000 000 types to infer.
+
+WHY
+    A limit gives the same answer on every machine.
+
+WRONG
+    A function with about a million values whose types are not written.
+
+RIGHT
+        fn first() {
+            let a = 1
+        }
+
+        fn second() {
+            let b = 2
+        }
+
+        fn main() {
+            first()
+            second()
+        }
+
+FIXES
+    1. Split the function.
+    2. Write the types of its variables.
+
+SEE ALSO
+    E2551

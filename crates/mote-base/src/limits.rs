@@ -11,6 +11,8 @@ pub struct Limits {
     /// 0 shows every error.
     pub max_errors: usize,
     pub expr_nesting: u32,
+    /// Most type variables of one function body.
+    pub inference_vars: u32,
     pub instantiation_depth: u32,
     pub solver_depth: u32,
     pub layout_reentry_depth: u32,
@@ -29,6 +31,7 @@ impl Default for Limits {
         Limits {
             max_errors: 100,
             expr_nesting: 512,
+            inference_vars: 1_000_000,
             instantiation_depth: 128,
             solver_depth: 128,
             layout_reentry_depth: 64,

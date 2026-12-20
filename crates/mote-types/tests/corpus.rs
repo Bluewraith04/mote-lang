@@ -106,7 +106,7 @@ fn every_code_has_a_case_of_each_kind() {
     codes.sort();
     codes.dedup();
     // Those that need a limit or a file system set up are in `limits.rs`.
-    let generated = ["E1012", "E2551", "E2553"];
+    let generated = ["E1012", "E2551", "E2552", "E2553"];
     let missing: Vec<String> = codes
         .iter()
         .filter(|code| !generated.contains(&code.as_str()))
