@@ -1,0 +1,7 @@
+import self.Circle as Round
+
+struct Circle
+
+fn main() {
+    let c = Round
+}

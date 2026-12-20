@@ -1,0 +1,22 @@
+TITLE
+    std-only attribute used outside std
+
+RULE
+    Some attributes are used in "std" only.
+
+WHY
+    They change how the language itself is set up.
+
+WRONG
+        @@no_prelude
+
+        fn main() {}
+
+RIGHT
+        fn main() {}
+
+FIXES
+    1. Remove the attribute.
+
+SEE ALSO
+    E1016

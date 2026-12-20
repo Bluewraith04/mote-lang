@@ -1,0 +1,24 @@
+TITLE
+    integer literal out of range for its type
+
+RULE
+    A literal fits its type.
+
+WHY
+    A number that does not fit would become another number.
+
+WRONG
+        fn main() {
+            let a = 256u8
+        }
+
+RIGHT
+        fn main() {
+            let a = 256u16
+        }
+
+FIXES
+    1. Use a wider type or a smaller number.
+
+SEE ALSO
+    E2003, W2004

@@ -1,0 +1,29 @@
+TITLE
+    or-pattern alternatives bind different names
+
+RULE
+    Every alternative of a pattern binds the same names, with the same types.
+
+WHY
+    The arm uses the names whichever alternative matched.
+
+WRONG
+        fn pick(n: Int) {
+            match n {
+                1 | other => {}
+            }
+        }
+
+RIGHT
+        fn pick(n: Int) {
+            match n {
+                1 | 2 => {}
+                other => {}
+            }
+        }
+
+FIXES
+    1. Bind the name in each alternative or in none.
+
+SEE ALSO
+    E1003

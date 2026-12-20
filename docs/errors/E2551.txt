@@ -1,0 +1,23 @@
+TITLE
+    expression nesting too deep
+
+RULE
+    Expressions nest to a limit of 512.
+
+WHY
+    A limit gives the same answer on every machine.
+
+WRONG
+    A chain of several hundred operators in one expression.
+
+RIGHT
+        fn main() {
+            let first = 1 + 2
+            let total = first + 3
+        }
+
+FIXES
+    1. Bind parts of the expression to variables.
+
+SEE ALSO
+    E9010

@@ -1,0 +1,9 @@
+struct Point {
+    x: Int
+}
+
+fn main() {
+    let value = 1
+    let other = valeu //~ E1001
+    let p = Point.missing() //~ E1001
+}

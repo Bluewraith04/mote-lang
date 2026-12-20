@@ -1,0 +1,26 @@
+TITLE
+    refutable pattern in an irrefutable position
+
+RULE
+    A "let" or "for" pattern matches every value of its type.
+
+WHY
+    There is nowhere to go when the pattern does not match.
+
+WRONG
+        fn check(value: Int) {
+            let 1 = value
+        }
+
+RIGHT
+        fn check(value: Int) {
+            let 1 = value else {
+                return
+            }
+        }
+
+FIXES
+    1. Use "let .. else", "if let" or "match".
+
+SEE ALSO
+    E2044, E2045

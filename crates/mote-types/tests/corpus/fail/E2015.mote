@@ -1,0 +1,6 @@
+struct Pair(Int, Int)
+
+fn main() {
+    let p = Pair(1, 2)
+    let third = p.2 //~ E2015
+}

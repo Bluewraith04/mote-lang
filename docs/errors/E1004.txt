@@ -1,0 +1,32 @@
+TITLE
+    import conflicts with another name
+
+RULE
+    An import does not take a name that is declared or imported.
+
+WHY
+    A scope has one namespace.
+
+WRONG
+        import self.other.value
+
+        fn value() {}
+
+        // file: other.mote
+        pub fn value() {}
+
+RIGHT
+        import self.other.value as other_value
+
+        fn value() {
+            other_value()
+        }
+
+        // file: other.mote
+        pub fn value() {}
+
+FIXES
+    1. Import under another name with "as".
+
+SEE ALSO
+    E1003, W1001

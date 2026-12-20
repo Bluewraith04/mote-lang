@@ -1,0 +1,4 @@
+fn main() {
+    let a: Float = 1.0
+    let b = 1.5 + 2.0
+}

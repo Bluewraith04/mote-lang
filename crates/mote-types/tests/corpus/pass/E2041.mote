@@ -1,0 +1,10 @@
+fn main() {
+    var n = 1
+    n = 2
+    var i = 0
+    while i < 3 {
+        let m: Int
+        m = i
+        i += m + 1
+    }
+}

@@ -1,0 +1,4 @@
+fn main() {
+    let a = 1e308
+    let b = 1e38f32
+}

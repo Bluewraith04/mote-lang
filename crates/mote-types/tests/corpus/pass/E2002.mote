@@ -1,0 +1,5 @@
+fn main() {
+    let a = 255u8
+    let b: Int8 = -128
+    let c: UInt32 = 4294967295
+}

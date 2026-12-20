@@ -1,0 +1,6 @@
+struct Point
+
+fn main() {
+    let a = 1 as Bool //~ E2006
+    let b = Point as Int //~ E2006
+}

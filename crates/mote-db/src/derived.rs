@@ -367,7 +367,7 @@ impl<Q: Query> DerivedTable<Q> {
             let frame = &mut stack[running.depth];
             frame.verifying = false;
             frame.reads = Reads::default();
-            frame.diags = DiagSink::new();
+            frame.diags = DiagSink::collecting();
         }
         self.computed.fetch_add(1, Relaxed);
         let context = ice_context("db", Q::NAME, format!("{key:?}"));

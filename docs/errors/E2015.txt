@@ -1,0 +1,28 @@
+TITLE
+    tuple index out of range
+
+RULE
+    Positions count from 0 up to the number of fields.
+
+WHY
+    There is no field at a position past the last.
+
+WRONG
+        struct Pair(Int, Int)
+
+        fn last(p: Pair) -> Int {
+            p.2
+        }
+
+RIGHT
+        struct Pair(Int, Int)
+
+        fn last(p: Pair) -> Int {
+            p.1
+        }
+
+FIXES
+    1. Use a smaller index.
+
+SEE ALSO
+    E2013

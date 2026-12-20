@@ -1,0 +1,14 @@
+struct Counter {
+    n: Int
+}
+
+extend Counter {
+    fn bump(var self) {
+        self.n += 1
+    }
+}
+
+fn main() {
+    var counter = Counter { n: 0 }
+    var counter.bump()
+}

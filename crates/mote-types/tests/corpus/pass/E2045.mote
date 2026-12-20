@@ -1,0 +1,31 @@
+enum Never_ {}
+
+enum Color {
+    Red
+    Mix(Bool, Bool)
+}
+
+fn absurd(value: Never_) -> Int {
+    match value {}
+}
+
+fn main() {
+    match Color.Red {
+        .Red => {}
+        .Mix(true, _) => {}
+        .Mix(false, _) => {}
+    }
+    let n: UInt8 = 1
+    match n {
+        0..=255 => {}
+    }
+    let s: Int8 = 1
+    match s {
+        ..0 => {}
+        0.. => {}
+    }
+    match 'a' {
+        ..='\u{d7ff}' => {}
+        '\u{e000}'.. => {}
+    }
+}

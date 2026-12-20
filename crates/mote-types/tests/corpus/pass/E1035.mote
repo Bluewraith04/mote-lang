@@ -1,0 +1,7 @@
+pub struct Shown
+
+pub fn make() -> Shown {
+    Shown
+}
+
+fn main() {}

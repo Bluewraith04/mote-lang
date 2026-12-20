@@ -1,0 +1,9 @@
+import self.Color as Paint
+
+enum Color {
+    Red
+}
+
+fn main() {
+    let red = Paint.Red
+}

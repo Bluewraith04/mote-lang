@@ -1,0 +1,29 @@
+TITLE
+    private type in a public signature
+
+RULE
+    A signature names types that its users can see.
+
+WHY
+    A caller could not write the type of what it receives.
+
+WRONG
+        struct Hidden
+
+        pub fn leak() -> Hidden {
+            Hidden
+        }
+
+RIGHT
+        pub struct Shown
+
+        pub fn leak() -> Shown {
+            Shown
+        }
+
+FIXES
+    1. Make the type public.
+    2. Lower the visibility of the item that names it.
+
+SEE ALSO
+    E1031

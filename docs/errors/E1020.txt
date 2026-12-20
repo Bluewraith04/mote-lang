@@ -1,0 +1,28 @@
+TITLE
+    import path does not start with pkg, super, self, std or a dependency
+
+RULE
+    An import path starts with "pkg", "super", "self" or a package name.
+
+WHY
+    The first name of a path is never guessed.
+
+WRONG
+        import Circle as Round
+
+        struct Circle
+
+RIGHT
+        import self.Circle as Round
+
+        struct Circle
+
+        fn main() {
+            let c = Round
+        }
+
+FIXES
+    1. Write "self." or "pkg." in front.
+
+SEE ALSO
+    E1001

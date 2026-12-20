@@ -1,0 +1,5 @@
+import std.sys.exit //~ W1002
+
+fn main() {
+    import std.sys.write //~ W1002
+}

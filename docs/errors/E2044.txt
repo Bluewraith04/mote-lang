@@ -1,0 +1,26 @@
+TITLE
+    "let else" block does not diverge
+
+RULE
+    The "else" block of a "let" leaves the function or the loop.
+
+WHY
+    After it the names of the pattern would have no value.
+
+WRONG
+        fn check(value: Int) {
+            let 1 = value else {}
+        }
+
+RIGHT
+        fn check(value: Int) {
+            let 1 = value else {
+                return
+            }
+        }
+
+FIXES
+    1. End the block with "return", "break" or "continue".
+
+SEE ALSO
+    E2043

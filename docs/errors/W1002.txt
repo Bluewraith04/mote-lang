@@ -1,0 +1,26 @@
+TITLE
+    unused import (lint unused-import)
+
+RULE
+    An import is there to be used.
+
+WHY
+    A reader takes an import as a sign that the module depends on it.
+
+WRONG
+        import std.sys.exit
+
+        fn main() {}
+
+RIGHT
+        import std.sys.exit
+
+        fn main() {
+            exit(0)
+        }
+
+FIXES
+    1. Remove the import.
+
+SEE ALSO
+    W1001

@@ -1,0 +1,6 @@
+enum Value {
+    Empty = 1 //~ E2021
+    Number(Int)
+}
+
+fn main() {}

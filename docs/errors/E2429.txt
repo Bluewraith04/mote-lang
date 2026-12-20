@@ -1,0 +1,20 @@
+TITLE
+    default on a var parameter or self
+
+RULE
+    A "var" parameter and a receiver have no default.
+
+WHY
+    A change to a default value would be lost.
+
+WRONG
+        fn bump(var n: Int = 0) {}
+
+RIGHT
+        fn bump(var n: Int) {}
+
+FIXES
+    1. Remove the default.
+
+SEE ALSO
+    E2428

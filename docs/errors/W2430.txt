@@ -1,0 +1,24 @@
+TITLE
+    irrefutable pattern in a let condition
+
+RULE
+    A "let" condition tests whether a pattern matches.
+
+WHY
+    A pattern that always matches tests nothing.
+
+WRONG
+        fn main() {
+            if let n = 1 {}
+        }
+
+RIGHT
+        fn main() {
+            let n = 1
+        }
+
+FIXES
+    1. Use a "let" statement.
+
+SEE ALSO
+    E2043

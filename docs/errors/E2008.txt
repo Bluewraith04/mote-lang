@@ -1,0 +1,24 @@
+TITLE
+    condition is not Bool
+
+RULE
+    A condition is a Bool.
+
+WHY
+    No other value counts as true or false.
+
+WRONG
+        fn main() {
+            if 1 {}
+        }
+
+RIGHT
+        fn main() {
+            if 1 != 0 {}
+        }
+
+FIXES
+    1. Compare the value.
+
+SEE ALSO
+    E2001

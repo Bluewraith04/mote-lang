@@ -340,6 +340,8 @@ impl Diag {
 #[derive(Debug, Default)]
 pub struct DiagSink {
     pub levels: LintLevels,
+    /// Whether lints set to allow are kept, for the reporting sink to decide.
+    keeps_allowed: bool,
     diagnostics: Vec<Diagnostic>,
     seen: FxHashSet<Fingerprint>,
     errors: usize,
@@ -359,6 +361,15 @@ pub struct Report {
 impl DiagSink {
     pub fn new() -> DiagSink {
         DiagSink::default()
+    }
+
+    /// A sink that drops nothing, for diagnostics that are reported again
+    /// under the levels in force.
+    pub fn collecting() -> DiagSink {
+        DiagSink {
+            keeps_allowed: true,
+            ..DiagSink::default()
+        }
     }
 
     /// Makes spans that name a file past `count` invalid.
@@ -381,9 +392,9 @@ impl DiagSink {
         }
         let mut diag = diag.inner;
         match self.levels.resolve(diag.code) {
-            Some(Level::Allow) => return,
+            Some(Level::Allow) if !self.keeps_allowed => return,
             Some(Level::Deny | Level::Forbid) => diag.severity = Severity::Error,
-            Some(Level::Warn) | None => {}
+            Some(Level::Allow | Level::Warn) | None => {}
         }
         self.add(diag);
     }
@@ -392,9 +403,9 @@ impl DiagSink {
     pub fn replay(&mut self, diag: &Diagnostic) {
         let mut diag = diag.clone();
         match self.levels.resolve(diag.code) {
-            Some(Level::Allow) => return,
+            Some(Level::Allow) if !self.keeps_allowed => return,
             Some(Level::Deny | Level::Forbid) => diag.severity = Severity::Error,
-            Some(Level::Warn) | None => {}
+            Some(Level::Allow | Level::Warn) | None => {}
         }
         self.add(diag);
     }

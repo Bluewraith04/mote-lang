@@ -1,0 +1,5 @@
+type A = B //~ E2085
+
+type B = A
+
+fn main() {}

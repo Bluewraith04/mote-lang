@@ -1,0 +1,30 @@
+TITLE
+    unreachable pattern
+
+RULE
+    Each arm can match a value that the arms before it do not.
+
+WHY
+    An arm that never runs is usually a mistake.
+
+WRONG
+        fn pick(flag: Bool) {
+            match flag {
+                _ => {}
+                false => {}
+            }
+        }
+
+RIGHT
+        fn pick(flag: Bool) {
+            match flag {
+                false => {}
+                _ => {}
+            }
+        }
+
+FIXES
+    1. Remove the arm or move it up.
+
+SEE ALSO
+    E2045

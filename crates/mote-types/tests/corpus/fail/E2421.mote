@@ -1,0 +1,5 @@
+fn one(count: Int) {}
+
+fn main() {
+    one(1, count: 2) //~ E2421
+}

@@ -1,0 +1,27 @@
+TITLE
+    cannot find name
+
+RULE
+    Every name is declared or imported.
+
+WHY
+    A name the compiler cannot place has no meaning.
+
+WRONG
+        fn main() {
+            let value = 1
+            let other = valeu
+        }
+
+RIGHT
+        fn main() {
+            let value = 1
+            let other = value
+        }
+
+FIXES
+    1. Check the spelling.
+    2. Declare the name or import it.
+
+SEE ALSO
+    E1030

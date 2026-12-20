@@ -1,0 +1,18 @@
+import self.kit.Tool
+import self.kit.Name
+import self.kit
+pub import self.kit.Spare
+
+struct Crate {
+    tool: Tool
+}
+
+extend Name {
+    fn twice(self) {}
+}
+
+fn main() {
+    kit.run()
+    import std.sys.exit
+    exit(0)
+}

@@ -1,0 +1,25 @@
+TITLE
+    call of a value that is not a function
+
+RULE
+    Functions, tuple structs and tuple variants are called.
+
+WHY
+    Other values have nothing to run.
+
+WRONG
+        fn main() {
+            let n = 1
+            n()
+        }
+
+RIGHT
+        fn main() {
+            let n = 1
+        }
+
+FIXES
+    1. Remove the arguments.
+
+SEE ALSO
+    E1002

@@ -1,0 +1,7 @@
+import self.bank.Account
+
+fn peek(account: Account) -> Int {
+    account.balance
+}
+
+fn main() {}

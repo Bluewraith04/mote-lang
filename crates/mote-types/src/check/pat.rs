@@ -1,0 +1,819 @@
+//! Patterns: what they match and the names they bind.
+
+use std::sync::Arc;
+
+use mote_base::{Code, Span, Symbol};
+use mote_syntax::ast::{self, AstNode};
+use mote_syntax::{SyntaxElement, SyntaxKind, SyntaxNode, literals};
+
+use super::Checker;
+use crate::body::{Bound, LocalId, PatId, PatKind};
+use crate::collect::{name_of, name_ref};
+use crate::defs::Entity;
+use crate::infer::VarKind;
+use crate::report::{first_token, token_span};
+use crate::sig::{Shape, VariantSig, alias_type};
+use crate::ty::{DefId, DefKind, IntTy, Ty};
+
+/// The names a pattern binds.
+#[derive(Default)]
+struct Bindings {
+    bound: Vec<(Symbol, LocalId)>,
+    /// The names of the first alternative, shared by the others.
+    shared: Vec<(Symbol, LocalId)>,
+}
+
+/// How the parts of a variant pattern are written.
+enum Parts {
+    Unit,
+    Tuple(Vec<ast::Pat>),
+    Named {
+        fields: Vec<ast::FieldPat>,
+        rest: bool,
+    },
+}
+
+fn has_token(node: &SyntaxNode, kind: SyntaxKind) -> bool {
+    node.children_with_tokens().any(|e| e.kind() == kind)
+}
+
+fn children<N: AstNode>(node: &SyntaxNode) -> Vec<N> {
+    node.children().filter_map(N::cast).collect()
+}
+
+/// Whether `a` is below `b`.
+fn below(a: Bound, b: Bound) -> bool {
+    let negative = |bound: Bound| bound.negative && bound.magnitude != 0;
+    match (negative(a), negative(b)) {
+        (true, false) => true,
+        (false, true) => false,
+        (true, true) => a.magnitude > b.magnitude,
+        (false, false) => a.magnitude < b.magnitude,
+    }
+}
+
+impl Checker<'_, '_> {
+    /// Checks a pattern against the type it takes apart. The caller brings
+    /// the names into scope.
+    pub(super) fn pattern(
+        &mut self,
+        pattern: &ast::Pat,
+        ty: Ty,
+        mutable: bool,
+    ) -> (PatId, Vec<(Symbol, LocalId)>) {
+        let mut bindings = Bindings::default();
+        let pat = self.sub_pattern(pattern, ty, mutable, &mut bindings);
+        (pat, bindings.bound)
+    }
+
+    fn sub_pattern(
+        &mut self,
+        pattern: &ast::Pat,
+        ty: Ty,
+        mutable: bool,
+        bindings: &mut Bindings,
+    ) -> PatId {
+        let span = self.span(pattern.syntax());
+        let limit = self.cx.limits().expr_nesting;
+        if self.depth >= limit {
+            return self.pat_id(ty, span, PatKind::Error);
+        }
+        self.depth += 1;
+        let kind =
+            mote_base::stack_guard(|| self.pattern_kind(pattern, span, ty, mutable, bindings));
+        self.depth -= 1;
+        self.pat_id(ty, span, kind)
+    }
+
+    fn pattern_kind(
+        &mut self,
+        pattern: &ast::Pat,
+        span: Span,
+        ty: Ty,
+        mutable: bool,
+        bindings: &mut Bindings,
+    ) -> PatKind {
+        use ast::Pat as P;
+        match pattern {
+            P::WildcardPat(_) => PatKind::Wild,
+            P::IdentPat(ident) => {
+                let var = ident.var_token().is_some();
+                let Some((name, name_span)) = name_of(self.file, ident) else {
+                    return PatKind::Error;
+                };
+                if !var {
+                    match self.pattern_name(name) {
+                        Some((def, variant)) => {
+                            let parts = Parts::Unit;
+                            return self.variant(def, variant, parts, span, ty, mutable, bindings);
+                        }
+                        None if name.as_str() == "None" && self.map.prelude => {
+                            self.unsupported(name_span, "optional values");
+                            return PatKind::Error;
+                        }
+                        None => {}
+                    }
+                }
+                match self.binding(name, name_span, ty, mutable || var, bindings) {
+                    Some(local) => PatKind::Binding { local, sub: None },
+                    None => PatKind::Error,
+                }
+            }
+            P::BindAtPat(at) => {
+                let Some((name, name_span)) = name_of(self.file, at) else {
+                    return PatKind::Error;
+                };
+                let local = self.binding(name, name_span, ty, mutable, bindings);
+                let sub = children::<ast::Pat>(at.syntax())
+                    .first()
+                    .map(|p| self.sub_pattern(p, ty, mutable, bindings));
+                match local {
+                    Some(local) => PatKind::Binding { local, sub },
+                    None => PatKind::Error,
+                }
+            }
+            P::LiteralPat(literal) => self.literal_pattern(literal, span, ty),
+            P::RangePat(range) => self.range_pattern(range, span, ty),
+            P::OrPat(or) => self.or_pattern(or, ty, mutable, bindings),
+            P::PathPat(path) => {
+                let target = path.path().and_then(|p| self.pattern_path(&p));
+                self.named_pattern(target, Parts::Unit, span, ty, mutable, bindings)
+            }
+            P::TupleStructPat(tuple) => {
+                let target = tuple.path().and_then(|p| self.pattern_path(&p));
+                let parts = Parts::Tuple(tuple.fields().collect());
+                self.named_pattern(target, parts, span, ty, mutable, bindings)
+            }
+            P::StructPat(record) => {
+                let target = record.path().and_then(|p| self.pattern_path(&p));
+                let parts = Parts::Named {
+                    fields: record.fields().collect(),
+                    rest: record.rest().is_some(),
+                };
+                self.named_pattern(target, parts, span, ty, mutable, bindings)
+            }
+            P::InferredVariantPat(inferred) => {
+                let node = inferred.syntax();
+                let parts = if has_token(node, SyntaxKind::L_PAREN) {
+                    Parts::Tuple(inferred.elements().collect())
+                } else if has_token(node, SyntaxKind::L_BRACE) {
+                    Parts::Named {
+                        fields: inferred.fields().collect(),
+                        rest: !children::<ast::RestPat>(node).is_empty(),
+                    }
+                } else {
+                    Parts::Unit
+                };
+                let target = inferred
+                    .name()
+                    .and_then(|n| name_ref(self.file, &n))
+                    .and_then(|(name, at)| self.inferred_variant(name, at, Some(ty)));
+                self.named_pattern(target, parts, span, ty, mutable, bindings)
+            }
+            P::TuplePat(_) | P::SlicePat(_) | P::RestPat(_) => {
+                let what = match pattern {
+                    P::TuplePat(_) => "tuples",
+                    P::SlicePat(_) => "slice patterns",
+                    _ => "rest patterns here",
+                };
+                self.unsupported(span, what);
+                for inner in children::<ast::Pat>(pattern.syntax()) {
+                    self.sub_pattern(&inner, Ty::Error, mutable, bindings);
+                }
+                PatKind::Error
+            }
+        }
+    }
+
+    /// The unit struct or variant a bare name stands for.
+    fn pattern_name(&mut self, name: Symbol) -> Option<(DefId, u32)> {
+        let entity = if self.scope.iter().any(|(n, _)| *n == name) {
+            self.entity_in_scope(name)?
+        } else {
+            let binding = self.map.lookup(self.module, name)?;
+            let entity = binding.entity;
+            if matches!(entity, Entity::Def(_) | Entity::Variant(..)) {
+                self.used.extend(binding.import);
+            }
+            entity
+        };
+        let (def, variant) = match entity {
+            Entity::Def(def) if self.kind_of(def) == Some(DefKind::Struct) => (def, 0),
+            Entity::Variant(def, variant) => (def, variant),
+            _ => return None,
+        };
+        let adt = self.adt(def)?;
+        (adt.variants[variant as usize].shape == Shape::Unit).then_some((def, variant))
+    }
+
+    /// The struct or variant a path names.
+    fn pattern_path(&mut self, path: &ast::PathType) -> Option<(DefId, u32)> {
+        let span = self.span(path.syntax());
+        let mut entity: Option<Entity> = None;
+        for segment in path.segments() {
+            if let Some(args) = segment.generic_args() {
+                let span = self.span(args.syntax());
+                self.unsupported(span, "generics");
+                return None;
+            }
+            let (name, name_span) = segment.name().and_then(|n| name_ref(self.file, &n))?;
+            entity = Some(match entity {
+                Some(owner) => self.member_of(owner, name, name_span),
+                None => match self.head_entity(name, name_span, name_span) {
+                    Some(entity) => entity,
+                    None => break,
+                },
+            });
+            if entity == Some(Entity::Error) {
+                return None;
+            }
+        }
+        let entity = match entity {
+            Some(Entity::Def(def)) if self.kind_of(def) == Some(DefKind::Alias) => {
+                match alias_type(self.cx, def).ty {
+                    Ty::Adt(adt) => Some(Entity::Def(adt)),
+                    _ => entity,
+                }
+            }
+            other => other,
+        };
+        match entity {
+            Some(Entity::Def(def)) if self.kind_of(def) == Some(DefKind::Struct) => Some((def, 0)),
+            Some(Entity::Variant(def, variant)) => Some((def, variant)),
+            Some(Entity::Error | Entity::Unsupported) => None,
+            _ => {
+                self.report(
+                    Code::E1002,
+                    span,
+                    "this is not a struct or variant",
+                    "A path in a pattern names a struct or a variant.",
+                    "name a struct or a variant, or bind with a single name",
+                );
+                None
+            }
+        }
+    }
+
+    fn named_pattern(
+        &mut self,
+        target: Option<(DefId, u32)>,
+        parts: Parts,
+        span: Span,
+        ty: Ty,
+        mutable: bool,
+        bindings: &mut Bindings,
+    ) -> PatKind {
+        match target {
+            Some((def, variant)) => self.variant(def, variant, parts, span, ty, mutable, bindings),
+            None => {
+                self.unknown_parts(&parts, mutable, bindings);
+                PatKind::Error
+            }
+        }
+    }
+
+    /// Binds the names inside a pattern that was reported.
+    fn unknown_parts(&mut self, parts: &Parts, mutable: bool, bindings: &mut Bindings) {
+        match parts {
+            Parts::Unit => {}
+            Parts::Tuple(patterns) => {
+                for pattern in patterns {
+                    if !matches!(pattern, ast::Pat::RestPat(_)) {
+                        self.sub_pattern(pattern, Ty::Error, mutable, bindings);
+                    }
+                }
+            }
+            Parts::Named { fields, .. } => {
+                for field in fields {
+                    self.field_value(field, Ty::Error, mutable, bindings);
+                }
+            }
+        }
+    }
+
+    /// The pattern of one `name`, `var name` or `name: pattern`.
+    fn field_value(
+        &mut self,
+        field: &ast::FieldPat,
+        ty: Ty,
+        mutable: bool,
+        bindings: &mut Bindings,
+    ) -> PatId {
+        if let Some(pattern) = field.pat() {
+            return self.sub_pattern(&pattern, ty, mutable, bindings);
+        }
+        let span = self.span(field.syntax());
+        let var = field.var_token().is_some();
+        let local = field
+            .name()
+            .and_then(|n| name_ref(self.file, &n))
+            .and_then(|(name, at)| self.binding(name, at, ty, mutable || var, bindings));
+        let kind = match local {
+            Some(local) => PatKind::Binding { local, sub: None },
+            None => PatKind::Error,
+        };
+        self.pat_id(ty, span, kind)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn variant(
+        &mut self,
+        def: DefId,
+        variant: u32,
+        parts: Parts,
+        span: Span,
+        ty: Ty,
+        mutable: bool,
+        bindings: &mut Bindings,
+    ) -> PatKind {
+        let declared = self
+            .adt(def)
+            .map(|adt| adt.variants[variant as usize].clone());
+        let Some(declared) = declared else {
+            self.unknown_parts(&parts, mutable, bindings);
+            return PatKind::Error;
+        };
+        if !self.pattern_type(ty, Ty::Adt(def), span) {
+            self.unknown_parts(&parts, mutable, bindings);
+            return PatKind::Error;
+        }
+        let fields = match (&parts, declared.shape) {
+            (Parts::Unit, Shape::Unit) => Some(Vec::new()),
+            (Parts::Tuple(patterns), Shape::Tuple) => {
+                self.tuple_parts(def, &declared, patterns, span, mutable, bindings)
+            }
+            (Parts::Named { fields, rest }, Shape::Named) => {
+                Some(self.named_parts(def, &declared, fields, *rest, span, mutable, bindings))
+            }
+            _ => {
+                let help = match declared.shape {
+                    Shape::Unit => "write the bare name",
+                    Shape::Tuple => "write `Name(..)`",
+                    Shape::Named => "write `Name { .. }`",
+                };
+                self.report(
+                    Code::E2049,
+                    span,
+                    "the pattern is not shaped like the declaration",
+                    "A pattern is written the way the value is built.",
+                    help,
+                );
+                self.unknown_parts(&parts, mutable, bindings);
+                None
+            }
+        };
+        match fields {
+            Some(fields) => PatKind::Variant {
+                adt: def,
+                variant,
+                fields,
+            },
+            None => PatKind::Error,
+        }
+    }
+
+    fn tuple_parts(
+        &mut self,
+        def: DefId,
+        declared: &VariantSig,
+        patterns: &[ast::Pat],
+        span: Span,
+        mutable: bool,
+        bindings: &mut Bindings,
+    ) -> Option<Vec<PatId>> {
+        let count = declared.fields.len();
+        let rest = patterns
+            .iter()
+            .position(|p| matches!(p, ast::Pat::RestPat(_)));
+        let written = patterns.len() - usize::from(rest.is_some());
+        let fits = match rest {
+            Some(_) => written <= count,
+            None => written == count,
+        };
+        if !fits {
+            self.report(
+                Code::E2049,
+                span,
+                format!("the pattern has {written} fields, the value has {count}"),
+                "A pattern has one part for each field, or `..` for the others.",
+                "add or remove parts",
+            );
+        }
+        let before = rest.unwrap_or(patterns.len());
+        let mut fields = vec![None; count];
+        for (at, pattern) in patterns.iter().enumerate() {
+            if let ast::Pat::RestPat(rest_pattern) = pattern {
+                let span = self.span(pattern.syntax());
+                if rest != Some(at) {
+                    self.report(
+                        Code::E2049,
+                        span,
+                        "a pattern has one `..`",
+                        "`..` stands for all the fields not written.",
+                        "remove one",
+                    );
+                } else if name_of(self.file, rest_pattern).is_some() {
+                    self.unsupported(span, "named rest patterns");
+                }
+                continue;
+            }
+            // Parts after `..` count from the end.
+            let index = if at < before {
+                Some(at)
+            } else {
+                (count + at).checked_sub(patterns.len())
+            };
+            let index = index.filter(|&i| i < count && fields[i].is_none());
+            let Some(index) = index else {
+                self.sub_pattern(pattern, Ty::Error, mutable, bindings);
+                continue;
+            };
+            let field = &declared.fields[index];
+            if !matches!(pattern, ast::Pat::WildcardPat(_)) {
+                let at = self.span(pattern.syntax());
+                self.check_field_access(def, field.vis, field.name, at);
+            }
+            fields[index] = Some(self.sub_pattern(pattern, field.ty, mutable, bindings));
+        }
+        let fields = self.fill(declared, fields, span);
+        fits.then_some(fields)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn named_parts(
+        &mut self,
+        def: DefId,
+        declared: &VariantSig,
+        written: &[ast::FieldPat],
+        rest: bool,
+        span: Span,
+        mutable: bool,
+        bindings: &mut Bindings,
+    ) -> Vec<PatId> {
+        let mut fields = vec![None; declared.fields.len()];
+        for field in written {
+            let Some((name, name_span)) = field.name().and_then(|n| name_ref(self.file, &n)) else {
+                continue;
+            };
+            let Some(index) = declared.fields.iter().position(|f| f.name == name) else {
+                let owner = self.name_of_ty(Ty::Adt(def));
+                self.report(
+                    Code::E2013,
+                    name_span,
+                    format!("`{owner}` has no field `{name}`"),
+                    "A pattern names fields that are declared.",
+                    "check the spelling",
+                );
+                self.field_value(field, Ty::Error, mutable, bindings);
+                continue;
+            };
+            let sig = &declared.fields[index];
+            self.check_field_access(def, sig.vis, name, name_span);
+            let pat = self.field_value(field, sig.ty, mutable, bindings);
+            if fields[index].replace(pat).is_some() {
+                self.report(
+                    Code::E2011,
+                    name_span,
+                    format!("the field `{name}` is matched twice"),
+                    "A pattern names each field once.",
+                    "remove one of them",
+                );
+            }
+        }
+        let missing: Vec<&str> = declared
+            .fields
+            .iter()
+            .zip(&fields)
+            .filter(|(_, pat)| pat.is_none())
+            .map(|(f, _)| f.name.as_str())
+            .collect();
+        if !rest && !missing.is_empty() {
+            let list = missing.join("`, `");
+            self.report(
+                Code::E2049,
+                span,
+                format!("the pattern leaves out `{list}`"),
+                "A pattern names every field or ends with `..`.",
+                "name them or add `..`",
+            );
+        }
+        self.fill(declared, fields, span)
+    }
+
+    /// Puts a wildcard where no pattern was written.
+    fn fill(
+        &mut self,
+        declared: &VariantSig,
+        fields: Vec<Option<PatId>>,
+        span: Span,
+    ) -> Vec<PatId> {
+        fields
+            .into_iter()
+            .zip(&declared.fields)
+            .map(|(pat, field)| pat.unwrap_or_else(|| self.pat_id(field.ty, span, PatKind::Wild)))
+            .collect()
+    }
+
+    /// Requires a pattern of type `found` to fit a value of type `ty`.
+    fn pattern_type(&mut self, ty: Ty, found: Ty, span: Span) -> bool {
+        if matches!(self.table.resolve(ty), Ty::Error | Ty::Never) {
+            return false;
+        }
+        if self.table.unify(ty, found) {
+            return true;
+        }
+        let (expected, found) = (self.name_of_ty(ty), self.name_of_ty(found));
+        self.report(
+            Code::E2049,
+            span,
+            format!("this pattern is a `{found}`, the value is a `{expected}`"),
+            "A pattern has the type of the value it takes apart.",
+            format!("write a pattern of `{expected}`"),
+        );
+        false
+    }
+
+    fn binding(
+        &mut self,
+        name: Symbol,
+        span: Span,
+        ty: Ty,
+        mutable: bool,
+        bindings: &mut Bindings,
+    ) -> Option<LocalId> {
+        if bindings.bound.iter().any(|(n, _)| *n == name) {
+            self.report(
+                Code::E1003,
+                span,
+                format!("`{name}` is bound twice in one pattern"),
+                "A pattern binds each name once.",
+                "rename one of them",
+            );
+            return None;
+        }
+        let shared = bindings.shared.iter().find(|(n, _)| *n == name);
+        let local = match shared {
+            Some(&(_, local)) => {
+                let first = self.body.local(local);
+                let (first_ty, first_mutable) = (first.ty, first.mutable);
+                if !self.table.unify(first_ty, ty) || first_mutable != mutable {
+                    self.report(
+                        Code::E2046,
+                        span,
+                        format!("`{name}` differs between the alternatives"),
+                        "Every alternative binds a name with one type and the same `var`.",
+                        "bind it the same way in each",
+                    );
+                }
+                local
+            }
+            None => self.local(name, ty, mutable, span),
+        };
+        bindings.bound.push((name, local));
+        Some(local)
+    }
+
+    fn or_pattern(
+        &mut self,
+        or: &ast::OrPat,
+        ty: Ty,
+        mutable: bool,
+        bindings: &mut Bindings,
+    ) -> PatKind {
+        let start = bindings.bound.len();
+        let outer = bindings.shared.len();
+        let mut first: Option<Vec<(Symbol, LocalId)>> = None;
+        let mut alternatives = Vec::new();
+        for alternative in or.alternatives() {
+            bindings.bound.truncate(start);
+            alternatives.push(self.sub_pattern(&alternative, ty, mutable, bindings));
+            let names = bindings.bound[start..].to_vec();
+            match &first {
+                None => {
+                    bindings.shared.extend(&names);
+                    first = Some(names);
+                }
+                Some(first) => {
+                    let has =
+                        |list: &[(Symbol, LocalId)], name| list.iter().any(|(n, _)| *n == name);
+                    let differs = first
+                        .iter()
+                        .map(|&(name, _)| (name, has(&names, name)))
+                        .chain(names.iter().map(|&(name, _)| (name, has(first, name))))
+                        .find(|&(_, both)| !both);
+                    if let Some((name, _)) = differs {
+                        let span = self.span(alternative.syntax());
+                        self.report(
+                            Code::E2046,
+                            span,
+                            format!("`{name}` is not bound by every alternative"),
+                            "Every alternative binds the same names.",
+                            "bind it in each or in none",
+                        );
+                    }
+                }
+            }
+        }
+        bindings.shared.truncate(outer);
+        bindings.bound.truncate(start);
+        bindings.bound.extend(first.into_iter().flatten());
+        PatKind::Or(alternatives)
+    }
+
+    fn literal_pattern(&mut self, literal: &ast::LiteralPat, span: Span, ty: Ty) -> PatKind {
+        let negative = literal.minus_token().is_some();
+        let Some(written) = literal.literal() else {
+            return PatKind::Error;
+        };
+        let Some(token) = first_token(written.syntax()) else {
+            return PatKind::Error;
+        };
+        let text = token.text();
+        if negative && token.kind() != SyntaxKind::INT && token.kind() != SyntaxKind::FLOAT {
+            self.report(
+                Code::E2049,
+                span,
+                "only numbers take a minus sign",
+                "A pattern is written the way the value is built.",
+                "remove the `-`",
+            );
+            return PatKind::Error;
+        }
+        let (found, kind) = match token.kind() {
+            SyntaxKind::INT | SyntaxKind::CHAR => {
+                let Some((bound, found)) = self.bound(&written, negative) else {
+                    return PatKind::Error;
+                };
+                let kind = PatKind::Range {
+                    low: Some(bound),
+                    high: Some(bound),
+                    inclusive: true,
+                };
+                (found, kind)
+            }
+            SyntaxKind::STRING => {
+                let value = literals::string_value(token.kind(), text, &mut Vec::new());
+                (Ty::String, PatKind::String(Arc::from(value)))
+            }
+            SyntaxKind::RAW_STRING => match literals::raw_string_value(text) {
+                Some(value) => (Ty::String, PatKind::String(Arc::from(value))),
+                None => return PatKind::Error,
+            },
+            SyntaxKind::KW_TRUE => (Ty::Bool, PatKind::Bool(true)),
+            SyntaxKind::KW_FALSE => (Ty::Bool, PatKind::Bool(false)),
+            SyntaxKind::KW_NULL => (Ty::Null, PatKind::Null),
+            SyntaxKind::FLOAT => {
+                self.float_pattern(span);
+                return PatKind::Error;
+            }
+            _ => {
+                self.unsupported(span, "byte strings");
+                return PatKind::Error;
+            }
+        };
+        // A string literal matches a borrowed string too.
+        if found == Ty::String && self.table.resolve(ty) == Ty::StrSlice {
+            return kind;
+        }
+        if self.pattern_type(ty, found, span) {
+            kind
+        } else {
+            PatKind::Error
+        }
+    }
+
+    fn float_pattern(&mut self, span: Span) {
+        self.report(
+            Code::E2047,
+            span,
+            "a float cannot be a pattern",
+            "Floats are compared in a guard.",
+            "bind the value and compare it with `if`",
+        );
+    }
+
+    /// An integer or character in a pattern, and its type.
+    fn bound(&mut self, literal: &ast::Literal, negative: bool) -> Option<(Bound, Ty)> {
+        let token = first_token(literal.syntax())?;
+        let text = token.text();
+        let span = token_span(self.file, &token);
+        let (magnitude, ty) = match token.kind() {
+            SyntaxKind::CHAR => (u128::from(u32::from(literals::char_value(text)?)), Ty::Char),
+            SyntaxKind::INT => {
+                let suffix = literals::split_suffix(token.kind(), text).1;
+                let ty = match IntTy::ALL.iter().find(|i| suffix_of(**i) == suffix) {
+                    Some(&int) => Ty::Int(int),
+                    None if suffix.is_empty() => self.table.fresh(VarKind::Int),
+                    None => {
+                        self.report(
+                            Code::E2410,
+                            span,
+                            format!("unknown literal suffix `{suffix}`"),
+                            "A suffix names a built-in number type.",
+                            "remove the suffix",
+                        );
+                        return None;
+                    }
+                };
+                let Some(value) = literals::int_value(text) else {
+                    self.report(
+                        Code::E2002,
+                        span,
+                        "this number does not fit any integer type",
+                        "A literal fits its type.",
+                        "use a smaller number",
+                    );
+                    return None;
+                };
+                (value, ty)
+            }
+            SyntaxKind::FLOAT => {
+                self.float_pattern(span);
+                return None;
+            }
+            _ => {
+                self.report(
+                    Code::E2049,
+                    span,
+                    "a range runs between integers or characters",
+                    "Only integers and characters are ordered in patterns.",
+                    "use an integer or a character",
+                );
+                return None;
+            }
+        };
+        Some((
+            Bound {
+                negative,
+                magnitude,
+            },
+            ty,
+        ))
+    }
+
+    fn range_pattern(&mut self, range: &ast::RangePat, span: Span, ty: Ty) -> PatKind {
+        let inclusive = has_token(range.syntax(), SyntaxKind::DOT2_EQ);
+        // The sign of an upper bound follows the dots.
+        let end_negative = range
+            .syntax()
+            .children_with_tokens()
+            .filter_map(SyntaxElement::into_token)
+            .any(|t| t.kind() == SyntaxKind::MINUS);
+        let mut ok = true;
+        let mut read = |this: &mut Self, node: Option<SyntaxNode>, negative: bool| {
+            let node = node?;
+            let (literal, negative) = match ast::LiteralPat::cast(node.clone()) {
+                Some(pattern) => (pattern.literal(), pattern.minus_token().is_some()),
+                None => (ast::Literal::cast(node.clone()), negative),
+            };
+            let Some(literal) = literal else {
+                let span = this.span(&node);
+                this.unsupported(span, "constants in patterns");
+                ok = false;
+                return None;
+            };
+            let bound = this.bound(&literal, negative);
+            ok &= bound.is_some_and(|(_, found)| this.pattern_type(ty, found, span));
+            bound.map(|(bound, _)| bound)
+        };
+        let low = read(self, range.start(), false);
+        let high = read(self, range.end(), end_negative);
+        if !ok {
+            return PatKind::Error;
+        }
+        if let (Some(low), Some(high)) = (low, high)
+            && (below(high, low) || !inclusive && !below(low, high))
+        {
+            self.report(
+                Code::E2049,
+                span,
+                "this range is empty",
+                "A range pattern matches at least one value.",
+                "put the smaller bound first",
+            );
+        }
+        PatKind::Range {
+            low,
+            high,
+            inclusive,
+        }
+    }
+}
+
+/// The literal suffix of an integer type.
+fn suffix_of(int: IntTy) -> &'static str {
+    match int {
+        IntTy::I8 => "i8",
+        IntTy::I16 => "i16",
+        IntTy::I32 => "i32",
+        IntTy::I64 => "i64",
+        IntTy::I128 => "i128",
+        IntTy::ISize => "isize",
+        IntTy::U8 => "u8",
+        IntTy::U16 => "u16",
+        IntTy::U32 => "u32",
+        IntTy::U64 => "u64",
+        IntTy::U128 => "u128",
+        IntTy::USize => "usize",
+    }
+}

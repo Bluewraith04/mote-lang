@@ -1,0 +1,11 @@
+fn pick(flag: Bool) -> Int {
+    let n: Int
+    if flag {
+        n = 1
+    } else {
+        return 0
+    }
+    n
+}
+
+fn main() {}

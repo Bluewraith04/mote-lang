@@ -1,0 +1,32 @@
+TITLE
+    unknown field
+
+RULE
+    A field is one that the struct declares.
+
+WHY
+    A struct has exactly the fields written in its declaration.
+
+WRONG
+        struct Point {
+            x: Int
+        }
+
+        fn get(p: Point) -> Int {
+            p.z
+        }
+
+RIGHT
+        struct Point {
+            x: Int
+        }
+
+        fn get(p: Point) -> Int {
+            p.x
+        }
+
+FIXES
+    1. Check the spelling.
+
+SEE ALSO
+    E2015

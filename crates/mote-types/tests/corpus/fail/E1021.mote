@@ -1,0 +1,7 @@
+import self.Color.Red //~ E1021
+
+enum Color {
+    Red
+}
+
+fn main() {}

@@ -1,0 +1,598 @@
+//! Calls, methods, arguments and the `var` and `own` markers.
+
+use mote_base::{Code, Span, Symbol};
+use mote_syntax::SyntaxNode;
+use mote_syntax::ast::{self, AstNode};
+
+use super::expr::Resolved;
+use super::ops::Place;
+use super::{Checker, Site};
+use crate::body::{Callee, ExprId, ExprKind};
+use crate::collect::name_ref;
+use crate::defs::{Entity, nearest};
+use crate::infer::VarKind;
+use crate::sig::{Convention, FnSig, Shape, item_signature};
+use crate::ty::{DefId, DefKind, Ty};
+
+/// A `var` or `own` written before a call chain.
+#[derive(Clone, Copy)]
+pub(super) struct Marker {
+    var: bool,
+    span: Span,
+}
+
+struct Param {
+    name: Symbol,
+    convention: Convention,
+    ty: Ty,
+    has_default: bool,
+}
+
+struct Argument {
+    name: Option<(Symbol, Span)>,
+    value: ast::Expr,
+}
+
+/// The method call a marker applies to: the first one of the chain.
+fn marked_call(expr: &ast::Expr) -> Option<u32> {
+    let mut current = Some(expr.clone());
+    let mut found = None;
+    while let Some(expr) = current {
+        current = match expr {
+            ast::Expr::MethodCall(call) => {
+                found = Some(call.syntax().text_range().start);
+                call.receiver()
+            }
+            ast::Expr::FieldExpr(field) => field.receiver(),
+            ast::Expr::CallExpr(call) => call.callee(),
+            _ => None,
+        };
+    }
+    found
+}
+
+fn arguments(file: mote_base::FileId, list: Option<ast::ArgList>) -> Vec<Argument> {
+    let Some(list) = list else {
+        return Vec::new();
+    };
+    list.syntax()
+        .children()
+        .filter_map(|node: SyntaxNode| {
+            if let Some(named) = ast::NamedArg::cast(node.clone()) {
+                let name = named.name().and_then(|n| name_ref(file, &n))?;
+                Some(Argument {
+                    name: Some(name),
+                    value: named.value()?,
+                })
+            } else {
+                Some(Argument {
+                    name: None,
+                    value: ast::Expr::cast(node)?,
+                })
+            }
+        })
+        .collect()
+}
+
+impl Checker<'_, '_> {
+    pub(super) fn marked(
+        &mut self,
+        marked: &ast::MarkedExpr,
+        span: Span,
+        expected: Option<Ty>,
+    ) -> ExprId {
+        let Some(inner) = marked.inner() else {
+            return self.poison(span);
+        };
+        let marker = Marker {
+            var: marked.var_token().is_some(),
+            span,
+        };
+        match marked_call(&inner) {
+            Some(at) => {
+                self.marked.insert(at, marker);
+            }
+            None => self.unexpected_marker(marker),
+        }
+        self.expr(&inner, expected)
+    }
+
+    fn unexpected_marker(&mut self, marker: Marker) {
+        let word = if marker.var { "var" } else { "own" };
+        self.report(
+            Code::E2032,
+            marker.span,
+            format!("`{word}` is not expected here"),
+            "A marker goes on an argument or receiver that the function changes or takes.",
+            format!("remove `{word}`"),
+        );
+    }
+
+    /// Checks arguments nobody takes, so their own errors show.
+    fn stray(&mut self, args: Vec<Argument>) {
+        for arg in args {
+            let value = match &arg.value {
+                ast::Expr::MarkedExpr(m) if marked_call(&arg.value).is_none() => m.inner(),
+                other => Some(other.clone()),
+            };
+            if let Some(value) = value {
+                self.expr(&value, None);
+            }
+        }
+    }
+
+    pub(super) fn call(
+        &mut self,
+        call: &ast::CallExpr,
+        span: Span,
+        expected: Option<Ty>,
+    ) -> ExprId {
+        let args = arguments(self.file, call.args());
+        let Some(callee) = call.callee() else {
+            self.stray(args);
+            return self.poison(span);
+        };
+        match self.resolve_value(&callee) {
+            Resolved::Entity(entity, at, name) => self.call_entity(entity, at, name, args, span),
+            Resolved::Inferred(name, at) => match self.inferred_variant(name, at, expected) {
+                Some((def, variant)) => {
+                    let entity = Entity::Variant(def, variant);
+                    self.call_entity(entity, at, name, args, span)
+                }
+                None => {
+                    self.stray(args);
+                    self.poison(span)
+                }
+            },
+            Resolved::Value => {
+                let callee = self.expr(&callee, None);
+                if self.ty_of(callee) != Ty::Error {
+                    self.not_a_function(self.body.expr(callee).span);
+                }
+                self.stray(args);
+                self.poison(span)
+            }
+        }
+    }
+
+    fn not_a_function(&mut self, span: Span) {
+        self.report(
+            Code::E2037,
+            span,
+            "this is not a function",
+            "Functions, tuple structs and tuple variants are called.",
+            "remove the arguments",
+        );
+    }
+
+    fn call_entity(
+        &mut self,
+        entity: Entity,
+        at: Span,
+        name: Symbol,
+        args: Vec<Argument>,
+        span: Span,
+    ) -> ExprId {
+        match entity {
+            Entity::Def(def) => match self.kind_of(def) {
+                Some(DefKind::Function) => {
+                    let signature = item_signature(self.cx, def);
+                    let Some(signature) = signature.as_fn() else {
+                        self.stray(args);
+                        return self.poison(span);
+                    };
+                    // `Type.method(value, ..)` passes the receiver first.
+                    let params = params_of(signature, true);
+                    let args = self.arguments(&params, args, at, name);
+                    let kind = ExprKind::Call {
+                        callee: Callee::Function(def),
+                        receiver: None,
+                        args,
+                    };
+                    self.push(signature.ret, span, kind)
+                }
+                Some(DefKind::Struct) => self.call_tuple(def, 0, at, args, span),
+                _ => {
+                    self.not_a_function(at);
+                    self.stray(args);
+                    self.poison(span)
+                }
+            },
+            Entity::Variant(def, variant) => self.call_tuple(def, variant, at, args, span),
+            Entity::Builtin(builtin) => {
+                let params: Vec<Param> = builtin
+                    .params()
+                    .iter()
+                    .map(|&(name, ty)| Param {
+                        name: mote_base::intern(name),
+                        convention: Convention::Read,
+                        ty,
+                        has_default: false,
+                    })
+                    .collect();
+                let args = self.arguments(&params, args, at, name);
+                let kind = ExprKind::Call {
+                    callee: Callee::Builtin(builtin),
+                    receiver: None,
+                    args,
+                };
+                self.push(builtin.ret(), span, kind)
+            }
+            Entity::Unsupported | Entity::Error => {
+                self.stray(args);
+                self.poison(span)
+            }
+            _ => {
+                self.not_a_function(at);
+                self.stray(args);
+                self.poison(span)
+            }
+        }
+    }
+
+    /// A tuple struct or tuple variant written as a call.
+    fn call_tuple(
+        &mut self,
+        def: DefId,
+        variant: u32,
+        at: Span,
+        args: Vec<Argument>,
+        span: Span,
+    ) -> ExprId {
+        let declared = self
+            .adt(def)
+            .map(|adt| adt.variants[variant as usize].clone());
+        let Some(declared) = declared.filter(|v| v.shape == Shape::Tuple) else {
+            self.not_a_function(at);
+            self.stray(args);
+            return self.poison(span);
+        };
+        self.check_literal_visibility(def, &declared, at);
+        let params: Vec<Param> = declared
+            .fields
+            .iter()
+            .map(|f| Param {
+                name: f.name,
+                convention: Convention::Read,
+                ty: f.ty,
+                has_default: false,
+            })
+            .collect();
+        let fields = self.arguments(&params, args, at, declared.name);
+        let kind = ExprKind::Construct {
+            adt: def,
+            variant,
+            fields,
+            base: None,
+        };
+        self.push(Ty::Adt(def), span, kind)
+    }
+
+    pub(super) fn method_call(
+        &mut self,
+        call: &ast::MethodCall,
+        span: Span,
+        expected: Option<Ty>,
+    ) -> ExprId {
+        let marker = self.marked.remove(&call.syntax().text_range().start);
+        let args = arguments(self.file, call.args());
+        let name = call.name().and_then(|n| name_ref(self.file, &n));
+        let (Some(receiver), Some((name, name_span))) = (call.receiver(), name) else {
+            self.stray(args);
+            return self.poison(span);
+        };
+        if let Some(generics) = call.generic_args() {
+            let at = self.span(generics.syntax());
+            self.unsupported(at, "generics");
+            self.stray(args);
+            return self.poison(span);
+        }
+        match self.resolve_value(&receiver) {
+            Resolved::Entity(entity, ..) => {
+                if let Some(marker) = marker {
+                    self.unexpected_marker(marker);
+                }
+                let member = self.member_of(entity, name, name_span);
+                self.call_entity(member, name_span, name, args, span)
+            }
+            Resolved::Inferred(variant, at) => {
+                self.inferred_variant(variant, at, expected);
+                self.stray(args);
+                self.poison(span)
+            }
+            Resolved::Value => {
+                let receiver = self.expr(&receiver, None);
+                self.method(receiver, name, name_span, args, marker, span)
+            }
+        }
+    }
+
+    fn method(
+        &mut self,
+        receiver: ExprId,
+        name: Symbol,
+        name_span: Span,
+        args: Vec<Argument>,
+        marker: Option<Marker>,
+        span: Span,
+    ) -> ExprId {
+        let ty = self.ty_of(receiver);
+        let def = match ty {
+            Ty::Adt(def) => def,
+            Ty::Error | Ty::Never => {
+                self.stray(args);
+                return self.poison(span);
+            }
+            Ty::Var(_) if self.table.kind(ty) == Some(VarKind::Any) => {
+                self.report(
+                    Code::E2009,
+                    span,
+                    "the type must be known before a method is called",
+                    "Types are inferred from left to right.",
+                    "write the type of the value",
+                );
+                self.stray(args);
+                return self.poison(span);
+            }
+            _ => {
+                self.unsupported(name_span, "methods of built-in types");
+                self.stray(args);
+                return self.poison(span);
+            }
+        };
+        let methods = self
+            .map
+            .def(def)
+            .map(|d| d.methods.as_slice())
+            .unwrap_or(&[]);
+        let Some(&(_, method)) = methods.iter().find(|(n, _)| *n == name) else {
+            let owner = self.name_of_ty(ty);
+            let mut diag = crate::report::error(
+                Code::E1001,
+                name_span,
+                format!("`{owner}` has no method `{name}`"),
+                "A method is a function of an `extend` block with `self`.",
+                "check the spelling",
+            );
+            if let Some(close) = nearest(name.as_str(), methods.iter().map(|(n, _)| n.as_str())) {
+                diag = diag.suggest_maybe(name_span, "a similar method exists", close);
+            }
+            self.diags.push(diag);
+            self.stray(args);
+            return self.poison(span);
+        };
+        if let Some(data) = self.map.def(method)
+            && !self.map.visible(data.vis, data.module, self.module)
+        {
+            self.report(
+                Code::E1030,
+                name_span,
+                format!("the method `{name}` is private"),
+                "A private name is visible in its module and the modules below it.",
+                "make it `pub(pkg)` or `pub`",
+            );
+        }
+        let signature = item_signature(self.cx, method);
+        let Some(signature) = signature.as_fn() else {
+            self.stray(args);
+            return self.poison(span);
+        };
+        let Some((convention, _)) = signature.receiver else {
+            let owner = self.name_of_ty(ty);
+            self.report(
+                Code::E1001,
+                name_span,
+                format!("`{name}` takes no receiver"),
+                "Only a function with `self` is called on a value.",
+                format!("call it as `{owner}.{name}(..)`"),
+            );
+            self.stray(args);
+            return self.poison(span);
+        };
+        match (convention, marker) {
+            (Convention::Var, Some(marker)) if marker.var => self.require_mutable(receiver),
+            (Convention::Var, _) => {
+                let at = self.body.expr(receiver).span;
+                self.missing_var(at, "the receiver");
+            }
+            (Convention::Own, Some(marker)) if !marker.var => {}
+            (_, Some(marker)) => self.unexpected_marker(marker),
+            (_, None) => {}
+        }
+        let params = params_of(signature, false);
+        let args = self.arguments(&params, args, name_span, name);
+        let kind = ExprKind::Call {
+            callee: Callee::Function(method),
+            receiver: Some(receiver),
+            args,
+        };
+        self.push(signature.ret, span, kind)
+    }
+
+    fn missing_var(&mut self, span: Span, what: &str) {
+        let start = span.shrink_to_start();
+        self.diags.push(
+            crate::report::error(
+                Code::E2031,
+                span,
+                format!("{what} is changed by the call and is not marked `var`"),
+                "A call that changes a value says so with `var`.",
+                "write `var` in front",
+            )
+            .suggest_machine(start, "add the marker", "var "),
+        );
+    }
+
+    fn require_mutable(&mut self, id: ExprId) {
+        if self.place(id) == Place::Mutable {
+            return;
+        }
+        let span = self.body.expr(id).span;
+        self.report(
+            Code::E2033,
+            span,
+            "`var` needs a value that can change",
+            "`var` goes on a `var` binding, a `var` parameter or a field of one.",
+            "declare the variable with `var`",
+        );
+    }
+
+    /// Matches arguments to parameters and checks them, in written order.
+    fn arguments(
+        &mut self,
+        params: &[Param],
+        args: Vec<Argument>,
+        at: Span,
+        function: Symbol,
+    ) -> Vec<(u32, ExprId)> {
+        let positional = args.iter().filter(|a| a.name.is_none()).count();
+        let defaults = params.iter().any(|p| p.has_default);
+        let named = positional < args.len();
+        if positional > params.len() {
+            self.wrong_count(at, function, params.len(), args.len());
+        }
+        let mut given = vec![false; params.len()];
+        let mut checked = Vec::new();
+        let mut next = 0;
+        for arg in args {
+            let target = match arg.name {
+                None => {
+                    next += 1;
+                    (next <= params.len()).then(|| next - 1)
+                }
+                Some((name, span)) => {
+                    let found = params.iter().position(|p| p.name == name);
+                    match found {
+                        None => {
+                            let mut diag = crate::report::error(
+                                Code::E2420,
+                                span,
+                                format!("`{function}` has no parameter `{name}`"),
+                                "A named argument names a parameter.",
+                                "check the spelling",
+                            );
+                            let names = params.iter().map(|p| p.name.as_str());
+                            if let Some(close) = nearest(name.as_str(), names) {
+                                diag = diag.suggest_maybe(span, "a similar name exists", close);
+                            }
+                            self.diags.push(diag);
+                        }
+                        Some(_) if name.as_str().starts_with('_') => self.report(
+                            Code::E2424,
+                            span,
+                            format!("`{name}` is passed by position only"),
+                            "A parameter starting with `_` has no name to callers.",
+                            "remove the name",
+                        ),
+                        Some(found) if given[found] => self.report(
+                            Code::E2421,
+                            span,
+                            format!("`{name}` is given twice"),
+                            "A parameter is given once.",
+                            "remove one of the arguments",
+                        ),
+                        Some(_) => {}
+                    }
+                    found.filter(|&f| !given[f])
+                }
+            };
+            let Some(index) = target else {
+                self.stray(vec![arg]);
+                continue;
+            };
+            given[index] = true;
+            let id = self.argument(&params[index], &arg.value);
+            checked.push((index as u32, id));
+        }
+        let missing: Vec<&Param> = params
+            .iter()
+            .zip(&given)
+            .filter(|&(p, &given)| !given && !p.has_default)
+            .map(|(p, _)| p)
+            .collect();
+        if let Some(first) = missing.first()
+            && positional <= params.len()
+        {
+            if named || defaults {
+                let name = first.name;
+                self.report(
+                    Code::E2422,
+                    at,
+                    format!("missing the argument `{name}` of `{function}`"),
+                    "A parameter without a default is given.",
+                    format!("pass `{name}`"),
+                );
+            } else {
+                let given = given.iter().filter(|g| **g).count();
+                self.wrong_count(at, function, params.len(), given);
+            }
+        }
+        checked
+    }
+
+    fn wrong_count(&mut self, at: Span, function: Symbol, expected: usize, found: usize) {
+        self.report(
+            Code::E2036,
+            at,
+            format!("`{function}` takes {expected} arguments, {found} are given"),
+            "A call passes one argument for each parameter.",
+            "add or remove arguments",
+        );
+    }
+
+    fn argument(&mut self, param: &Param, value: &ast::Expr) -> ExprId {
+        let (value, marker) = match value {
+            // A marker before a method call belongs to its receiver.
+            ast::Expr::MarkedExpr(marked) if marked_call(value).is_none() => {
+                let marker = Marker {
+                    var: marked.var_token().is_some(),
+                    span: self.span(marked.syntax()),
+                };
+                match marked.inner() {
+                    Some(inner) => (inner, Some(marker)),
+                    None => (value.clone(), None),
+                }
+            }
+            other => (other.clone(), None),
+        };
+        let id = self.expr(&value, Some(param.ty));
+        match (param.convention, marker) {
+            (Convention::Var, Some(marker)) if marker.var => self.require_mutable(id),
+            (Convention::Var, _) => {
+                let at = self.body.expr(id).span;
+                self.missing_var(at, "the argument");
+            }
+            (Convention::Own, Some(marker)) if !marker.var => {}
+            (_, Some(marker)) => self.unexpected_marker(marker),
+            (_, None) => {}
+        }
+        // A `var` argument is the place itself, so nothing converts it.
+        let site = match param.convention {
+            Convention::Var => Site::Plain,
+            _ => Site::Borrow,
+        };
+        self.coerce(id, param.ty, site)
+    }
+}
+
+/// The parameters a call matches; `with_receiver` puts `self` first.
+fn params_of(signature: &FnSig, with_receiver: bool) -> Vec<Param> {
+    let receiver = signature
+        .receiver
+        .filter(|_| with_receiver)
+        .map(|(convention, ty)| Param {
+            name: mote_base::intern("self"),
+            convention,
+            ty,
+            has_default: false,
+        });
+    receiver
+        .into_iter()
+        .chain(signature.params.iter().map(|p| Param {
+            name: p.name,
+            convention: p.convention,
+            ty: p.ty,
+            has_default: p.has_default,
+        }))
+        .collect()
+}

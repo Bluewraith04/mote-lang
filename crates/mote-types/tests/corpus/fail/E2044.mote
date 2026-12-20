@@ -1,0 +1,4 @@
+fn main() {
+    let value = 3
+    let 1 = value else {} //~ E2044
+}

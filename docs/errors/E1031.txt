@@ -1,0 +1,24 @@
+TITLE
+    re-export is more visible than its target
+
+RULE
+    A re-export is no more visible than what it names.
+
+WHY
+    An import cannot widen what a module decided to hide.
+
+WRONG
+        struct Hidden
+
+        pub import self.Hidden as Shown
+
+RIGHT
+        pub struct Hidden
+
+        pub import self.Hidden as Shown
+
+FIXES
+    1. Raise the visibility of the target or lower that of the import.
+
+SEE ALSO
+    E1030

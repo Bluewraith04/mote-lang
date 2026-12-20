@@ -1,0 +1,26 @@
+TITLE
+    assignment to an immutable binding
+
+RULE
+    Only a "var" binding or parameter changes. A "let" is assigned once.
+
+WHY
+    A reader can rely on a "let" keeping its value.
+
+WRONG
+        fn main() {
+            let n = 1
+            n = 2
+        }
+
+RIGHT
+        fn main() {
+            var n = 1
+            n = 2
+        }
+
+FIXES
+    1. Declare it with "var".
+
+SEE ALSO
+    E2040, E2033

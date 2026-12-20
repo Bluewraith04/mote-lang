@@ -1,0 +1,6 @@
+import std.sys
+
+fn main() {
+    let written = sys.write(1, "hello\n")
+    sys.exit(written)
+}

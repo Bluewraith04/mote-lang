@@ -1,0 +1,9 @@
+fn answer() -> Int {
+    42
+}
+
+fn forever() -> Int {
+    loop {}
+}
+
+fn main() {}

@@ -1,0 +1,26 @@
+TITLE
+    duplicate enum discriminant
+
+RULE
+    Each variant has its own number.
+
+WHY
+    Two variants with one number could not be told apart.
+
+WRONG
+        enum Color {
+            Red = 1
+            Green = 1
+        }
+
+RIGHT
+        enum Color {
+            Red = 1
+            Green = 2
+        }
+
+FIXES
+    1. Give one variant another number.
+
+SEE ALSO
+    E2021, E2022

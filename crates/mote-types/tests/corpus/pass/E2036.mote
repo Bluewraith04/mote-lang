@@ -1,0 +1,5 @@
+fn one(n: Int) {}
+
+fn main() {
+    one(1)
+}

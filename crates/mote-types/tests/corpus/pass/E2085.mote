@@ -1,0 +1,7 @@
+type A = B
+
+type B = Int
+
+fn main() {
+    let a: A = 1
+}

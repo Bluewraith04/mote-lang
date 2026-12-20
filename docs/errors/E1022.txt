@@ -1,0 +1,26 @@
+TITLE
+    cyclic imports
+
+RULE
+    An import path ends at a declaration.
+
+WHY
+    Imports that name each other name nothing.
+
+WRONG
+        pub import self.other.thing
+
+        // file: other.mote
+        pub import pkg.thing
+
+RIGHT
+        pub import self.other.thing
+
+        // file: other.mote
+        pub fn thing() {}
+
+FIXES
+    1. Import the module that declares the item.
+
+SEE ALSO
+    E2085

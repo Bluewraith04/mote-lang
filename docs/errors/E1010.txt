@@ -1,0 +1,27 @@
+TITLE
+    directory has .mote files but no mod.mote
+
+RULE
+    A folder is a module when it has a "mod.mote".
+
+WHY
+    The module's own file says that the folder is part of the package.
+
+WRONG
+        fn main() {}
+
+        // file: shapes/circle.mote
+        pub struct Circle
+
+RIGHT
+        fn main() {}
+
+        // file: shapes/mod.mote
+        // file: shapes/circle.mote
+        pub struct Circle
+
+FIXES
+    1. Add a "mod.mote" to the folder.
+
+SEE ALSO
+    E1013

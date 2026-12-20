@@ -1,0 +1,454 @@
+//! What each module of the package declares and imports.
+
+use std::sync::Arc;
+
+use mote_base::{StableHash, StableHasher, Symbol};
+use mote_db::syntax::AstId;
+use mote_db::{Cx, query};
+use rustc_hash::FxHashMap;
+
+use crate::collect::collect;
+use crate::ty::{DefId, DefKind, Ty};
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub enum Vis {
+    /// The declaring module and the modules below it.
+    Private,
+    Package,
+    Public,
+}
+
+impl Vis {
+    pub fn describe(self) -> &'static str {
+        match self {
+            Vis::Private => "private",
+            Vis::Package => "pub(pkg)",
+            Vis::Public => "pub",
+        }
+    }
+}
+
+/// The modules of `std` that the compiler provides itself.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum StdModule {
+    Root,
+    Sys,
+    Prelude,
+}
+
+/// The functions of `std` that the compiler provides itself.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum Builtin {
+    /// `std.sys.write`.
+    Write,
+    /// `std.sys.exit`.
+    Exit,
+}
+
+impl Builtin {
+    pub fn path(self) -> &'static str {
+        match self {
+            Builtin::Write => "std.sys.write",
+            Builtin::Exit => "std.sys.exit",
+        }
+    }
+
+    pub fn params(self) -> &'static [(&'static str, Ty)] {
+        match self {
+            Builtin::Write => &[("fd", Ty::INT), ("text", Ty::StrSlice)],
+            Builtin::Exit => &[("code", Ty::INT)],
+        }
+    }
+
+    pub fn ret(self) -> Ty {
+        match self {
+            Builtin::Write => Ty::INT,
+            Builtin::Exit => Ty::Never,
+        }
+    }
+}
+
+/// What a name stands for.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum Entity {
+    Module(DefId),
+    Std(StdModule),
+    Def(DefId),
+    Primitive(Ty),
+    Builtin(Builtin),
+    /// A variant of an enum, by position.
+    Variant(DefId, u32),
+    /// A name of something that was reported as not supported.
+    Unsupported,
+    /// A name that failed to resolve and was reported.
+    Error,
+}
+
+/// The names of the prelude that stand for nothing this compiler implements.
+const UNSUPPORTED_PRELUDE: &[&str] = &[
+    "Option",
+    "Some",
+    "None",
+    "Result",
+    "Ok",
+    "Err",
+    "List",
+    "Map",
+    "Set",
+    "Slice",
+    "MutSlice",
+    "Box",
+    "Weak",
+    "Range",
+    "RangeInclusive",
+    "Ordering",
+    "Bytes",
+    "AnyError",
+    "Eq",
+    "Ord",
+    "TotalOrd",
+    "Hash",
+    "Clone",
+    "Default",
+    "Debug",
+    "Display",
+    "ToString",
+    "From",
+    "Into",
+    "TryFrom",
+    "FromStr",
+    "Iter",
+    "IntoIter",
+    "IterExt",
+    "FromIter",
+    "Extend",
+    "Drop",
+    "Close",
+    "Send",
+    "Copyable",
+    "Error",
+    "print",
+    "println",
+    "eprint",
+    "eprintln",
+    "fault",
+    "assert",
+    "assert_eq",
+    "assert_ne",
+    "debug_assert",
+    "unreachable",
+    "todo",
+    "fail",
+    "min",
+    "max",
+    "clamp",
+    "drop",
+    "dbg",
+];
+
+/// What a prelude name stands for, if it is one.
+pub fn prelude(name: &str) -> Option<Entity> {
+    if let Some(ty) = Ty::primitive(name) {
+        return Some(Entity::Primitive(ty));
+    }
+    UNSUPPORTED_PRELUDE
+        .contains(&name)
+        .then_some(Entity::Unsupported)
+}
+
+/// A name in a module's namespace.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Binding {
+    pub entity: Entity,
+    pub vis: Vis,
+    /// The import that made the binding, in [`DefMap::imports`].
+    pub import: Option<u32>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ModuleData {
+    pub def: DefId,
+    pub parent: Option<usize>,
+    pub file: mote_base::FileId,
+    pub children: Vec<(Symbol, usize)>,
+    pub names: FxHashMap<Symbol, Binding>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct DefData {
+    pub def: DefId,
+    pub kind: DefKind,
+    pub name: Symbol,
+    pub module: usize,
+    pub vis: Vis,
+    pub ast: AstId,
+    /// The type whose `extend` block declares this function.
+    pub owner: Option<DefId>,
+    /// The functions of the `extend` blocks of a type.
+    pub methods: Vec<(Symbol, DefId)>,
+    /// The variant names of an enum.
+    pub variants: Vec<Symbol>,
+}
+
+/// One name that an import line binds.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ImportData {
+    pub module: usize,
+    pub name: Symbol,
+    pub vis: Vis,
+    /// The import item and the place of the name among those it binds.
+    pub ast: AstId,
+    pub leaf: u32,
+}
+
+/// The names of the package.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct DefMap {
+    pub modules: Vec<ModuleData>,
+    /// In module order, then source order.
+    pub defs: Vec<DefData>,
+    pub imports: Vec<ImportData>,
+    /// The imports that other imports and `extend` blocks go through.
+    pub used: Vec<u32>,
+    pub index: FxHashMap<DefId, u32>,
+    pub module_index: FxHashMap<DefId, usize>,
+    pub prelude: bool,
+}
+
+impl StableHash for DefMap {
+    fn stable_hash(&self, hasher: &mut StableHasher) {
+        hasher.write_u64(self.modules.len() as u64);
+        for module in &self.modules {
+            hasher.write_u32(module.def.index());
+            hasher.write_u32(module.names.len() as u32);
+        }
+        hasher.write_u64(self.defs.len() as u64);
+        for def in &self.defs {
+            hasher.write_u32(def.def.index());
+            hasher.write_u32(def.ast.index());
+            hasher.write_u8(def.vis as u8);
+            def.variants.stable_hash(hasher);
+        }
+        hasher.write_u64(self.imports.len() as u64);
+        for import in &self.imports {
+            hasher.write_u32(import.ast.index());
+            import.name.stable_hash(hasher);
+        }
+        self.prelude.stable_hash(hasher);
+    }
+}
+
+/// Why a path segment names nothing.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PathError {
+    NotFound,
+    /// The name exists but is visible only in and below a module.
+    Private(usize),
+    /// The entity before the segment has no members.
+    NoMembers,
+    Unsupported,
+    /// The segment follows something already reported.
+    Silent,
+}
+
+impl DefMap {
+    pub fn def(&self, def: DefId) -> Option<&DefData> {
+        self.index.get(&def).map(|&at| &self.defs[at as usize])
+    }
+
+    /// Whether something declared at `vis` in `from` is visible in `at`.
+    pub fn visible(&self, vis: Vis, from: usize, at: usize) -> bool {
+        vis > Vis::Private
+            || std::iter::successors(Some(at), |&m| self.modules[m].parent).any(|m| m == from)
+    }
+
+    /// A bare name as seen by a module: its own names, then the prelude.
+    pub fn lookup(&self, module: usize, name: Symbol) -> Option<Binding> {
+        if let Some(&binding) = self.modules[module].names.get(&name) {
+            return Some(binding);
+        }
+        let entity = prelude(name.as_str()).filter(|_| self.prelude)?;
+        Some(Binding {
+            entity,
+            vis: Vis::Public,
+            import: None,
+        })
+    }
+
+    /// The path of a module as written from the package root.
+    pub fn module_path(&self, module: usize) -> String {
+        match self.modules[module].parent {
+            None => "pkg".to_string(),
+            Some(parent) => {
+                let name = self.modules[parent]
+                    .children
+                    .iter()
+                    .find(|&&(_, child)| child == module)
+                    .map_or("?", |(name, _)| name.as_str());
+                format!("{}.{name}", self.module_path(parent))
+            }
+        }
+    }
+
+    /// The member `name` of `entity`, seen from the module `at`.
+    pub fn member(&self, entity: Entity, name: Symbol, at: usize) -> Result<Binding, PathError> {
+        let public = |entity| Binding {
+            entity,
+            vis: Vis::Public,
+            import: None,
+        };
+        match entity {
+            Entity::Module(def) => {
+                let module = self.module_index[&def];
+                let data = &self.modules[module];
+                let own = data.names.get(&name).copied();
+                // A child module wins over an import of the same name.
+                if let Some(&(_, child)) = data.children.iter().find(|(n, _)| *n == name)
+                    && own.is_none_or(|b| b.import.is_some())
+                {
+                    return Ok(public(Entity::Module(self.modules[child].def)));
+                }
+                let binding = own.ok_or(PathError::NotFound)?;
+                if self.visible(binding.vis, module, at) {
+                    Ok(binding)
+                } else {
+                    Err(PathError::Private(module))
+                }
+            }
+            Entity::Std(StdModule::Root) => match name.as_str() {
+                "sys" => Ok(public(Entity::Std(StdModule::Sys))),
+                "prelude" => Ok(public(Entity::Std(StdModule::Prelude))),
+                _ => Err(PathError::Unsupported),
+            },
+            Entity::Std(StdModule::Sys) => match name.as_str() {
+                "write" => Ok(public(Entity::Builtin(Builtin::Write))),
+                "exit" => Ok(public(Entity::Builtin(Builtin::Exit))),
+                _ => Err(PathError::Unsupported),
+            },
+            Entity::Std(StdModule::Prelude) => match prelude(name.as_str()) {
+                Some(Entity::Unsupported) => Err(PathError::Unsupported),
+                Some(entity) => Ok(public(entity)),
+                None => Err(PathError::NotFound),
+            },
+            Entity::Def(def) => {
+                let data = self.def(def).ok_or(PathError::Silent)?;
+                if let Some(at) = data.variants.iter().position(|&v| v == name) {
+                    return Ok(public(Entity::Variant(def, at as u32)));
+                }
+                if let Some(&(_, method)) = data.methods.iter().find(|(n, _)| *n == name) {
+                    let method = self.def(method).ok_or(PathError::Silent)?;
+                    if !self.visible(method.vis, method.module, at) {
+                        return Err(PathError::Private(method.module));
+                    }
+                    return Ok(public(Entity::Def(method.def)));
+                }
+                Err(match data.kind {
+                    DefKind::Function => PathError::NoMembers,
+                    _ => PathError::NotFound,
+                })
+            }
+            // Methods of built-in types belong to `std`.
+            Entity::Primitive(_) => Err(PathError::Unsupported),
+            Entity::Builtin(_) | Entity::Variant(..) => Err(PathError::NoMembers),
+            Entity::Unsupported | Entity::Error => Err(PathError::Silent),
+        }
+    }
+
+    /// Resolves a dotted path as written in `module`; the error holds the
+    /// position of the segment that names nothing. `used` sees each import
+    /// the path goes through.
+    pub fn resolve(
+        &self,
+        module: usize,
+        segments: &[Symbol],
+        used: &mut impl FnMut(u32),
+    ) -> Result<Binding, (usize, PathError)> {
+        let Some(&first) = segments.first() else {
+            return Err((0, PathError::Silent));
+        };
+        let fixed = |def| Binding {
+            entity: Entity::Module(def),
+            vis: Vis::Public,
+            import: None,
+        };
+        let mut binding = match first.as_str() {
+            "pkg" => fixed(self.modules[0].def),
+            "self" => fixed(self.modules[module].def),
+            "super" => {
+                let parent = self.modules[module].parent;
+                fixed(self.modules[parent.ok_or((0, PathError::NoMembers))?].def)
+            }
+            _ => self.lookup(module, first).ok_or((0, PathError::NotFound))?,
+        };
+        binding.import.into_iter().for_each(&mut *used);
+        for (at, &name) in segments.iter().enumerate().skip(1) {
+            binding = self
+                .member(binding.entity, name, module)
+                .map_err(|error| (at, error))?;
+            binding.import.into_iter().for_each(&mut *used);
+        }
+        Ok(binding)
+    }
+
+    /// The names that could have been meant by `name` in a module.
+    pub fn similar(&self, module: usize, name: &str) -> Option<&'static str> {
+        #[allow(clippy::disallowed_methods)] // Sorted below.
+        let names = self.modules[module].names.keys().map(|s| s.as_str());
+        let mut names: Vec<&'static str> = names.collect();
+        names.sort_unstable();
+        nearest(name, names.into_iter())
+    }
+}
+
+/// The candidate closest to `name`, if it is close.
+pub fn nearest<'a>(name: &str, candidates: impl Iterator<Item = &'a str>) -> Option<&'a str> {
+    candidates
+        .map(|c| (distance(name, c), c))
+        .filter(|&(d, c)| d <= 2 && d < name.len() || c.eq_ignore_ascii_case(name))
+        .min_by_key(|&(d, c)| {
+            let shared = name.chars().zip(c.chars()).take_while(|(a, b)| a == b);
+            (d, std::cmp::Reverse(shared.count()), c)
+        })
+        .map(|(_, c)| c)
+}
+
+fn distance(a: &str, b: &str) -> usize {
+    let b: Vec<char> = b.chars().collect();
+    let mut row: Vec<usize> = (0..=b.len()).collect();
+    for (i, x) in a.chars().enumerate() {
+        let mut previous = row[0];
+        row[0] = i + 1;
+        for (j, &y) in b.iter().enumerate() {
+            let substituted = previous + usize::from(x != y);
+            previous = row[j + 1];
+            row[j + 1] = substituted.min(row[j] + 1).min(row[j + 1] + 1);
+        }
+    }
+    row[b.len()]
+}
+
+query! {
+    /// Every declaration and import of the package, resolved.
+    pub struct DefMapQuery as fn def_map(cx, key: ()) -> Arc<DefMap> {
+        let () = key;
+        Arc::new(collect(cx))
+    }
+}
+
+/// The definitions of the package that have a signature, in a fixed order.
+pub fn all_defs(cx: &Cx<'_>) -> Vec<DefId> {
+    def_map(cx, ()).defs.iter().map(|d| d.def).collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn suggests_close_names() {
+        let names = ["length", "width", "Height"];
+        assert_eq!(nearest("lenght", names.into_iter()), Some("length"));
+        assert_eq!(nearest("height", names.into_iter()), Some("Height"));
+        assert_eq!(nearest("x", names.into_iter()), None);
+    }
+}

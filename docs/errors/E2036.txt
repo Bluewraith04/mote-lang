@@ -1,0 +1,28 @@
+TITLE
+    wrong number of arguments
+
+RULE
+    A call passes one argument for each parameter.
+
+WHY
+    Every parameter needs a value and no value is dropped.
+
+WRONG
+        fn one(n: Int) {}
+
+        fn main() {
+            one(1, 2)
+        }
+
+RIGHT
+        fn one(n: Int) {}
+
+        fn main() {
+            one(1)
+        }
+
+FIXES
+    1. Add or remove arguments.
+
+SEE ALSO
+    E2422

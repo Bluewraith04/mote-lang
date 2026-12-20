@@ -1,0 +1,8 @@
+struct Point
+
+fn main() {
+    let a = true + false //~ E2005
+    let b = Point == Point //~ E2005
+    let c = !1 //~ E2005
+    let d = -1u8 //~ E2005
+}

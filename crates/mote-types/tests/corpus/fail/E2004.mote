@@ -1,0 +1,5 @@
+fn add(a: Int, b: Float) -> Float {
+    a + b //~ E2004
+}
+
+fn main() {}

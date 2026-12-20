@@ -1,0 +1,3 @@
+pub import self.other.thing //~ E1022
+
+fn main() {}

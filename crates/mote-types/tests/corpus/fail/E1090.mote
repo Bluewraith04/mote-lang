@@ -1,0 +1,3 @@
+@@no_prelude //~ E1090
+
+fn main() {}

@@ -1,0 +1,24 @@
+TITLE
+    recursive type alias
+
+RULE
+    A type alias does not stand for itself.
+
+WHY
+    Following the names would never reach a type.
+
+WRONG
+        type A = B
+
+        type B = A
+
+RIGHT
+        type A = B
+
+        type B = Int
+
+FIXES
+    1. Name a struct, an enum or a primitive.
+
+SEE ALSO
+    E2017

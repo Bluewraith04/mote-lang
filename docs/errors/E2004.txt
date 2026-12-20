@@ -1,0 +1,24 @@
+TITLE
+    operands of a binary operator have different types
+
+RULE
+    Both operands of a binary operator have the same type.
+
+WHY
+    Choosing a common type would convert a value without saying so.
+
+WRONG
+        fn add(a: Int, b: Float) -> Float {
+            a + b
+        }
+
+RIGHT
+        fn add(a: Int, b: Float) -> Float {
+            a as Float + b
+        }
+
+FIXES
+    1. Cast one side with "as".
+
+SEE ALSO
+    E2001, E2007

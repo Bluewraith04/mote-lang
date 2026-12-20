@@ -1,0 +1,24 @@
+TITLE
+    recursive type has infinite size
+
+RULE
+    A struct or enum does not hold itself directly.
+
+WHY
+    A value holds its fields, so such a value would never end.
+
+WRONG
+        struct Node {
+            next: Node
+        }
+
+RIGHT
+        struct Node {
+            next: Int
+        }
+
+FIXES
+    1. Break the cycle, for example with an index into a collection.
+
+SEE ALSO
+    E2085

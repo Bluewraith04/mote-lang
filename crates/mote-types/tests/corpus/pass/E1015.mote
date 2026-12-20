@@ -1,0 +1,11 @@
+struct Point {
+    x: Int
+}
+
+extend Point {
+    fn x_of(self) -> Int {
+        self.x
+    }
+}
+
+fn main() {}

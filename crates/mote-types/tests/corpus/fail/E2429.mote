@@ -1,0 +1,3 @@
+fn bump(var n: Int = 0) {} //~ E2429
+
+fn main() {}

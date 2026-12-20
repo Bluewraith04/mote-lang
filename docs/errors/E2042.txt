@@ -1,0 +1,29 @@
+TITLE
+    assignment target is not a place
+
+RULE
+    A variable or a field of one is assigned.
+
+WHY
+    A temporary value has nowhere to keep the new one.
+
+WRONG
+        fn zero() -> Int {
+            0
+        }
+
+        fn main() {
+            zero() = 1
+        }
+
+RIGHT
+        fn main() {
+            var zero = 0
+            zero = 1
+        }
+
+FIXES
+    1. Assign to a variable.
+
+SEE ALSO
+    E2041

@@ -1,0 +1,22 @@
+TITLE
+    unknown file attribute
+
+RULE
+    File attributes come from a closed list.
+
+WHY
+    An attribute that means nothing would be ignored.
+
+WRONG
+        @@speed
+
+        fn main() {}
+
+RIGHT
+        fn main() {}
+
+FIXES
+    1. Remove the attribute or check its spelling.
+
+SEE ALSO
+    E2556

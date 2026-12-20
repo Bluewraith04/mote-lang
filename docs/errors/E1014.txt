@@ -1,0 +1,24 @@
+TITLE
+    "super" used in the root module
+
+RULE
+    "super" names the parent module.
+
+WHY
+    The root module has no parent.
+
+WRONG
+        import super.thing
+
+RIGHT
+        import self.thing as other
+
+        fn thing() {
+            other()
+        }
+
+FIXES
+    1. Write "pkg" or "self".
+
+SEE ALSO
+    E1020

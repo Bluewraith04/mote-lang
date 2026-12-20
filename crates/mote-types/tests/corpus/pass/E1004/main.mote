@@ -1,0 +1,8 @@
+import self.other.value as other_value
+
+fn value() {}
+
+fn main() {
+    value()
+    other_value()
+}

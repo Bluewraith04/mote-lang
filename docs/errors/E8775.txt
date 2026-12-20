@@ -1,0 +1,27 @@
+TITLE
+    construct not supported by this compiler
+
+RULE
+    A construct of the language that this compiler does not implement is an
+    error. It is never accepted and ignored.
+
+WHY
+    A program that compiles does what it says.
+
+WRONG
+        fn main() {
+            let pair = (1, 2)
+        }
+
+RIGHT
+        struct Pair(Int, Int)
+
+        fn main() {
+            let pair = Pair(1, 2)
+        }
+
+FIXES
+    1. Write the program without the construct named in the message.
+
+SEE ALSO
+    E1001

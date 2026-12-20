@@ -1,0 +1,138 @@
+struct Point {
+    x: Int
+    y: Int
+}
+
+struct Pair(Int, Bool)
+
+struct Marker
+
+enum Shape {
+    Empty
+    Square(Int)
+    Rect { width: Int, height: Int }
+}
+
+enum Color {
+    Red
+    Green = 4
+    Blue
+}
+
+type Count = UInt32
+
+extend Point {
+    fn origin() -> Self {
+        Self { x: 0, y: 0 }
+    }
+
+    fn sum(self) -> Int {
+        self.x + self.y
+    }
+
+    fn move_by(var self, dx: Int, dy: Int = 0) {
+        self.x += dx
+        self.y += dy
+    }
+
+    fn into_x(own self) -> Int {
+        self.x
+    }
+}
+
+fn area(shape: Shape) -> Int {
+    match shape {
+        .Empty => 0
+        .Square(side) => side * side
+        Shape.Rect { width, height: h } => width * h
+    }
+}
+
+fn length(text: StrSlice) -> Int {
+    7
+}
+
+fn bump(var n: Int) {
+    n += 1
+}
+
+fn count(limit: Count) -> Count {
+    var total: Count = 0
+    for i in 0..limit {
+        total += i
+    }
+    total
+}
+
+fn classify(n: Int) -> Char {
+    match n {
+        ..0 => 'n'
+        0 => 'z'
+        1..=9 | 10 => 's'
+        big @ 11.. if big % 2 == 0 => 'e'
+        _ => 'o'
+    }
+}
+
+fn first_even(limit: Int) -> Int {
+    var i = 0
+    loop {
+        if i >= limit {
+            break -1
+        }
+        if i % 2 == 0 && i > 0 {
+            break (i)
+        }
+        i += 1
+    }
+}
+
+fn main() {
+    var p = Point.origin()
+    var p.move_by(1)
+    Point.move_by(var p, dy: 2, dx: 1)
+    let q = Point { x: 3, ..p }
+    let Point { x, .. } = q
+    let pair = Pair(x, true)
+    let Pair(number, flag) = pair
+    var total = q.sum() + pair.0 + number
+    bump(var total)
+    let text = "hello"
+    let n = length(text)
+    let slice: StrSlice = "there"
+    let shape = if flag { Shape.Square(n) } else { .Empty }
+    let size = area(shape) + area(.Rect { width: 1, height: 2 })
+    let code = Color.Blue as Int
+    let letter = classify(size + code)
+    let wide = letter as UInt32 as Float
+    let half = wide / 2.0
+    let small = 200u8 as Char
+    let marker = Marker
+    let owned = q.into_x()
+    let later: Int
+    if size > 0 {
+        later = 1
+    } else {
+        later = 2
+    }
+    var index = 0
+    outer: while index < 10 {
+        index += 1
+        loop {
+            if index > 5 {
+                break outer
+            }
+            continue outer
+        }
+    }
+    let Shape.Square(side) = shape else {
+        return
+    }
+    if let Color.Red = Color.Green && side > 0 {
+        std_like(half, small, total, later, n, owned, count(3), first_even(side))
+    }
+    let _ = slice
+    let _ = marker
+}
+
+fn std_like(a: Float, b: Char, c: Int, d: Int, e: Int, f: Int, g: Count, h: Int) {}

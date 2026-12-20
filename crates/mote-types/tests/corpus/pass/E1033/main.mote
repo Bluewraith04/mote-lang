@@ -1,0 +1,5 @@
+import self.bank.Account
+
+fn main() {
+    let account = Account.empty()
+}

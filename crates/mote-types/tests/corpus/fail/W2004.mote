@@ -1,0 +1,3 @@
+fn main() {
+    let a = 300 as UInt8 //~ W2004
+}

@@ -1,0 +1,24 @@
+TITLE
+    discriminant does not fit the representation type
+
+RULE
+    A discriminant fits Int32.
+
+WHY
+    The number is stored in that type.
+
+WRONG
+        enum Big {
+            Huge = 4294967296
+        }
+
+RIGHT
+        enum Big {
+            Huge = 2147483647
+        }
+
+FIXES
+    1. Use a smaller number.
+
+SEE ALSO
+    E2020

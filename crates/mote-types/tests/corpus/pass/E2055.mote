@@ -1,0 +1,6 @@
+fn main() {
+    let n: Int = match true {
+        true => 1
+        false => return
+    }
+}

@@ -1,0 +1,24 @@
+TITLE
+    "break" or "continue" outside a loop
+
+RULE
+    "break" and "continue" act on a loop around them.
+
+WHY
+    Outside a loop there is nothing to leave.
+
+WRONG
+        fn main() {
+            break
+        }
+
+RIGHT
+        fn main() {
+            return
+        }
+
+FIXES
+    1. Remove it, or use "return".
+
+SEE ALSO
+    E2060

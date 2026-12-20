@@ -1,0 +1,26 @@
+TITLE
+    unreachable code
+
+RULE
+    Nothing runs after an expression that never ends.
+
+WHY
+    Code that never runs is usually a mistake.
+
+WRONG
+        fn main() {
+            return
+            let n = 1
+        }
+
+RIGHT
+        fn main() {
+            let n = 1
+            return
+        }
+
+FIXES
+    1. Remove the code or move it.
+
+SEE ALSO
+    W2001

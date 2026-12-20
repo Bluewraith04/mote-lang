@@ -1,0 +1,5 @@
+enum Code {
+    First = 2
+}
+
+fn main() {}

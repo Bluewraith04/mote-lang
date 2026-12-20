@@ -1,0 +1,30 @@
+TITLE
+    float literal in pattern
+
+RULE
+    A float is not a pattern.
+
+WHY
+    Two floats that print alike may differ, so matching them misleads.
+
+WRONG
+        fn pick(x: Float) {
+            match x {
+                1.5 => {}
+                _ => {}
+            }
+        }
+
+RIGHT
+        fn pick(x: Float) {
+            match x {
+                y if y == 1.5 => {}
+                _ => {}
+            }
+        }
+
+FIXES
+    1. Bind the value and compare it in a guard.
+
+SEE ALSO
+    E2049

@@ -1,0 +1,24 @@
+TITLE
+    integer literal where a float is required
+
+RULE
+    An integer literal never takes a float type.
+
+WHY
+    The way a number is written says what it is.
+
+WRONG
+        fn main() {
+            let a: Float = 1
+        }
+
+RIGHT
+        fn main() {
+            let a: Float = 1.0
+        }
+
+FIXES
+    1. Write the number with a decimal point.
+
+SEE ALSO
+    E2001

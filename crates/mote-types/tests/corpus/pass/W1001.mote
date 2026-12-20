@@ -1,0 +1,5 @@
+import std.sys.exit
+
+fn main() {
+    exit(0)
+}

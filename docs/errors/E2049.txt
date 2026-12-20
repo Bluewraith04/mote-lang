@@ -1,0 +1,31 @@
+TITLE
+    pattern does not fit the matched type
+
+RULE
+    A pattern has the type and shape of the value it takes apart, and a
+    range is not empty.
+
+WHY
+    Such a pattern could never match.
+
+WRONG
+        fn pick(n: Int) {
+            match n {
+                true => {}
+                _ => {}
+            }
+        }
+
+RIGHT
+        fn pick(n: Int) {
+            match n {
+                1 => {}
+                _ => {}
+            }
+        }
+
+FIXES
+    1. Write the pattern the way the value is built.
+
+SEE ALSO
+    E2001

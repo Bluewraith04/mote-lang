@@ -1,0 +1,32 @@
+TITLE
+    duplicate field in literal
+
+RULE
+    A literal or pattern names each field once.
+
+WHY
+    One of the two would be ignored.
+
+WRONG
+        struct Point {
+            x: Int
+        }
+
+        fn main() {
+            let p = Point { x: 1, x: 2 }
+        }
+
+RIGHT
+        struct Point {
+            x: Int
+        }
+
+        fn main() {
+            let p = Point { x: 2 }
+        }
+
+FIXES
+    1. Remove one of them.
+
+SEE ALSO
+    E2012

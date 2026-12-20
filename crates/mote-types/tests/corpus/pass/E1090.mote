@@ -1,0 +1,5 @@
+import std.prelude.Int as Number
+
+fn main() {
+    let n: Number = 1
+}

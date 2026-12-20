@@ -1,0 +1,38 @@
+TITLE
+    struct literal needs a private field
+
+RULE
+    Building a value needs every field to be visible.
+
+WHY
+    A module with private fields decides how its values are made.
+
+WRONG
+        fn main() {
+            let account = pkg.bank.Account {}
+        }
+
+        // file: bank.mote
+        pub struct Account {
+            balance: Int
+        }
+
+RIGHT
+        fn main() {
+            let account = pkg.bank.open()
+        }
+
+        // file: bank.mote
+        pub struct Account {
+            balance: Int
+        }
+
+        pub fn open() -> Account {
+            Account { balance: 0 }
+        }
+
+FIXES
+    1. Call a public function that builds the value.
+
+SEE ALSO
+    E1032

@@ -1,0 +1,5 @@
+struct Hidden
+
+pub import self.Hidden as Shown //~ E1031
+
+fn main() {}

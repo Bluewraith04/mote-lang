@@ -1,0 +1,24 @@
+TITLE
+    float literal out of range for its type
+
+RULE
+    A literal fits its type.
+
+WHY
+    A number too large for the type would become infinity.
+
+WRONG
+        fn main() {
+            let a = 1e999
+        }
+
+RIGHT
+        fn main() {
+            let a = 1e99
+        }
+
+FIXES
+    1. Use a smaller number or a wider type.
+
+SEE ALSO
+    E2002

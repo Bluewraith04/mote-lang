@@ -1,0 +1,28 @@
+TITLE
+    "break" with a value outside "loop"
+
+RULE
+    Only "loop" takes its value from "break".
+
+WHY
+    "while" and "for" can end without reaching a "break".
+
+WRONG
+        fn main() {
+            while true {
+                break 1
+            }
+        }
+
+RIGHT
+        fn main() {
+            let n = loop {
+                break 1
+            }
+        }
+
+FIXES
+    1. Remove the value or use "loop".
+
+SEE ALSO
+    E2059

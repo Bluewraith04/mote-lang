@@ -1,1 +1,55 @@
+//! Names and types: the module tree, imports and visibility, the signatures
+//! of declarations and the checking of function bodies.
+//!
+//! The driver sets the sources with [`set_package`] and collects what is
+//! wrong with them through [`check`].
 
+pub mod body;
+mod check;
+mod collect;
+pub mod defs;
+mod exhaustive;
+mod flow;
+mod infer;
+mod lower;
+pub mod modules;
+mod package;
+mod report;
+pub mod sig;
+pub mod ty;
+pub mod typecheck;
+
+use mote_base::{LintLevels, Report};
+use mote_db::{Cx, Root};
+
+pub use defs::{DefMap, def_map};
+pub use modules::{PackageSources, module_tree, set_package};
+pub use sig::{AliasType, ItemSignature, alias_type, item_signature};
+pub use ty::{DefId, Ty};
+pub use typecheck::{CheckedBody, typecheck_body};
+
+use defs::DefMapQuery;
+use package::PackageChecks;
+use ty::DefKind;
+use typecheck::BodyDiagnostics;
+
+/// Every diagnostic of the package, from its files to its bodies.
+pub fn check(cx: &Cx<'_>, levels: LintLevels, deny_warnings: bool) -> Report {
+    let map = def_map(cx, ());
+    let mut roots = vec![Root::new::<DefMapQuery>(())];
+    for data in &map.defs {
+        match data.kind {
+            DefKind::Alias => roots.push(Root::new::<AliasType>(data.def)),
+            DefKind::Struct | DefKind::Enum => {
+                roots.push(Root::new::<ItemSignature>(data.def));
+            }
+            DefKind::Function => {
+                roots.push(Root::new::<ItemSignature>(data.def));
+                roots.push(Root::new::<BodyDiagnostics>(data.def));
+            }
+            DefKind::Module => {}
+        }
+    }
+    roots.push(Root::new::<PackageChecks>(()));
+    cx.all_diagnostics(&roots, levels, deny_warnings)
+}

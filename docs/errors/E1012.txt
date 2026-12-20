@@ -1,0 +1,23 @@
+TITLE
+    module names collide on a case-insensitive disk
+
+RULE
+    Two module names differ by more than case.
+
+WHY
+    Some file systems hold only one of the two files.
+
+WRONG
+    Two files named "shape.mote" and "Shape.mote" in one folder.
+
+RIGHT
+        fn main() {}
+
+        // file: shape.mote
+        // file: shape_list.mote
+
+FIXES
+    1. Rename one of the files.
+
+SEE ALSO
+    E1011

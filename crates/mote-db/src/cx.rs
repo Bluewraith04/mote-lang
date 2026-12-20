@@ -157,7 +157,7 @@ impl<'db> Cx<'db> {
             low: depth,
             cyclic: false,
             reads,
-            diags: DiagSink::new(),
+            diags: DiagSink::collecting(),
         });
         depth
     }
