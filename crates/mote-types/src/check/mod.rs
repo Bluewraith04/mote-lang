@@ -124,7 +124,7 @@ pub(crate) fn check_function(cx: &Cx<'_>, map: &DefMap, def: DefId, root: Syntax
         file: data.map_or(FileId::from_u32(0), |d| map.modules[d.module].file),
         owner: data.and_then(|d| d.owner),
         body: TypedBody::default(),
-        table: InferTable::default(),
+        table: InferTable::new(cx.limits().inference_vars),
         diags: Vec::new(),
         used: Vec::new(),
         scope: Vec::new(),
@@ -141,6 +141,9 @@ pub(crate) fn check_function(cx: &Cx<'_>, map: &DefMap, def: DefId, root: Syntax
         // What a generic function means is unknown.
         if function.generic_params().is_none() {
             checker.function(&function, signature);
+            if checker.table.overflowed {
+                checker.too_many_variables(&function);
+            }
         }
     }
     checker.finish()
@@ -151,6 +154,19 @@ use mote_syntax::ast::HasGenericParams;
 use mote_syntax::ast::HasName;
 
 impl Checker<'_, '_> {
+    fn too_many_variables(&mut self, function: &ast::FnItem) {
+        let span = function
+            .name()
+            .map_or_else(|| self.span(function.syntax()), |n| self.span(n.syntax()));
+        self.report(
+            Code::E2552,
+            span,
+            "this body has too many types to infer",
+            "A body has a limit of type variables.",
+            "split the function or write more types",
+        );
+    }
+
     fn function(&mut self, function: &ast::FnItem, signature: &FnSig) {
         self.ret = signature.ret;
         let list = function.params();

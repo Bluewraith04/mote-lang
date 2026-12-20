@@ -49,3 +49,17 @@ fn module_names_differ_by_more_than_case() {
     let found = codes(&files, Limits::default());
     assert!(found.contains(&"E1012".to_string()), "{found:?}");
 }
+
+#[test]
+fn bodies_with_too_many_variables_are_an_error() {
+    let text = "fn main() {\n    let a = 1\n    let b = 2\n    let c = 3\n}\n";
+    let small = Limits {
+        inference_vars: 2,
+        ..Limits::default()
+    };
+    assert_eq!(
+        codes(&main_file(text.to_string()), Limits::default()),
+        [""; 0]
+    );
+    assert_eq!(codes(&main_file(text.to_string()), small), ["E2552"]);
+}

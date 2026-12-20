@@ -29,13 +29,29 @@ impl VarKind {
     }
 }
 
-#[derive(Default)]
 pub struct InferTable {
     vars: Vec<(VarKind, Option<Ty>)>,
+    limit: u32,
+    /// Whether a variable past the limit was asked for.
+    pub overflowed: bool,
 }
 
 impl InferTable {
+    /// A table of at most `limit` variables.
+    pub fn new(limit: u32) -> InferTable {
+        InferTable {
+            vars: Vec::new(),
+            limit,
+            overflowed: false,
+        }
+    }
+
+    /// A new variable, or the error type past the limit.
     pub fn fresh(&mut self, kind: VarKind) -> Ty {
+        if self.vars.len() >= self.limit as usize {
+            self.overflowed = true;
+            return Ty::Error;
+        }
         self.vars.push((kind, None));
         Ty::Var(self.vars.len() as u32 - 1)
     }
@@ -101,7 +117,7 @@ mod tests {
 
     #[test]
     fn literal_variables_keep_their_class() {
-        let mut table = InferTable::default();
+        let mut table = InferTable::new(8);
         let int = table.fresh(VarKind::Int);
         let float = table.fresh(VarKind::Float);
         let any = table.fresh(VarKind::Any);
