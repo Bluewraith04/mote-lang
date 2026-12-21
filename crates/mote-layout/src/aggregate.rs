@@ -245,8 +245,11 @@ pub(crate) fn c_like(discriminants: &[i128]) -> Layout {
 
 /// An enum with payloads, given the fields of each variant.
 pub(crate) fn enumeration(variants: &[Vec<Arc<Layout>>], max: u64) -> Result<Layout, Overflow> {
-    if variants.is_empty() {
-        return Ok(empty(true));
+    match variants {
+        [] => return Ok(empty(true)),
+        // Nothing to tell apart, so the enum is laid out as a struct.
+        [only] => return structure(only, max),
+        _ => {}
     }
     match niche_encoded(variants, max)? {
         Some(layout) => Ok(layout),

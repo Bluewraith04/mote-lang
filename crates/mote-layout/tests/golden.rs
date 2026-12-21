@@ -39,7 +39,8 @@ enum ResultIntString { Ok(Int), Err(String) }
 enum ResultNullString { Ok(Null), Err(String) }
 enum Packed { Big(Int32, Bool), Small(UInt8), Other }
 enum Behind { Big(Bool, UInt8, UInt16), Small(UInt16) }
-enum Boxed { Only(Null) }
+enum Newtype { Only(Int) }
+enum Nothing { Only(Null) }
 ";
 
 fn shape(layout: &Layout) -> (u64, u64) {
@@ -166,8 +167,13 @@ fn tagged_enums() {
         assert_eq!(shape(&package.layout("OptionByte", target)), (2, 1));
         assert_eq!(shape(&package.layout("OptionInt32", target)), (8, 4));
         assert_eq!(shape(&package.layout("ResultIntString", target)), (16, 8));
-        // One variant with data that is not a unit still has a tag.
-        assert_eq!(shape(&package.layout("Boxed", target)), (1, 1));
+        // One variant needs no tag, whatever it holds.
+        assert_eq!(shape(&package.layout("Newtype", target)), (8, 8));
+        assert_eq!(shape(&package.layout("Nothing", target)), (0, 1));
+        assert!(matches!(
+            package.layout("Newtype", target).abi,
+            Abi::Scalar(_)
+        ));
     }
 }
 

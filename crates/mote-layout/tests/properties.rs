@@ -58,6 +58,9 @@ fn check(package: &Package, target: Target, case: &generate::Case) {
         Variants::Single if !case.is_enum => {
             check_fields(package, target, &layout, &layout.fields, &case.variants[0]);
         }
+        Variants::Single if case.variants.len() == 1 => {
+            check_fields(package, target, &layout, &layout.fields, &case.variants[0]);
+        }
         Variants::Single => assert!(layout.is_zero_sized()),
         Variants::Tagged { tag, variants } => {
             assert_eq!(variants.len(), case.variants.len());
