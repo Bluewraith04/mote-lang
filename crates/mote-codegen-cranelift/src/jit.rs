@@ -19,7 +19,7 @@ use mote_ir::{Level, Loc, Module, Signature, Type};
 
 use crate::error::{CodegenError, RunError};
 use crate::runtime::{self, FaultSite};
-use crate::translate::{self, Env, Imports, clif_signature, intrinsic_symbol};
+use crate::translate::{self, Env, Imports, Sites, clif_signature, intrinsic_symbol};
 
 /// The target this process runs on, if the compiler has it.
 pub fn host_target() -> Option<Target> {
@@ -166,7 +166,7 @@ pub fn compile(
     module: &Module,
     locate: &dyn Fn(Loc) -> String,
 ) -> Result<Program, Vec<CodegenError>> {
-    let errors = check(module);
+    let errors = check(module, usize::BITS as usize);
     if !errors.is_empty() {
         return Err(errors);
     }
@@ -184,9 +184,10 @@ pub fn compile(
             .map_err(|e| vec![compile_error(&function.name, &e)])?;
         functions.insert(function.name.clone(), id);
     }
-    let data = define_globals(&mut jit, module).map_err(|e| vec![e])?;
+    let data =
+        define_globals(&mut jit, module, &|symbol| symbol.to_string()).map_err(|e| vec![e])?;
 
-    let mut sites: Vec<Box<FaultSite>> = Vec::new();
+    let mut sites = Sites::Memory(Vec::new());
     let mut context = Context::new();
     let mut builder_context = FunctionBuilderContext::new();
     let mut errors = Vec::new();
@@ -227,13 +228,16 @@ pub fn compile(
         .collect();
     Ok(Program {
         _module: jit,
-        _sites: sites,
+        _sites: match sites {
+            Sites::Memory(sites) => sites,
+            Sites::Object(_) => unreachable!("the JIT keeps its sites in memory"),
+        },
         entries,
     })
 }
 
 /// What is wrong with the module before any code is made.
-fn check(module: &Module) -> Vec<CodegenError> {
+pub(crate) fn check(module: &Module, pointer_bits: usize) -> Vec<CodegenError> {
     let mut errors = Vec::new();
     for function in module.functions() {
         if function.level != Level::L2 {
@@ -244,7 +248,7 @@ fn check(module: &Module) -> Vec<CodegenError> {
                 found: function.level,
             }));
         }
-        if usize::from(function.pointer_bits) != usize::BITS as usize {
+        if usize::from(function.pointer_bits) != pointer_bits {
             errors.push(CodegenError::Target {
                 function: function.name.clone(),
                 pointer_bits: function.pointer_bits,
@@ -264,14 +268,14 @@ fn check(module: &Module) -> Vec<CodegenError> {
     errors
 }
 
-fn setup_error(message: impl ToString) -> CodegenError {
+pub(crate) fn setup_error(message: impl ToString) -> CodegenError {
     CodegenError::Compile {
         function: "the module".to_string(),
         message: message.to_string(),
     }
 }
 
-fn compile_error(function: &str, error: &ModuleError) -> CodegenError {
+pub(crate) fn compile_error(function: &str, error: &ModuleError) -> CodegenError {
     let message = match error {
         ModuleError::Compilation(inner) => format!("{inner}"),
         other => other.to_string(),
@@ -293,7 +297,7 @@ fn compile_error(function: &str, error: &ModuleError) -> CodegenError {
 }
 
 /// A JIT module for the host with the runtime symbols registered.
-fn new_module() -> Result<JITModule, CodegenError> {
+pub(crate) fn new_module() -> Result<JITModule, CodegenError> {
     let mut flags = settings::builder();
     let mut set = |name: &str, value: &str| flags.set(name, value).map_err(setup_error);
     set("opt_level", "none")?;
@@ -336,8 +340,8 @@ fn new_module() -> Result<JITModule, CodegenError> {
     Ok(JITModule::new(builder))
 }
 
-fn declare_imports(
-    jit: &mut JITModule,
+pub(crate) fn declare_imports<M: cranelift_module::Module>(
+    jit: &mut M,
     pointer: ir::Type,
     call_conv: cranelift_codegen::isa::CallConv,
 ) -> Result<Imports, CodegenError> {
@@ -377,9 +381,10 @@ fn declare_imports(
 }
 
 /// Defines every global of every function once, by symbol.
-fn define_globals(
-    jit: &mut JITModule,
+pub(crate) fn define_globals<M: cranelift_module::Module>(
+    jit: &mut M,
     module: &Module,
+    name: &dyn Fn(&str) -> String,
 ) -> Result<BTreeMap<String, DataId>, CodegenError> {
     let mut seen: BTreeMap<String, (DataId, &[u8])> = BTreeMap::new();
     for function in module.functions() {
@@ -393,7 +398,7 @@ fn define_globals(
                 continue;
             }
             let id = jit
-                .declare_data(&global.symbol, Linkage::Local, false, false)
+                .declare_data(&name(&global.symbol), Linkage::Local, false, false)
                 .map_err(|e| compile_error(&function.name, &e))?;
             let mut description = DataDescription::new();
             description.define(global.bytes.clone().into_boxed_slice());

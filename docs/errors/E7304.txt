@@ -1,0 +1,24 @@
+TITLE
+    path or tuple with 36 or more members
+
+RULE
+    A symbol names its path with a count of one base 36 digit, so a path has
+    at most 35 members: the package, the modules, the type and the function.
+
+WHY
+    A longer path has no symbol, so the program could not be linked.
+
+WRONG
+    A function whose full path has 36 or more members, such as a function in
+    modules nested 34 deep.
+
+RIGHT
+    Keep modules nested less deeply, so the full path of every function has at
+    most 35 members.
+
+FIXES
+    1. Flatten the module tree above the function.
+    2. Move the function to a module closer to the root.
+
+SEE ALSO
+    E7005

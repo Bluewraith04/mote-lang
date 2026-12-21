@@ -34,6 +34,7 @@ cranelift-isle = { path = "vendor/cranelift-isle" }
 cranelift-jit = { path = "vendor/cranelift-jit" }
 cranelift-module = { path = "vendor/cranelift-module" }
 cranelift-native = { path = "vendor/cranelift-native" }
+cranelift-object = { path = "vendor/cranelift-object" }
 cranelift-srcgen = { path = "vendor/cranelift-srcgen" }
 regalloc2 = { path = "vendor/regalloc2" }
 target-lexicon = { path = "vendor/target-lexicon" }

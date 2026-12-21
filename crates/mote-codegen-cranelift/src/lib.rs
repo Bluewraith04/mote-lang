@@ -3,8 +3,11 @@
 
 mod error;
 mod jit;
+mod object;
+mod rtobj;
 pub mod runtime;
 mod translate;
 
 pub use error::{CodegenError, RunError};
 pub use jit::{Program, compile, host_target};
+pub use object::{BuildTarget, ObjectFormat, compile_object, runtime_object};

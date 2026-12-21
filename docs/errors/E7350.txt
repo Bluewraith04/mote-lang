@@ -1,0 +1,25 @@
+TITLE
+    linker input missing or unreadable
+
+RULE
+    Every input of the linker is an object file of the target that the build
+    is for, and the linker can read all of it.
+
+WHY
+    An input that is cut short, made for another target or in another format
+    cannot be placed in the program, and a program made without it would be
+    incomplete.
+
+WRONG
+    No source should cause this. The message names the input and what is
+    wrong with it: the file ends too early, the machine type is not x86_64,
+    or a relocation has a type the linker does not take.
+
+RIGHT
+    Report the source file and the message.
+
+FIXES
+    1. Report a compiler bug with the source file and the message.
+
+SEE ALSO
+    E9050

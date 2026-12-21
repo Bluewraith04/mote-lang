@@ -11,7 +11,9 @@ cranelift-codegen = { version = "=0.139.0", default-features = false, features =
 cranelift-frontend = { version = "=0.139.0", default-features = false, features = ["std"] }
 cranelift-jit = { version = "=0.139.0" }
 cranelift-module = { version = "=0.139.0" }
+cranelift-object = { version = "=0.139.0" }
 cranelift-native = { version = "=0.139.0" }
+target-lexicon = "0.13"
 
 [lints]
 workspace = true

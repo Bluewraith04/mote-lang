@@ -1,0 +1,24 @@
+TITLE
+    internal: linker error not caught by planning
+
+RULE
+    Every symbol a program uses is defined exactly once by the objects of the
+    link, and the entry of the program is one of them.
+
+WHY
+    A program with a symbol that nothing defines, or that two objects define,
+    has no single meaning, so no image is written.
+
+WRONG
+    No source should cause this. It reports a fault in the compiler. The
+    message names the symbol and the object that uses it, or the relocation
+    that does not reach its target.
+
+RIGHT
+    Report the source file and the message.
+
+FIXES
+    1. Report a compiler bug with the source file and the message.
+
+SEE ALSO
+    E7350
