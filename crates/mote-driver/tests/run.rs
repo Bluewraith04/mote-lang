@@ -41,6 +41,11 @@ fn control_flow_gives_the_expected_results() {
 }
 
 #[test]
+fn a_128_bit_integer_passes_through_a_call() {
+    passes("wide_call", "wide call ok\n");
+}
+
+#[test]
 fn exit_ends_the_program_with_its_status() {
     let ran = jit("exit_code", &scratch("run-exit"));
     assert_eq!(ran.status, Some(7));

@@ -324,6 +324,8 @@ pub(crate) fn new_module(opt: Opt) -> Result<JITModule, CodegenError> {
         },
     )?;
     set("use_colocated_libcalls", "false")?;
+    // Passes 128 bit integers in signatures on every host convention.
+    set("enable_llvm_abi_extensions", "true")?;
     set(
         "is_pic",
         if cfg!(target_arch = "x86_64") {

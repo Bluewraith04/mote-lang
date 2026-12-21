@@ -1,0 +1,12 @@
+import std.sys
+
+fn double(x: Int128) -> Int128 {
+    x + x
+}
+
+fn main() {
+    let a: Int128 = 21
+    if double(a) == 42 {
+        let _ = sys.write(1, "wide call ok\n")
+    }
+}

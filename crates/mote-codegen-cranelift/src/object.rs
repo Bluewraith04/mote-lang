@@ -105,6 +105,8 @@ impl BuildTarget {
             },
         )?;
         set("use_colocated_libcalls", "false")?;
+        // Passes 128 bit integers in signatures on every host convention.
+        set("enable_llvm_abi_extensions", "true")?;
         set("is_pic", "false")?;
         let triple = Triple::from_str(self.triple).map_err(setup_error)?;
         lookup(triple)
