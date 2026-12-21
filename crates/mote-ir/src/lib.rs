@@ -4,6 +4,7 @@
 pub mod analysis;
 pub mod builder;
 pub mod cleanup;
+pub mod fault;
 pub mod ir;
 pub mod layouts;
 pub mod lower;

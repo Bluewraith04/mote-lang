@@ -1,0 +1,28 @@
+TITLE
+    no runner for this target
+
+RULE
+    A program built for a target other than the host runs under the runner of
+    that target. For `wasm32-wasi` the runner is `wasmtime`, found on the search
+    path.
+
+WHY
+    Code for another target cannot run on this machine by itself, and starting it
+    some other way would give results that mean nothing.
+
+WRONG
+        mote run main.mote --target=wasm32-wasi
+
+    on a machine where `wasmtime` is not installed.
+
+RIGHT
+    Install `wasmtime` and put it on the search path, or build the program with
+    `mote build` and run the file where a runner exists.
+
+FIXES
+    1. Install wasmtime.
+    2. Build the module with `mote build --target=wasm32-wasi` and run it
+       elsewhere.
+
+SEE ALSO
+    E7005

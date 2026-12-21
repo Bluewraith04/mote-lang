@@ -1,1 +1,336 @@
+//! The direct Wasm back end: machine-ready IR becomes one finished module for
+//! `wasm32-wasi`.
+//!
+//! The module imports `fd_write` and `proc_exit` from
+//! `wasi_snapshot_preview1` and exports its memory and `_start`. Linear memory
+//! holds the stack of the program first, then a scratch area, the string
+//! literals and the fault records.
 
+mod error;
+mod func;
+mod runtime;
+
+use std::collections::BTreeMap;
+
+use mote_ir::fault::{FaultSite, fault_record};
+use mote_ir::{Level, Loc, Module, Op};
+use wasm_encoder::{
+    CodeSection, ConstExpr, DataSection, ExportKind, ExportSection, FunctionSection, GlobalSection,
+    GlobalType, ImportSection, MemorySection, MemoryType, Module as WasmModule, NameMap,
+    NameSection, TypeSection, ValType,
+};
+
+pub use error::WasmError;
+
+use crate::func::{Env, emit, val_type};
+
+/// The size of the stack of the program, which starts the memory.
+const STACK_SIZE: u32 = 1 << 20;
+
+/// The scratch area: an iovec, the count written, and digits.
+pub(crate) const SCRATCH: u32 = STACK_SIZE;
+const SCRATCH_SIZE: u32 = 64;
+const PAGE: u32 = 65536;
+
+/// The index of the stack pointer, the one global.
+pub(crate) const STACK_POINTER: u32 = 0;
+
+// The indices of the functions every module has.
+pub(crate) const FD_WRITE: u32 = 0;
+pub(crate) const PROC_EXIT: u32 = 1;
+pub(crate) const SYS_WRITE: u32 = 2;
+pub(crate) const SYS_EXIT: u32 = 3;
+pub(crate) const FAULT: u32 = 4;
+const FIRST_USER: u32 = 5;
+
+/// The parameters and results of a function type.
+type FuncType = (Vec<ValType>, Vec<ValType>);
+
+#[derive(Default)]
+struct Types {
+    list: Vec<FuncType>,
+}
+
+impl Types {
+    fn index(&mut self, params: Vec<ValType>, results: Vec<ValType>) -> u32 {
+        let key = (params, results);
+        if let Some(at) = self.list.iter().position(|t| *t == key) {
+            return at as u32;
+        }
+        self.list.push(key);
+        self.list.len() as u32 - 1
+    }
+}
+
+fn align_up(value: u32, align: u32) -> u32 {
+    value.div_ceil(align.max(1)) * align.max(1)
+}
+
+/// What is wrong with the module before any code is made.
+fn check(module: &Module) -> Vec<WasmError> {
+    let mut errors = Vec::new();
+    for function in module.functions() {
+        if function.level != Level::L2 {
+            errors.push(WasmError::Invalid(mote_ir::pass::PassError::WrongLevel {
+                pass: "code generation",
+                function: function.name.clone(),
+                expected: Level::L2,
+                found: function.level,
+            }));
+        }
+        if function.pointer_bits != 32 {
+            errors.push(WasmError::Target {
+                function: function.name.clone(),
+                pointer_bits: function.pointer_bits,
+            });
+        }
+        errors.extend(func::unsupported(function));
+    }
+    if !errors.is_empty() {
+        return errors;
+    }
+    let invalid = module.verify();
+    if !invalid.is_empty() {
+        errors.push(WasmError::Invalid(mote_ir::pass::PassError::Invalid {
+            after: "legalization",
+            errors: invalid,
+        }));
+    }
+    errors
+}
+
+/// Compiles every function of a module at level L2 into a `wasm32-wasi`
+/// module whose `_start` runs `entry`.
+///
+/// `locate` renders the source place of a fault.
+pub fn compile(
+    module: &Module,
+    entry: &str,
+    locate: &dyn Fn(Loc) -> String,
+) -> Result<Vec<u8>, Vec<WasmError>> {
+    let errors = check(module);
+    if !errors.is_empty() {
+        return Err(errors);
+    }
+    let functions = module.functions();
+    let Some(entry_index) = functions.iter().position(|f| f.name == entry) else {
+        return Err(vec![WasmError::NoEntry {
+            name: entry.to_string(),
+        }]);
+    };
+    let indices: BTreeMap<String, u32> = functions
+        .iter()
+        .enumerate()
+        .map(|(at, f)| (f.name.clone(), FIRST_USER + at as u32))
+        .collect();
+
+    // Data: string literals by symbol, then one record per fault instruction.
+    let mut data = Vec::new();
+    let mut at = SCRATCH + SCRATCH_SIZE;
+    let mut globals: BTreeMap<String, u32> = BTreeMap::new();
+    let mut seen: BTreeMap<&str, &[u8]> = BTreeMap::new();
+    for function in &functions {
+        for global in &function.globals {
+            match seen.get(global.symbol.as_str()) {
+                Some(bytes) if *bytes != global.bytes.as_slice() => {
+                    return Err(vec![WasmError::GlobalClash {
+                        symbol: global.symbol.clone(),
+                    }]);
+                }
+                Some(_) => continue,
+                None => {}
+            }
+            seen.insert(&global.symbol, &global.bytes);
+        }
+    }
+    let mut symbols: BTreeMap<&str, (u64, &[u8])> = BTreeMap::new();
+    for function in &functions {
+        for global in &function.globals {
+            symbols.insert(&global.symbol, (global.align, &global.bytes));
+        }
+    }
+    for (symbol, (align, bytes)) in symbols {
+        at = align_up(at, align as u32);
+        globals.insert(symbol.to_string(), at);
+        data.push((at, bytes.to_vec()));
+        at += bytes.len() as u32;
+    }
+    let mut faults: BTreeMap<(String, u32), u32> = BTreeMap::new();
+    let mut records: BTreeMap<Vec<u8>, u32> = BTreeMap::new();
+    for function in &functions {
+        for (id, inst) in function.insts.iter().enumerate() {
+            let Op::Fault { kind, .. } = &inst.op else {
+                continue;
+            };
+            let site = FaultSite {
+                function: function.name.clone(),
+                kind: *kind,
+                location: inst.loc.map(|l| locate(function.locs[l.index()])),
+            };
+            let record = fault_record(&site);
+            let address = *records.entry(record.clone()).or_insert_with(|| {
+                at = align_up(at, 8);
+                let address = at;
+                data.push((address, record.clone()));
+                at += record.len() as u32;
+                address
+            });
+            faults.insert((function.name.clone(), id as u32), address);
+        }
+    }
+    let pages = align_up(at, PAGE) / PAGE;
+
+    let env = Env {
+        functions: &indices,
+        globals: &globals,
+        faults: &faults,
+    };
+    let mut types = Types::default();
+    let mut errors = Vec::new();
+    let mut bodies = Vec::new();
+    for function in &functions {
+        match emit(function, &env) {
+            Ok(body) => bodies.push(body),
+            Err(error) => errors.push(error),
+        }
+    }
+    if !errors.is_empty() {
+        return Err(errors);
+    }
+
+    // Types: the runtime's, then the program's.
+    let fd_write = types.index(vec![ValType::I32; 4], vec![ValType::I32]);
+    let proc_exit = types.index(vec![ValType::I32], vec![]);
+    let sys_write = types.index(
+        vec![ValType::I64, ValType::I64, ValType::I32],
+        vec![ValType::I64],
+    );
+    let sys_exit = types.index(vec![ValType::I64], vec![]);
+    let fault = types.index(vec![ValType::I32, ValType::I64], vec![]);
+    let start = types.index(vec![], vec![]);
+    let user: Vec<u32> = functions
+        .iter()
+        .map(|f| {
+            let params = f.blocks[0]
+                .params
+                .iter()
+                .filter_map(|&p| val_type(f.ty(p)))
+                .collect();
+            let results = f.sig.rets.iter().filter_map(|&t| val_type(t)).collect();
+            types.index(params, results)
+        })
+        .collect();
+
+    let mut module_bytes = WasmModule::new();
+
+    let mut type_section = TypeSection::new();
+    for (params, results) in &types.list {
+        type_section
+            .ty()
+            .function(params.iter().copied(), results.iter().copied());
+    }
+    module_bytes.section(&type_section);
+
+    let mut imports = ImportSection::new();
+    imports.import(
+        "wasi_snapshot_preview1",
+        "fd_write",
+        wasm_encoder::EntityType::Function(fd_write),
+    );
+    imports.import(
+        "wasi_snapshot_preview1",
+        "proc_exit",
+        wasm_encoder::EntityType::Function(proc_exit),
+    );
+    module_bytes.section(&imports);
+
+    let mut declared = FunctionSection::new();
+    for ty in [sys_write, sys_exit, fault] {
+        declared.function(ty);
+    }
+    for &ty in &user {
+        declared.function(ty);
+    }
+    declared.function(start);
+    module_bytes.section(&declared);
+
+    let mut memories = MemorySection::new();
+    memories.memory(MemoryType {
+        minimum: u64::from(pages),
+        maximum: None,
+        memory64: false,
+        shared: false,
+        page_size_log2: None,
+    });
+    module_bytes.section(&memories);
+
+    let mut global_section = GlobalSection::new();
+    global_section.global(
+        GlobalType {
+            val_type: ValType::I32,
+            mutable: true,
+            shared: false,
+        },
+        &ConstExpr::i32_const(STACK_SIZE as i32),
+    );
+    module_bytes.section(&global_section);
+
+    let start_index = FIRST_USER + functions.len() as u32;
+    let mut exports = ExportSection::new();
+    exports.export("memory", ExportKind::Memory, 0);
+    exports.export("_start", ExportKind::Func, start_index);
+    module_bytes.section(&exports);
+
+    let mut code = CodeSection::new();
+    code.function(&runtime::sys_write());
+    code.function(&runtime::sys_exit());
+    code.function(&runtime::fault());
+    for body in bodies {
+        let mut wasm = wasm_encoder::Function::new(body.locals);
+        for instruction in &body.instructions {
+            wasm.instruction(instruction);
+        }
+        code.function(&wasm);
+    }
+    let mut starter = wasm_encoder::Function::new([]);
+    starter.instruction(&wasm_encoder::Instruction::Call(
+        FIRST_USER + entry_index as u32,
+    ));
+    starter.instruction(&wasm_encoder::Instruction::End);
+    code.function(&starter);
+    module_bytes.section(&code);
+
+    let mut segments = DataSection::new();
+    for (address, bytes) in &data {
+        segments.active(
+            0,
+            &ConstExpr::i32_const(*address as i32),
+            bytes.iter().copied(),
+        );
+    }
+    module_bytes.section(&segments);
+
+    let mut names = NameMap::new();
+    names.append(FD_WRITE, "wasi.fd_write");
+    names.append(PROC_EXIT, "wasi.proc_exit");
+    names.append(SYS_WRITE, "mote.sys_write");
+    names.append(SYS_EXIT, "mote.sys_exit");
+    names.append(FAULT, "mote.fault");
+    for function in &functions {
+        names.append(indices[&function.name], &function.name);
+    }
+    names.append(start_index, "_start");
+    let mut name_section = NameSection::new();
+    name_section.functions(&names);
+    module_bytes.section(&name_section);
+
+    let bytes = module_bytes.finish();
+    wasmparser::Validator::new()
+        .validate_all(&bytes)
+        .map_err(|error| {
+            vec![WasmError::Validation {
+                message: error.to_string(),
+            }]
+        })?;
+    Ok(bytes)
+}

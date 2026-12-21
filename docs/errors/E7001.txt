@@ -1,0 +1,22 @@
+TITLE
+    unknown target triple
+
+RULE
+    `--target` names `host` or a target the compiler knows by its triple, such as
+    `x86_64-linux-musl` or `wasm32-wasi`.
+
+WHY
+    A target that is guessed at gives code that does not run where it is meant to.
+
+WRONG
+        mote check main.mote --target=x86_64-linux
+
+RIGHT
+        mote check main.mote --target=x86_64-linux-musl
+
+FIXES
+    1. Write the triple of a target the compiler knows.
+    2. Use `--target=host` for the machine the command runs on.
+
+SEE ALSO
+    E7005

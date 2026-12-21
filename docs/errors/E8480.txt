@@ -1,0 +1,24 @@
+TITLE
+    no such command
+
+RULE
+    The first word of a command line that is not a flag names a command. This
+    compiler has `check`, `build`, `run` and `help`.
+
+WHY
+    A word that names no command is a mistake, and running something else in its
+    place would hide it.
+
+WRONG
+        mote bild main.mote
+        mote test main.mote
+
+RIGHT
+        mote build main.mote
+
+FIXES
+    1. Use the command the message names as the nearest.
+    2. Run `mote help` for the list of commands.
+
+SEE ALSO
+    E8770

@@ -1,0 +1,7 @@
+fn negate(a: Int8) -> Int8 {
+    -a
+}
+
+fn main() {
+    let _ = negate(0 - 127 - 1)
+}

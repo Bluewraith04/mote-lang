@@ -1,46 +1,112 @@
-//! The steps `run` and `build` share: loading the package, checking and
-//! lowering it, and rendering what goes wrong.
+//! The steps the commands share: loading the package, checking and lowering
+//! it, and rendering what goes wrong.
 
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use mote_base::{
-    BytePos, Code, Diag, DiagSink, FileId, LintLevels, NormPath, RenderOptions, Report, SourceMap,
-    SourceProvider, Span, Target, render_human,
+    BytePos, Code, Diag, FileId, Level, LintLevels, NormPath, RenderOptions, Report, Severity,
+    SourceMap, SourceProvider, Span, Target,
 };
 use mote_db::syntax::Sources;
 use mote_db::{Cx, Db, DbOptions, Durability, Root};
 use mote_ir::lower::qualified_name;
+use mote_ir::queries::{ir_of_instance, owned_ir};
+use mote_ir::text::{parse_module, print_module};
 use mote_ir::{Loc, Module};
 use mote_legalize::{LegalizedIr, legalized_ir};
 use mote_types::ty::DefKind;
 use mote_types::{PackageSources, def_map, set_package};
 
+use crate::args::IrLevel;
+use crate::cache::{Cache, KeyBuilder};
+use crate::output::{Rendered, render_diag, render_report};
+
 /// The name of the function a program starts in.
 pub(crate) const ENTRY: &str = "pkg.main";
 
-/// A database holding the files of the package, and the id of the root file.
-pub(crate) fn load(root: &Path) -> Result<(Db, FileId), String> {
+/// What a package is checked and lowered for.
+pub(crate) struct Settings<'c> {
+    pub target: Target,
+    pub levels: Vec<(String, Level)>,
+    pub deny_warnings: bool,
+    pub error_limit: Option<usize>,
+    pub jobs: Option<usize>,
+    /// Where lowered modules are kept between runs.
+    pub cache: Option<&'c Cache>,
+    pub render: RenderOptions,
+}
+
+impl Settings<'_> {
+    fn lint_levels(&self) -> LintLevels {
+        let mut levels = LintLevels::default();
+        for (name, level) in &self.levels {
+            // The command line names only lints that exist.
+            let _ = levels.set_command_line(name, *level);
+        }
+        levels
+    }
+}
+
+/// A package after the checks and lowering.
+pub(crate) struct Analysis {
+    pub db: Db,
+    pub sources: Sources,
+    pub root_file: FileId,
+    /// Every diagnostic found; empty when the lowered module came from the cache.
+    pub rendered: Rendered,
+    /// The lowered functions, when there is no error.
+    pub module: Option<Module>,
+    /// The module was read from the cache.
+    pub cached: bool,
+}
+
+/// The files of the package: the root file and every `.mote` file under its folder.
+fn package_paths(root: &Path) -> Result<Vec<PathBuf>, std::io::Error> {
     let folder = root.parent().unwrap_or(Path::new("."));
     let mut paths = Vec::new();
-    collect(folder, &mut paths).map_err(|e| unreadable_file(folder, &e.to_string()))?;
+    collect(folder, &mut paths)?;
     if !paths.iter().any(|p| p == root) {
         paths.push(root.to_path_buf());
     }
     paths.sort();
-    let mut db = Db::new(DbOptions::from_env());
+    Ok(paths)
+}
+
+/// A database holding the files of a package.
+struct Loaded {
+    db: Db,
+    root_file: FileId,
+    /// The name and bytes of every file.
+    inputs: Vec<(String, Vec<u8>)>,
+}
+
+fn load(root: &Path, s: &Settings<'_>) -> Result<Loaded, Rendered> {
+    let render = s.render;
+    let folder = root.parent().unwrap_or(Path::new("."));
+    let paths = package_paths(root).map_err(|e| unreadable_file(folder, &e.to_string(), render))?;
+    let mut options = DbOptions::from_env();
+    if let Some(limit) = s.error_limit {
+        options.limits.max_errors = limit;
+    }
+    if let Some(jobs) = s.jobs {
+        options.threads = jobs;
+    }
+    let mut db = Db::new(options);
     let mut files = Vec::new();
     let mut root_file = None;
+    let mut inputs = Vec::new();
     for path in &paths {
-        let name =
-            NormPath::from_path(path).map_err(|e| unreadable_file(path, &format!("{e:?}")))?;
-        let bytes = fs::read(path).map_err(|e| unreadable_file(path, &e.to_string()))?;
+        let name = NormPath::from_path(path)
+            .map_err(|e| unreadable_file(path, &format!("{e:?}"), render))?;
+        let bytes = fs::read(path).map_err(|e| unreadable_file(path, &e.to_string(), render))?;
+        inputs.push((name.to_string(), bytes.clone()));
         let mut map = SourceMap::new();
         // The map checks that the bytes are text the compiler takes.
         let text = match map.add_bytes(name.clone(), bytes) {
             Ok(file) => map.text(file),
-            Err(error) => return Err(unreadable_load(path, &error)),
+            Err(error) => return Err(unreadable_load(path, &error, render)),
         };
         let file = db.write(|w| {
             let file = w.file_id(name);
@@ -53,7 +119,7 @@ pub(crate) fn load(root: &Path) -> Result<(Db, FileId), String> {
         files.push(file);
     }
     let Some(root_file) = root_file else {
-        return Err(unreadable_file(root, "the root file is missing"));
+        return Err(unreadable_file(root, "the root file is missing", render));
     };
     db.write(|w| {
         set_package(
@@ -65,7 +131,11 @@ pub(crate) fn load(root: &Path) -> Result<(Db, FileId), String> {
             },
         );
     });
-    Ok((db, root_file))
+    Ok(Loaded {
+        db,
+        root_file,
+        inputs,
+    })
 }
 
 /// Every `.mote` file under a folder.
@@ -81,14 +151,94 @@ fn collect(folder: &Path, found: &mut Vec<PathBuf>) -> std::io::Result<()> {
     Ok(())
 }
 
+/// The key of the lowered module of a package: its files and every setting
+/// that changes what is lowered.
+fn lowered_key(inputs: &[(String, Vec<u8>)], s: &Settings<'_>) -> mote_base::Fingerprint {
+    let mut key = KeyBuilder::new("lowered")
+        .text(s.target.spec().triple)
+        .text(&format!("{}", s.deny_warnings));
+    for (name, level) in &s.levels {
+        key = key.text(name).text(&format!("{level:?}"));
+    }
+    for (name, bytes) in inputs {
+        key = key.text(name).bytes(bytes);
+    }
+    key.finish()
+}
+
+fn db_sources(db: &Db) -> Sources {
+    db.run(|cx| cx.sources())
+        .unwrap_or_else(|_| mote_base::ice!("the sources are read without a query running"))
+}
+
+/// Loads, checks and lowers the package whose root module is `root`.
+///
+/// An error found in the files themselves is the `Err`; an error found in the
+/// program is in the `Analysis`, with no module.
+pub(crate) fn analyze(root: &Path, s: &Settings<'_>) -> Result<Analysis, Rendered> {
+    let Loaded {
+        db,
+        root_file,
+        inputs,
+    } = load(root, s)?;
+    let sources = db_sources(&db);
+    let key = lowered_key(&inputs, s);
+    if let Some(cache) = s.cache
+        && let Some(bytes) = cache.get("lowered", key)
+    {
+        match std::str::from_utf8(&bytes)
+            .ok()
+            .and_then(|text| parse_module(text).ok())
+        {
+            Some(module) => {
+                return Ok(Analysis {
+                    db,
+                    sources,
+                    root_file,
+                    rendered: Rendered::default(),
+                    module: Some(module),
+                    cached: true,
+                });
+            }
+            None => cache.reject("lowered", key),
+        }
+    }
+    let (rendered, module) = db.run(|cx| lower(cx, s)).map_err(|_| cancelled(s.render))?;
+    if let (Some(cache), Some(module), true) = (s.cache, &module, rendered.is_empty()) {
+        let text = print_module(module);
+        // A module is kept only when reading it back gives the same module.
+        if parse_module(&text).is_ok_and(|read| read == *module) {
+            cache.put("lowered", key, text.as_bytes());
+        }
+    }
+    Ok(Analysis {
+        db,
+        sources,
+        root_file,
+        rendered,
+        module,
+        cached: false,
+    })
+}
+
+fn cancelled(render: RenderOptions) -> Rendered {
+    unreadable(
+        Path::new("."),
+        Code::E8012,
+        "the command was cancelled",
+        "a command runs to its end",
+        "run the command again",
+        render,
+    )
+}
+
 /// Checks the package and lowers every function to the form the code
 /// generator takes.
-pub(crate) fn lower(cx: &Cx<'_>, target: Target, at: Span) -> Result<(Module, Sources), String> {
-    let levels = LintLevels::default();
+fn lower(cx: &Cx<'_>, s: &Settings<'_>) -> (Rendered, Option<Module>) {
     let sources = cx.sources();
-    let report = mote_types::check(cx, levels.clone(), false);
-    if report.errors > 0 {
-        return Err(render(&report, &sources));
+    let checked = mote_types::check(cx, s.lint_levels(), s.deny_warnings);
+    if checked.errors > 0 {
+        return (render_report(&checked, &sources, s.render), None);
     }
     let map = def_map(cx, ());
     let defs: Vec<_> = map
@@ -99,35 +249,100 @@ pub(crate) fn lower(cx: &Cx<'_>, target: Target, at: Span) -> Result<(Module, So
         .collect();
     let roots: Vec<Root> = defs
         .iter()
-        .map(|&def| Root::new::<LegalizedIr>((def, target)))
+        .map(|&def| Root::new::<LegalizedIr>((def, s.target)))
         .collect();
-    let report = cx.all_diagnostics(&roots, levels, false);
+    let lowered = cx.all_diagnostics(&roots, s.lint_levels(), s.deny_warnings);
+    let report = merge(checked, lowered);
     if report.errors > 0 {
-        return Err(render(&report, &sources));
+        return (render_report(&report, &sources, s.render), None);
     }
     let mut module = Module::default();
     for &def in &defs {
-        match legalized_ir(cx, (def, target)).0.clone() {
+        match legalized_ir(cx, (def, s.target)).0.clone() {
             Some(function) => module.insert(function),
             None => mote_base::ice!("`{}` has no IR and no error", qualified_name(&map, def)),
         }
     }
-    let main_problem = match module.get(ENTRY) {
+    (render_report(&report, &sources, s.render), Some(module))
+}
+
+/// The diagnostics of two reports, each once.
+fn merge(first: Report, second: Report) -> Report {
+    let mut report = first;
+    for diagnostic in second.diagnostics {
+        if !report.diagnostics.contains(&diagnostic) {
+            report.diagnostics.push(diagnostic);
+        }
+    }
+    report.suppressed = report.suppressed.max(second.suppressed);
+    let count = |severity| {
+        report
+            .diagnostics
+            .iter()
+            .filter(|d| d.severity == severity)
+            .count()
+    };
+    report.errors = count(Severity::Error) + report.suppressed;
+    report.warnings = count(Severity::Warning);
+    report
+}
+
+/// The functions of the package at an earlier level, printed.
+pub(crate) fn ir_text(analysis: &Analysis, s: &Settings<'_>, level: IrLevel) -> String {
+    if level == IrLevel::L2 {
+        return analysis
+            .module
+            .as_ref()
+            .map(print_module)
+            .unwrap_or_default();
+    }
+    let module = analysis
+        .db
+        .run(|cx| {
+            let map = def_map(cx, ());
+            let mut module = Module::default();
+            for data in map.defs.iter().filter(|d| d.kind == DefKind::Function) {
+                let function = if level == IrLevel::L0 {
+                    ir_of_instance(cx, (data.def, s.target)).0.clone()
+                } else {
+                    owned_ir(cx, (data.def, s.target)).0.clone()
+                };
+                if let Some(function) = function {
+                    module.insert(function);
+                }
+            }
+            module
+        })
+        .unwrap_or_default();
+    print_module(&module)
+}
+
+/// The program needs a `main` that takes and gives nothing.
+pub(crate) fn check_main(
+    module: &Module,
+    analysis: &Analysis,
+    render: RenderOptions,
+) -> Result<(), Rendered> {
+    let problem = match module.get(ENTRY) {
         None => Some("the program has no `main` function"),
         Some(main) if !main.sig.params.is_empty() || !main.sig.rets.is_empty() => {
             Some("`main` takes no parameters and gives no value")
         }
         Some(_) => None,
     };
-    match main_problem {
-        Some(problem) => Err(render_one(
+    match problem {
+        Some(problem) => Err(render_diag(
             Diag::error(Code::E5101, problem)
-                .primary(at, "the program starts at the root module")
+                .primary(
+                    Span::new(analysis.root_file, 0, 0),
+                    "the program starts at the root module",
+                )
                 .rule("a program starts at `fn main()` in its root module")
                 .help("write `fn main() {}` in the root module"),
-            &sources,
+            &analysis.sources,
+            render,
         )),
-        None => Ok((module, sources)),
+        None => Ok(()),
     }
 }
 
@@ -147,48 +362,72 @@ pub(crate) fn place(sources: &Sources, loc: Loc) -> String {
     )
 }
 
-pub(crate) fn render(report: &Report, sources: &Sources) -> String {
-    render_human(report, sources, RenderOptions::default())
-}
-
-/// One diagnostic as text.
-pub(crate) fn render_one(diag: Diag, sources: &dyn SourceProvider) -> String {
-    let mut sink = DiagSink::new();
-    diag.emit(&mut sink);
-    let report = sink.finish(sources, usize::MAX, false);
-    render_human(&report, sources, RenderOptions::default())
-}
-
 /// An error about a file that is not in the database, placed at the start of
 /// an empty stand-in for the file.
-pub(crate) fn unreadable(path: &Path, code: Code, message: &str, rule: &str, help: &str) -> String {
+pub(crate) fn unreadable(
+    path: &Path,
+    code: Code,
+    message: &str,
+    rule: &str,
+    help: &str,
+    render: RenderOptions,
+) -> Rendered {
     let mut map = SourceMap::new();
     let name = NormPath::new(&path.to_string_lossy());
     let Ok(file) = map.add_file(name, String::new()) else {
-        return format!("error[{}]: {message}\n", code.as_str());
+        let text = format!("error[{}]: {message}\n", code.as_str());
+        return Rendered {
+            human: text,
+            json: Vec::new(),
+            errors: 1,
+            warnings: 0,
+        };
     };
     let diag = Diag::error(code, message)
         .primary(Span::new(file, 0, 0), "this file is not read")
         .rule(rule)
         .help(help);
-    render_one(diag, &map)
+    render_diag(diag, &map, render)
 }
 
-pub(crate) fn unreadable_file(path: &Path, message: &str) -> String {
+pub(crate) fn unreadable_file(path: &Path, message: &str, render: RenderOptions) -> Rendered {
     unreadable(
         path,
         Code::E8012,
         &format!("cannot read source file: {message}"),
         "every source file of a module must be readable",
         "check that the file exists and its permissions allow reading",
+        render,
     )
 }
 
-pub(crate) fn unreadable_load(path: &Path, error: &mote_base::LoadError) -> String {
+pub(crate) fn unreadable_load(
+    path: &Path,
+    error: &mote_base::LoadError,
+    render: RenderOptions,
+) -> Rendered {
     let mut map = SourceMap::new();
     let name = NormPath::new(&path.to_string_lossy());
     let Ok(file) = map.add_file(name, String::new()) else {
-        return format!("cannot read `{}`\n", path.display());
+        return Rendered {
+            human: format!("cannot read `{}`\n", path.display()),
+            json: Vec::new(),
+            errors: 1,
+            warnings: 0,
+        };
     };
-    render_one(error.diagnostic(Span::new(file, 0, 0)), &map)
+    render_diag(error.diagnostic(Span::new(file, 0, 0)), &map, render)
+}
+
+/// An error placed at the start of the root file of an analysis.
+pub(crate) fn at_root(
+    analysis: &Analysis,
+    diag: impl FnOnce(Span) -> Diag,
+    render: RenderOptions,
+) -> Rendered {
+    render_diag(
+        diag(Span::new(analysis.root_file, 0, 0)),
+        &analysis.sources,
+        render,
+    )
 }

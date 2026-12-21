@@ -18,6 +18,7 @@ use mote_ir::pass::PassError;
 use mote_ir::{Level, Loc, Module, Signature, Type};
 
 use crate::error::{CodegenError, RunError};
+use crate::opt::Opt;
 use crate::runtime::{self, FaultSite};
 use crate::translate::{self, Env, Imports, Sites, clif_signature, intrinsic_symbol};
 
@@ -166,11 +167,20 @@ pub fn compile(
     module: &Module,
     locate: &dyn Fn(Loc) -> String,
 ) -> Result<Program, Vec<CodegenError>> {
+    compile_with(module, Opt::Debug, locate)
+}
+
+/// Compiles every function of a module that is at level L2 at the level `opt`.
+pub fn compile_with(
+    module: &Module,
+    opt: Opt,
+    locate: &dyn Fn(Loc) -> String,
+) -> Result<Program, Vec<CodegenError>> {
     let errors = check(module, usize::BITS as usize);
     if !errors.is_empty() {
         return Err(errors);
     }
-    let mut jit = new_module().map_err(|e| vec![e])?;
+    let mut jit = new_module(opt).map_err(|e| vec![e])?;
     let config = jit.isa().frontend_config();
     let call_conv = jit.isa().default_call_conv();
     let pointer = config.pointer_type();
@@ -184,8 +194,10 @@ pub fn compile(
             .map_err(|e| vec![compile_error(&function.name, &e)])?;
         functions.insert(function.name.clone(), id);
     }
-    let data =
-        define_globals(&mut jit, module, &|symbol| symbol.to_string()).map_err(|e| vec![e])?;
+    let data = define_globals(&mut jit, module, Linkage::Local, &|symbol| {
+        symbol.to_string()
+    })
+    .map_err(|e| vec![e])?;
 
     let mut sites = Sites::Memory(Vec::new());
     let mut context = Context::new();
@@ -297,11 +309,11 @@ pub(crate) fn compile_error(function: &str, error: &ModuleError) -> CodegenError
 }
 
 /// A JIT module for the host with the runtime symbols registered.
-pub(crate) fn new_module() -> Result<JITModule, CodegenError> {
+pub(crate) fn new_module(opt: Opt) -> Result<JITModule, CodegenError> {
     let mut flags = settings::builder();
     let mut set = |name: &str, value: &str| flags.set(name, value).map_err(setup_error);
-    set("opt_level", "none")?;
-    set("regalloc_algorithm", "single_pass")?;
+    set("opt_level", opt.level())?;
+    set("regalloc_algorithm", opt.allocator())?;
     set("preserve_frame_pointers", "true")?;
     set(
         "enable_verifier",
@@ -384,6 +396,7 @@ pub(crate) fn declare_imports<M: cranelift_module::Module>(
 pub(crate) fn define_globals<M: cranelift_module::Module>(
     jit: &mut M,
     module: &Module,
+    linkage: Linkage,
     name: &dyn Fn(&str) -> String,
 ) -> Result<BTreeMap<String, DataId>, CodegenError> {
     let mut seen: BTreeMap<String, (DataId, &[u8])> = BTreeMap::new();
@@ -398,7 +411,7 @@ pub(crate) fn define_globals<M: cranelift_module::Module>(
                 continue;
             }
             let id = jit
-                .declare_data(&name(&global.symbol), Linkage::Local, false, false)
+                .declare_data(&name(&global.symbol), linkage, false, false)
                 .map_err(|e| compile_error(&function.name, &e))?;
             let mut description = DataDescription::new();
             description.define(global.bytes.clone().into_boxed_slice());

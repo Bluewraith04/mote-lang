@@ -1,0 +1,7 @@
+fn multiply(a: Int, b: Int) -> Int {
+    a * b
+}
+
+fn main() {
+    let _ = multiply(4611686018427387904, 4)
+}

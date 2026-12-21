@@ -1,0 +1,110 @@
+import std.sys
+
+fn mul64(a: Int, b: Int) -> Int {
+    a * b
+}
+
+fn mul32(a: Int32, b: Int32) -> Int32 {
+    a * b
+}
+
+fn mul_unsigned(a: UInt64, b: UInt64) -> UInt64 {
+    a * b
+}
+
+fn sub8(a: UInt8, b: UInt8) -> UInt8 {
+    a - b
+}
+
+fn add16(a: UInt16, b: UInt16) -> UInt16 {
+    a + b
+}
+
+fn shift_signed(a: Int16, n: Int16) -> Int16 {
+    a >> n
+}
+
+fn shift_unsigned(a: UInt16, n: UInt16) -> UInt16 {
+    a >> n
+}
+
+fn remainder8(a: Int8, b: Int8) -> Int8 {
+    a % b
+}
+
+fn divide32(a: UInt32, b: UInt32) -> UInt32 {
+    a / b
+}
+
+fn bits(a: UInt32, b: UInt32) -> UInt32 {
+    (a & b) | (a ^ b)
+}
+
+fn small_float(a: Float32, b: Float32) -> Float32 {
+    a / b - 0.5
+}
+
+fn to_int(a: Float) -> Int {
+    a as Int
+}
+
+fn saturate(a: Float) -> UInt8 {
+    a as UInt8
+}
+
+fn widen(a: Int8) -> Int64 {
+    a as Int64
+}
+
+fn cut(a: Int) -> UInt16 {
+    a as UInt16
+}
+
+fn less8(a: Int8, b: Int8) -> Bool {
+    a < b
+}
+
+fn less_unsigned8(a: UInt8, b: UInt8) -> Bool {
+    a < b
+}
+
+fn at_least(a: Float, b: Float) -> Bool {
+    a >= b
+}
+
+fn to_float(a: Int32) -> Float {
+    a as Float
+}
+
+fn wrong(ok: Bool) -> Int {
+    if ok { 0 } else { 1 }
+}
+
+fn main() {
+    var failed = 0
+    failed += wrong(mul64(-3000000000, 3) == -9000000000)
+    failed += wrong(mul32(-46340, 46340) == -2147395600)
+    failed += wrong(mul_unsigned(4294967296, 4294967295) == 18446744069414584320)
+    failed += wrong(sub8(200, 100) == 100)
+    failed += wrong(add16(60000, 5000) == 65000)
+    failed += wrong(shift_signed(-256, 4) == -16)
+    failed += wrong(shift_unsigned(65280, 4) == 4080)
+    failed += wrong(remainder8(-7, 3) == -1)
+    failed += wrong(divide32(4000000000, 7) == 571428571)
+    failed += wrong(bits(12, 10) == 14)
+    failed += wrong(small_float(3.0, 2.0) == 1.0)
+    failed += wrong(to_int(-2.9) == -2)
+    failed += wrong(to_int(1e30) == 9223372036854775807)
+    failed += wrong(saturate(300.5) == 255)
+    failed += wrong(saturate(-4.0) == 0)
+    failed += wrong(widen(-5) == -5)
+    failed += wrong(cut(70000) == 4464)
+    failed += wrong(less8(-1, 1))
+    failed += wrong(!less_unsigned8(255, 1))
+    failed += wrong(at_least(2.5, 2.5))
+    failed += wrong(to_float(-7) == -7.0)
+    if failed == 0 {
+        let _ = sys.write(1, "numbers ok\n")
+    }
+    sys.exit(failed)
+}

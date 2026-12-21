@@ -1,0 +1,24 @@
+TITLE
+    generated module failed Wasm validation
+
+RULE
+    Every module the Wasm back end makes is checked by a Wasm validator before it
+    is written. A module that fails the check is not written.
+
+WHY
+    A module that fails the check would be refused by the host that loads it, or
+    would behave in a way the program does not say.
+
+WRONG
+    No source should cause this. It reports a fault in the compiler. The message
+    gives the first rule the module breaks.
+
+RIGHT
+    Report the source file and the message.
+
+FIXES
+    1. Report a compiler bug with the source file and the message.
+
+SEE ALSO
+    E9100
+    E9101
