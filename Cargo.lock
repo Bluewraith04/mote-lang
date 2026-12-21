@@ -108,6 +108,11 @@ version = "0.1.0"
 [[package]]
 name = "mote-layout"
 version = "0.1.0"
+dependencies = [
+ "mote-base",
+ "mote-db",
+ "mote-types",
+]
 
 [[package]]
 name = "mote-ld"

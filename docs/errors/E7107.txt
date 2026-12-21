@@ -1,0 +1,30 @@
+TITLE
+    type too large for the target
+
+RULE
+    A value takes at most half the addresses of the target: 2^63 - 1 bytes on
+    a 64 bit target and 2^31 - 1 on wasm32.
+
+WHY
+    The distance between two bytes of one value fits in `ISize`.
+
+WRONG
+        // Each type holds sixteen of the one before. `G` takes 2^31 bytes,
+        // one more than wasm32 allows.
+        struct A(Int128, Int128, Int128, Int128, Int128, Int128, Int128, Int128)
+        struct B(A, A, A, A, A, A, A, A, A, A, A, A, A, A, A, A)
+        struct C(B, B, B, B, B, B, B, B, B, B, B, B, B, B, B, B)
+        struct D(C, C, C, C, C, C, C, C, C, C, C, C, C, C, C, C)
+        struct E(D, D, D, D, D, D, D, D, D, D, D, D, D, D, D, D)
+        struct F(E, E, E, E, E, E, E, E, E, E, E, E, E, E, E, E)
+        struct G(F, F, F, F, F, F, F, F, F, F, F, F, F, F, F, F)
+
+RIGHT
+        struct A(Int128, Int128, Int128, Int128, Int128, Int128, Int128, Int128)
+        struct B(A, A, A, A, A, A, A, A, A, A, A, A, A, A, A, A)
+
+FIXES
+    1. Hold the large part in a collection.
+
+SEE ALSO
+    E2017
