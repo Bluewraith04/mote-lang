@@ -1,0 +1,222 @@
+//! The command line: the flags, the usage errors and the output formats.
+
+mod support;
+
+use support::{Ran, mote, program, scratch, text};
+
+/// `mote` with the arguments in a cache folder of its own.
+fn run(test: &str, args: &[&str]) -> Ran {
+    let folder = scratch(test);
+    mote(args, &folder.join("cache"))
+}
+
+/// The refusal of a command line: status 3 and the code on the error stream.
+#[track_caller]
+fn refused(test: &str, args: &[&str], code: &str) -> Ran {
+    let ran = run(test, args);
+    assert_eq!(ran.status, Some(3), "{args:?}: {}", ran.stderr);
+    assert!(
+        ran.stderr.contains(&format!("error[{code}]")),
+        "{args:?}: {}",
+        ran.stderr
+    );
+    ran
+}
+
+#[test]
+fn help_lists_the_commands() {
+    let ran = run("cli-help", &["help"]);
+    assert_eq!(ran.status, Some(0));
+    for word in ["check", "build", "run"] {
+        assert!(ran.stdout.contains(word), "{}", ran.stdout);
+    }
+}
+
+#[test]
+fn help_of_a_command_lists_its_flags() {
+    let ran = run("cli-help-build", &["help", "build"]);
+    assert_eq!(ran.status, Some(0));
+    for flag in [
+        "--output",
+        "--opt",
+        "--release",
+        "--no-object-cache",
+        "--target",
+    ] {
+        assert!(ran.stdout.contains(flag), "{flag}: {}", ran.stdout);
+    }
+    let check = run("cli-help-check", &["help", "check"]);
+    assert!(!check.stdout.contains("--output"));
+}
+
+#[test]
+fn the_version_is_printed() {
+    let ran = run("cli-version", &["-V"]);
+    assert_eq!(ran.status, Some(0));
+    assert!(
+        ran.stdout.contains(env!("CARGO_PKG_VERSION")),
+        "{}",
+        ran.stdout
+    );
+}
+
+#[test]
+fn an_unknown_command_is_refused() {
+    refused("cli-command", &["frob"], "E8480");
+}
+
+#[test]
+fn an_unknown_flag_is_refused_with_the_nearest_flag() {
+    let ran = refused("cli-flag", &["build", "--relase"], "E8770");
+    assert!(ran.stderr.contains("`--release`"), "{}", ran.stderr);
+}
+
+#[test]
+fn a_flag_with_a_bad_value_is_refused() {
+    refused("cli-value", &["build", "--opt=fast", "x"], "E8770");
+}
+
+#[test]
+fn flags_that_disagree_are_refused() {
+    refused(
+        "cli-disagree",
+        &["build", "--release", "--opt=size", "x"],
+        "E8771",
+    );
+    refused("cli-quiet", &["check", "-q", "-v", "x"], "E8771");
+}
+
+#[test]
+fn arguments_for_the_program_are_refused() {
+    refused("cli-args", &["run", "x", "--", "a"], "E8775");
+}
+
+#[test]
+fn an_unknown_target_is_refused() {
+    refused(
+        "cli-target",
+        &["check", "--target=nowhere", text(&program("hello"))],
+        "E7001",
+    );
+}
+
+#[test]
+fn a_run_for_another_machine_is_refused() {
+    refused(
+        "cli-other",
+        &["run", "--target=aarch64-linux-gnu", text(&program("hello"))],
+        "E7005",
+    );
+}
+
+#[test]
+fn check_accepts_a_target_it_cannot_build_for() {
+    let ran = run(
+        "cli-check-target",
+        &[
+            "check",
+            "--target=aarch64-linux-gnu",
+            text(&program("hello")),
+        ],
+    );
+    assert_eq!(ran.status, Some(0), "{}", ran.stderr);
+}
+
+#[test]
+fn check_reports_errors_with_status_one() {
+    let ran = run("cli-check-error", &["check", text(&program("error_type"))]);
+    assert_eq!(ran.status, Some(1));
+    assert!(ran.stderr.contains("error["), "{}", ran.stderr);
+}
+
+#[test]
+fn check_of_a_clean_program_prints_nothing() {
+    let ran = run("cli-check-clean", &["check", text(&program("hello"))]);
+    assert_eq!(ran.status, Some(0));
+    assert_eq!(ran.stdout, "");
+}
+
+#[test]
+fn a_warning_does_not_fail_check_unless_denied() {
+    let file = text(&program("warning_unused")).to_string();
+    let plain = run("cli-warn", &["check", &file]);
+    assert_eq!(plain.status, Some(0));
+    assert!(plain.stderr.contains("warning[W1002]"), "{}", plain.stderr);
+    let denied = run("cli-deny-all", &["check", "--deny-warnings", &file]);
+    assert_eq!(denied.status, Some(1), "{}", denied.stderr);
+    let lint = run("cli-deny-lint", &["check", "--deny=unused-import", &file]);
+    assert_eq!(lint.status, Some(1), "{}", lint.stderr);
+    let allowed = run("cli-allow", &["check", "--allow=unused-import", &file]);
+    assert_eq!(allowed.status, Some(0));
+    assert!(!allowed.stderr.contains("W1002"), "{}", allowed.stderr);
+}
+
+#[test]
+fn quiet_hides_the_warnings() {
+    let file = text(&program("warning_unused")).to_string();
+    let ran = run("cli-quiet-warn", &["check", "-q", &file]);
+    assert_eq!(ran.status, Some(0));
+    assert_eq!(ran.stderr, "");
+}
+
+#[test]
+fn json_output_is_lines_of_records() {
+    let file = text(&program("warning_unused")).to_string();
+    let ran = run("cli-json", &["check", "--format=json", &file]);
+    assert_eq!(ran.status, Some(0), "{}", ran.stderr);
+    assert!(ran.stdout.contains("mote-diagnostic/1"), "{}", ran.stdout);
+    for line in ran.stdout.lines() {
+        assert!(line.starts_with('{') && line.ends_with('}'), "{line}");
+    }
+}
+
+#[test]
+fn a_json_build_prints_the_artifact_record() {
+    let folder = scratch("cli-json-build");
+    let output = folder.join("out.wasm");
+    let flag = format!("--output={}", text(&output));
+    let ran = mote(
+        &[
+            "build",
+            "--format=json",
+            "--target=wasm32-wasi",
+            &flag,
+            text(&program("hello")),
+        ],
+        &folder.join("cache"),
+    );
+    assert_eq!(ran.status, Some(0), "{}", ran.stderr);
+    assert!(ran.stdout.contains("mote-build/1"), "{}", ran.stdout);
+    assert!(ran.stdout.contains("wasm32-wasi"), "{}", ran.stdout);
+}
+
+#[test]
+fn the_error_limit_cuts_the_report() {
+    let file = text(&program("error_type")).to_string();
+    let ran = run("cli-limit", &["check", "--error-limit=1", &file]);
+    assert_eq!(ran.status, Some(1));
+    assert_eq!(ran.stderr.matches("error[").count(), 1, "{}", ran.stderr);
+}
+
+#[test]
+fn emit_ir_prints_the_program() {
+    let ran = run(
+        "cli-emit",
+        &["check", "--emit=ir=l2", text(&program("hello"))],
+    );
+    assert_eq!(ran.status, Some(0), "{}", ran.stderr);
+    assert!(ran.stdout.contains("main"), "{}", ran.stdout);
+}
+
+#[test]
+fn jobs_are_taken() {
+    let ran = run("cli-jobs", &["check", "-j", "2", text(&program("hello"))]);
+    assert_eq!(ran.status, Some(0), "{}", ran.stderr);
+}
+
+#[test]
+fn a_missing_file_is_an_error() {
+    let ran = run("cli-missing", &["check", "no/such/file.mote"]);
+    assert_eq!(ran.status, Some(1), "{}", ran.stderr);
+    assert!(ran.stderr.contains("error["), "{}", ran.stderr);
+}

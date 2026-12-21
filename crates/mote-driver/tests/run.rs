@@ -1,41 +1,17 @@
 //! Runs the programs of `tests/programs` with `mote run`.
 
-use std::path::PathBuf;
-use std::process::{Command, Output};
+mod support;
 
-fn run(program: &str) -> Output {
-    let path: PathBuf = [
-        env!("CARGO_MANIFEST_DIR"),
-        "tests",
-        "programs",
-        program,
-        "main.mote",
-    ]
-    .iter()
-    .collect();
-    Command::new(env!("CARGO_BIN_EXE_mote"))
-        .arg("run")
-        .arg(&path)
-        .output()
-        .expect("the mote binary starts")
-}
-
-fn stdout(output: &Output) -> String {
-    String::from_utf8_lossy(&output.stdout).into_owned()
-}
-
-fn stderr(output: &Output) -> String {
-    String::from_utf8_lossy(&output.stderr).into_owned()
-}
+use support::{Ran, jit, mote, program, scratch, text};
 
 #[track_caller]
-fn passes(program: &str, expected_output: &str) {
-    let output = run(program);
+fn passes(name: &str, expected_output: &str) {
+    let ran = jit(name, &scratch(&format!("run-{name}")));
     assert_eq!(
-        (stdout(&output), output.status.code()),
-        (expected_output.to_string(), Some(0)),
-        "{program}: {}",
-        stderr(&output)
+        (ran.stdout.as_str(), ran.status),
+        (expected_output, Some(0)),
+        "{name}: {}",
+        ran.stderr
     );
 }
 
@@ -66,53 +42,58 @@ fn control_flow_gives_the_expected_results() {
 
 #[test]
 fn exit_ends_the_program_with_its_status() {
-    let output = run("exit_code");
-    assert_eq!(output.status.code(), Some(7));
-    assert_eq!(stdout(&output), "");
+    let ran = jit("exit_code", &scratch("run-exit"));
+    assert_eq!(ran.status, Some(7));
+    assert_eq!(ran.stdout, "");
 }
 
 #[test]
 fn an_overflow_faults_with_status_101() {
-    let output = run("fault_overflow");
-    assert_eq!(output.status.code(), Some(101));
-    let report = stderr(&output);
+    let ran = jit("fault_overflow", &scratch("run-overflow"));
+    assert_eq!(ran.status, Some(101));
     assert!(
-        report.starts_with("fault: integer overflow: addition overflowed\n"),
-        "{report}"
+        ran.stderr
+            .starts_with("fault: integer overflow: addition overflowed\n"),
+        "{}",
+        ran.stderr
     );
-    assert!(report.contains("main.mote:2:5"), "{report}");
-    assert!(report.contains("= in: pkg.add"), "{report}");
+    assert!(ran.stderr.contains("main.mote:2:5"), "{}", ran.stderr);
+    assert!(ran.stderr.contains("= in: pkg.add"), "{}", ran.stderr);
 }
 
 #[test]
 fn a_division_by_zero_faults_with_status_101() {
-    let output = run("fault_divide");
-    assert_eq!(output.status.code(), Some(101));
-    let report = stderr(&output);
-    assert!(report.starts_with("fault: division by zero\n"), "{report}");
-    assert!(report.contains("main.mote:2:5"), "{report}");
+    let ran = jit("fault_divide", &scratch("run-divide"));
+    assert_eq!(ran.status, Some(101));
+    assert!(
+        ran.stderr.starts_with("fault: division by zero\n"),
+        "{}",
+        ran.stderr
+    );
+    assert!(ran.stderr.contains("main.mote:2:5"), "{}", ran.stderr);
 }
 
 #[test]
 fn a_shift_out_of_range_faults_with_the_amount() {
-    let output = run("fault_shift");
-    assert_eq!(output.status.code(), Some(101));
-    let report = stderr(&output);
+    let ran = jit("fault_shift", &scratch("run-shift"));
+    assert_eq!(ran.status, Some(101));
     assert!(
-        report.starts_with("fault: shift out of range: shift amount 40 out of range\n"),
-        "{report}"
+        ran.stderr
+            .starts_with("fault: shift out of range: shift amount 40 out of range\n"),
+        "{}",
+        ran.stderr
     );
 }
 
 #[track_caller]
-fn refused(program: &str, code: &str) {
-    let output = run(program);
-    assert_eq!(output.status.code(), Some(1), "{program}");
-    assert_eq!(stdout(&output), "", "nothing runs: {program}");
-    let report = stderr(&output);
+fn refused(name: &str, code: &str) {
+    let ran = jit(name, &scratch(&format!("run-refused-{name}")));
+    assert_eq!(ran.status, Some(1), "{name}");
+    assert_eq!(ran.stdout, "", "nothing runs: {name}");
     assert!(
-        report.starts_with(&format!("error[{code}]")),
-        "{program}: {report}"
+        ran.stderr.starts_with(&format!("error[{code}]")),
+        "{name}: {}",
+        ran.stderr
     );
 }
 
@@ -138,24 +119,24 @@ fn a_main_with_parameters_stops_the_run() {
 
 #[test]
 fn a_missing_file_stops_the_run() {
-    let output = Command::new(env!("CARGO_BIN_EXE_mote"))
-        .args(["run", "tests/programs/none/main.mote"])
-        .output()
-        .expect("the mote binary starts");
-    assert_eq!(output.status.code(), Some(1));
-    assert!(
-        stderr(&output).starts_with("error[E8012]"),
-        "{}",
-        stderr(&output)
+    let ran = mote(
+        &["run", "tests/programs/none/main.mote"],
+        &scratch("run-missing"),
     );
+    assert_eq!(ran.status, Some(1));
+    assert!(ran.stderr.starts_with("error[E8012]"), "{}", ran.stderr);
 }
 
 #[test]
-fn an_unknown_command_prints_the_usage() {
-    let output = Command::new(env!("CARGO_BIN_EXE_mote"))
-        .arg("walk")
-        .output()
-        .expect("the mote binary starts");
-    assert_eq!(output.status.code(), Some(3));
-    assert!(stderr(&output).starts_with("usage: mote run"));
+fn an_optimized_run_gives_the_results_of_a_debug_run() {
+    for name in ["hello", "arithmetic", "structs", "enums", "control"] {
+        let path = program(name);
+        let cache = scratch("run-optimized");
+        let debug: Ran = mote(&["run", text(&path), "--opt=debug"], &cache);
+        let speed: Ran = mote(&["run", text(&path), "--release"], &cache);
+        let size: Ran = mote(&["run", text(&path), "--opt=size"], &cache);
+        assert_eq!(debug.status, Some(0), "{name}: {}", debug.stderr);
+        assert_eq!(debug, speed, "{name}");
+        assert_eq!(debug, size, "{name}");
+    }
 }

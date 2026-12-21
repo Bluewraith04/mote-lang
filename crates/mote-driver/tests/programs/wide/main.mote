@@ -1,0 +1,8 @@
+import std.sys
+
+fn main() {
+    let a: Int128 = 21
+    if a + a == 42 {
+        let _ = sys.write(1, "wide ok\n")
+    }
+}

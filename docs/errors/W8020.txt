@@ -1,0 +1,25 @@
+TITLE
+    persisted cache entry ignored (corrupt/stale)
+
+RULE
+    The compiler keeps results between runs in a cache folder. An entry that is
+    damaged, does not decode or cannot be written is ignored and, when it can be,
+    replaced. The warning is shown only with `--verbose`.
+
+WHY
+    The cache only saves time. Losing an entry changes no result, so it is not an
+    error, but a cache that keeps failing is worth knowing about.
+
+WRONG
+    A file in the cache folder cut short by a full disk, or edited by hand.
+
+RIGHT
+    Nothing needs to change. The entry is made again by the next build.
+
+FIXES
+    1. Remove the cache folder (`target/mote`, or the folder `MOTE_CACHE_DIR`
+       names) if the warning keeps coming.
+    2. Check that the folder can be written.
+
+SEE ALSO
+    E8013

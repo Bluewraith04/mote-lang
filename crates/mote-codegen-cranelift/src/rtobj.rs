@@ -608,7 +608,7 @@ mod tests {
         returns: &[ir::Type],
         define_it: fn(&mut cranelift_jit::JITModule, &Cx, &Decl) -> Result<(), CodegenError>,
     ) -> (cranelift_jit::JITModule, usize) {
-        let mut module = new_module().expect("the JIT module is made");
+        let mut module = new_module(crate::opt::Opt::Debug).expect("the JIT module is made");
         let config = module.isa().frontend_config();
         let call_conv: CallConv = module.isa().default_call_conv();
         let cx = Cx {

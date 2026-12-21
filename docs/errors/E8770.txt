@@ -1,0 +1,29 @@
+TITLE
+    unknown flag or bad flag value
+
+RULE
+    A flag is written as `--name`, `--name=value` or `--name value`. The short
+    flags are -v, -q, -j, -h and -V. Abbreviations are not accepted. A flag that
+    does not exist, a value the flag does not take, a flag given twice that
+    takes one value, and a flag used with a command it does not belong to are
+    errors.
+
+WHY
+    A flag that is guessed at can change what a command does without saying so.
+
+WRONG
+        mote build main.mote --releas
+        mote check main.mote --target
+
+RIGHT
+        mote build main.mote --release
+        mote check main.mote --target=host
+
+FIXES
+    1. Use the flag the message names as the nearest.
+    2. Give the value the flag takes.
+    3. Run `mote help COMMAND` for the flags of a command.
+
+SEE ALSO
+    E8771
+    E8480

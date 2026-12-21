@@ -1,51 +1,131 @@
-//! `mote run`: compiles a package into memory and runs its `main`.
+//! `mote run`: compiles a program and runs it, in memory for the host and
+//! under a runner for another target.
 
-use std::path::Path;
-use std::process::ExitCode;
+use std::path::{Path, PathBuf};
+use std::process::Command;
 
-use mote_base::{Code, Span};
-use mote_codegen_cranelift::{compile, host_target};
+use mote_base::{Code, Diag, Target};
+use mote_codegen_cranelift::{Opt, compile_with};
 
-use crate::pipeline::{ENTRY, load, lower, place, render_one, unreadable};
+use crate::args::CompileFlags;
+use crate::build::wasm_module;
+use crate::cache::Cache;
+use crate::command::{FAILED, prepare};
+use crate::output::{Output, render_diag};
+use crate::pipeline::{ENTRY, at_root, place};
 
-/// The exit status of a run that did not start the program.
-const FAILED: u8 = 1;
-
-pub fn command(args: &[String]) -> ExitCode {
-    let [path] = args else {
-        eprintln!("usage: mote run <file.mote>");
-        return ExitCode::from(3);
+pub fn command(flags: &CompileFlags, out: &mut Output<'_>) -> u8 {
+    let cache = Cache::open();
+    let prepared = match prepare(flags, out, &cache, Opt::Debug, true) {
+        Ok(prepared) => prepared,
+        Err(status) => return status,
     };
-    match run(Path::new(path)) {
-        Ok(()) => ExitCode::SUCCESS,
-        Err(rendered) => {
-            eprint!("{rendered}");
-            ExitCode::from(FAILED)
+    let analysis = &prepared.analysis;
+    let Some(module) = &analysis.module else {
+        return FAILED;
+    };
+    if flags.target == Target::Wasm32Wasi {
+        let bytes = match wasm_module(module, analysis, prepared.settings.render) {
+            Ok(bytes) => bytes,
+            Err(rendered) => {
+                out.diagnostics(&rendered);
+                out.finish();
+                return FAILED;
+            }
+        };
+        return run_wasm(&bytes, flags, &prepared, out);
+    }
+    let program = match compile_with(module, prepared.opt, &|loc| place(&analysis.sources, loc)) {
+        Ok(program) => program,
+        Err(errors) => {
+            for error in errors {
+                let at = at_root(analysis, |span| error.diag(span), prepared.settings.render);
+                out.diagnostics(&at);
+            }
+            out.finish();
+            return FAILED;
+        }
+    };
+    out.finish();
+    match program.run(ENTRY) {
+        Ok(()) => 0,
+        Err(error) => {
+            out.error_text(&format!("{error}\n"));
+            FAILED
         }
     }
 }
 
-/// Compiles the package whose root module is `root` and runs it.
-fn run(root: &Path) -> Result<(), String> {
-    let Some(target) = host_target() else {
-        return Err(unreadable(
-            root,
-            Code::E7005,
-            "the JIT does not run on this machine",
-            "the JIT runs programs for the host target only",
-            "build the program for a target the JIT runs",
-        ));
+/// The first `wasmtime` on the search path.
+fn find_runner() -> Option<PathBuf> {
+    let path = std::env::var_os("PATH")?;
+    let suffixes: &[&str] = if cfg!(windows) {
+        &[".exe", ".cmd", ""]
+    } else {
+        &[""]
     };
-    let (db, root_file) = load(root)?;
-    let at = Span::new(root_file, 0, 0);
-    let (module, sources) = db
-        .run(|cx| lower(cx, target, at))
-        .map_err(|_| "the run was cancelled\n".to_string())??;
-    let program = compile(&module, &|loc| place(&sources, loc)).map_err(|errors| {
-        errors
-            .iter()
-            .map(|e| render_one(e.diag(at), &sources))
-            .collect::<String>()
-    })?;
-    program.run(ENTRY).map_err(|error| format!("{error}\n"))
+    std::env::split_paths(&path)
+        .flat_map(|dir| {
+            suffixes
+                .iter()
+                .map(move |s| dir.join(format!("wasmtime{s}")))
+        })
+        .find(|candidate| candidate.is_file())
+}
+
+fn run_wasm(
+    bytes: &[u8],
+    flags: &CompileFlags,
+    prepared: &crate::command::Prepared<'_>,
+    out: &mut Output<'_>,
+) -> u8 {
+    let analysis = &prepared.analysis;
+    let Some(runner) = find_runner() else {
+        let rendered = render_diag(
+            Diag::error(Code::E8611, "no runner for wasm32-wasi")
+                .primary(
+                    mote_base::Span::new(analysis.root_file, 0, 0),
+                    "the program is run from here",
+                )
+                .rule("a program for another target runs under the runner of that target")
+                .help("install wasmtime and put it on the search path"),
+            &analysis.sources,
+            prepared.settings.render,
+        );
+        out.diagnostics(&rendered);
+        out.finish();
+        return FAILED;
+    };
+    let file = std::env::temp_dir().join(format!(
+        "mote-run-{}-{}.wasm",
+        std::process::id(),
+        flags
+            .file
+            .file_stem()
+            .and_then(|s| s.to_str())
+            .unwrap_or("program")
+    ));
+    if let Err(error) = std::fs::write(&file, bytes) {
+        out.error_text(&format!("cannot write `{}`: {error}\n", file.display()));
+        return FAILED;
+    }
+    out.detail(&format!(
+        "running: {} run {}",
+        runner.display(),
+        file.display()
+    ));
+    out.finish();
+    let status = Command::new(&runner).arg("run").arg(&file).status();
+    remove(&file);
+    match status {
+        Ok(status) => status.code().map_or(FAILED, |code| code as u8),
+        Err(error) => {
+            out.error_text(&format!("cannot start `{}`: {error}\n", runner.display()));
+            FAILED
+        }
+    }
+}
+
+fn remove(file: &Path) {
+    let _ = std::fs::remove_file(file);
 }

@@ -1,0 +1,25 @@
+TITLE
+    conflicting flags
+
+RULE
+    Flags that set the same thing must agree. `--opt`, `--profile` and
+    `--release` set the optimization level and may not name different levels.
+    `--quiet` and `--verbose` may not be given together.
+
+WHY
+    Two flags that disagree leave no way to tell which one was meant.
+
+WRONG
+        mote build main.mote --release --opt=size
+        mote check main.mote -q -v
+
+RIGHT
+        mote build main.mote --opt=size
+        mote check main.mote -q
+
+FIXES
+    1. Remove one of the flags.
+    2. Make the flags name the same level.
+
+SEE ALSO
+    E8770

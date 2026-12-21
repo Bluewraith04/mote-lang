@@ -18,6 +18,7 @@ mod interned;
 mod query;
 mod runtime;
 mod slots;
+pub mod store;
 pub mod syntax;
 pub mod testing;
 

@@ -1,0 +1,7 @@
+fn subtract(a: UInt8, b: UInt8) -> UInt8 {
+    a - b
+}
+
+fn main() {
+    let _ = subtract(1, 2)
+}

@@ -22,6 +22,7 @@ use target_lexicon::Triple;
 
 use crate::error::CodegenError;
 use crate::jit::{check, compile_error, declare_imports, define_globals, setup_error};
+use crate::opt::Opt;
 use crate::rtobj::{self, System, entry_symbol};
 use crate::runtime::fault_record;
 use crate::translate::{self, Env, Sites, clif_signature};
@@ -41,6 +42,7 @@ pub enum ObjectFormat {
 pub struct BuildTarget {
     pub target: Target,
     pub format: ObjectFormat,
+    pub opt: Opt,
     system: System,
     triple: &'static str,
 }
@@ -66,9 +68,16 @@ impl BuildTarget {
         Ok(BuildTarget {
             target,
             format,
+            opt: Opt::default(),
             system,
             triple,
         })
+    }
+
+    /// The same target, built at the level `opt`.
+    pub fn with_opt(mut self, opt: Opt) -> BuildTarget {
+        self.opt = opt;
+        self
     }
 
     /// The symbol an image starts at.
@@ -84,8 +93,8 @@ impl BuildTarget {
     fn isa(&self) -> Result<OwnedTargetIsa, CodegenError> {
         let mut flags = settings::builder();
         let mut set = |name: &str, value: &str| flags.set(name, value).map_err(setup_error);
-        set("opt_level", "none")?;
-        set("regalloc_algorithm", "single_pass")?;
+        set("opt_level", self.opt.level())?;
+        set("regalloc_algorithm", self.opt.allocator())?;
         set("preserve_frame_pointers", "true")?;
         set(
             "enable_verifier",
@@ -160,7 +169,7 @@ pub fn compile_object(
     if !errors.is_empty() {
         return Err(errors);
     }
-    let data = define_globals(&mut object, module, &|symbol| {
+    let data = define_globals(&mut object, module, Linkage::Local, &|symbol| {
         data_symbol(ROOT, symbol).unwrap_or_else(|e| ice!("`{ROOT}` has no symbol: {e}"))
     })
     .map_err(|e| vec![e])?;
@@ -216,4 +225,106 @@ pub fn runtime_object(target: &BuildTarget, main: &str) -> Result<Vec<u8>, Codeg
     let main = target.symbol(main)?;
     rtobj::define_runtime(&mut object, config, call_conv, target.system, &main)?;
     emit(object)
+}
+
+/// What is wrong with a module before any object is made from it.
+pub fn check_module(module: &Module) -> Vec<CodegenError> {
+    check(module, 64)
+}
+
+/// The object with one function of a module: the function is defined, the
+/// functions it calls and the data it uses are left to other objects.
+///
+/// `locate` renders the source place of a fault. The module is not verified;
+/// [`check_module`] does that.
+pub fn function_object(
+    function: &mote_ir::Function,
+    target: &BuildTarget,
+    locate: &dyn Fn(mote_ir::Loc) -> String,
+) -> Result<Vec<u8>, Vec<CodegenError>> {
+    use mote_ir::{Callee, Op};
+
+    let mut object = target.module("mote").map_err(|e| vec![e])?;
+    let config = object.isa().frontend_config();
+    let call_conv = object.isa().default_call_conv();
+    let pointer = config.pointer_type();
+    let imports = declare_imports(&mut object, pointer, call_conv).map_err(|e| vec![e])?;
+
+    let mut wanted = vec![(function.name.clone(), function.sig.clone(), Linkage::Export)];
+    for inst in &function.insts {
+        if let Op::Call {
+            callee: Callee::Direct(callee),
+            ..
+        } = &inst.op
+            && !wanted.iter().any(|(name, ..)| *name == callee.name)
+        {
+            wanted.push((callee.name.clone(), callee.sig.clone(), Linkage::Import));
+        }
+    }
+    let mut functions = BTreeMap::new();
+    for (name, sig, linkage) in wanted {
+        let symbol = target.symbol(&name).map_err(|e| vec![e])?;
+        let id = object
+            .declare_function(&symbol, linkage, &clif_signature(&sig, pointer, call_conv))
+            .map_err(|e| vec![compile_error(&name, &e)])?;
+        functions.insert(name, id);
+    }
+    let mut data = BTreeMap::new();
+    for global in &function.globals {
+        let name = data_symbol(ROOT, &global.symbol)
+            .unwrap_or_else(|e| ice!("`{ROOT}` has no symbol: {e}"));
+        let id = object
+            .declare_data(&name, Linkage::Import, false, false)
+            .map_err(|e| vec![compile_error(&function.name, &e)])?;
+        data.insert(global.symbol.clone(), id);
+    }
+
+    let mut sites = Sites::Object(Vec::new());
+    let mut context = Context::new();
+    let mut builder_context = FunctionBuilderContext::new();
+    let id = functions[&function.name];
+    context.func = ir::Function::with_name_signature(
+        UserFuncName::user(0, id.as_u32()),
+        clif_signature(&function.sig, pointer, call_conv),
+    );
+    let mut env = Env {
+        module: &mut object,
+        functions: &functions,
+        data: &data,
+        imports: &imports,
+        sites: &mut sites,
+        locate,
+        config,
+    };
+    translate::translate(&mut env, function, &mut context.func, &mut builder_context);
+    let mut errors = Vec::new();
+    if let Err(error) = object.define_function(id, &mut context) {
+        errors.push(compile_error(&function.name, &error));
+    }
+    let Sites::Object(sites) = sites else {
+        unreachable!("the sites of an object are data");
+    };
+    for (id, site) in &sites {
+        let mut description = DataDescription::new();
+        description.define(fault_record(site).into_boxed_slice());
+        description.set_align(8);
+        if let Err(error) = object.define_data(*id, &description) {
+            errors.push(compile_error(&site.function, &error));
+        }
+    }
+    if !errors.is_empty() {
+        return Err(errors);
+    }
+    emit(object).map_err(|e| vec![e])
+}
+
+/// The object with the data of every function of a module, under symbols
+/// the objects of the functions refer to.
+pub fn data_object(module: &Module, target: &BuildTarget) -> Result<Vec<u8>, Vec<CodegenError>> {
+    let mut object = target.module("mote_data").map_err(|e| vec![e])?;
+    define_globals(&mut object, module, Linkage::Export, &|symbol| {
+        data_symbol(ROOT, symbol).unwrap_or_else(|e| ice!("`{ROOT}` has no symbol: {e}"))
+    })
+    .map_err(|e| vec![e])?;
+    emit(object).map_err(|e| vec![e])
 }

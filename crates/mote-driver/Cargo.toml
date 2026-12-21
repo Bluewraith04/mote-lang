@@ -5,6 +5,7 @@ edition.workspace = true
 publish.workspace = true
 
 [dependencies]
+mote-codegen-wasm = { version = "0.1.0", path = "../mote-codegen-wasm" }
 mote-base = { version = "0.1.0", path = "../mote-base" }
 mote-codegen-cranelift = { version = "0.1.0", path = "../mote-codegen-cranelift" }
 mote-db = { version = "0.1.0", path = "../mote-db" }
@@ -13,8 +14,15 @@ mote-ir = { version = "0.1.0", path = "../mote-ir" }
 mote-legalize = { version = "0.1.0", path = "../mote-legalize" }
 mote-types = { version = "0.1.0", path = "../mote-types" }
 
+[dev-dependencies]
+wasmparser = "=0.264.0"
+
 [lints]
 workspace = true
+
+[lib]
+name = "mote_driver"
+path = "src/lib.rs"
 
 [[bin]]
 name = "mote"

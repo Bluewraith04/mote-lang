@@ -1,0 +1,348 @@
+//! The same program on the JIT, as a built executable and as a Wasm module
+//! gives the same output, error output and exit status.
+
+mod support;
+
+use std::fs;
+
+use support::{
+    Ran, build_native, build_wasm, jit, mote, mote_in, program, run_file, run_wasm, scratch, text,
+};
+
+/// Programs that start and end.
+const PROGRAMS: [&str; 15] = [
+    "hello",
+    "structs",
+    "enums",
+    "arithmetic",
+    "control",
+    "numbers",
+    "exit_code",
+    "fault_overflow",
+    "fault_divide",
+    "fault_shift",
+    "fault_multiply",
+    "fault_unsigned",
+    "fault_negate",
+    "fault_remainder",
+    "fault_min_divide",
+];
+
+/// Runs `name` on all three back ends.
+#[track_caller]
+fn on_all(name: &str) -> (Ran, Ran, Ran) {
+    on_all_in(name, "targets")
+}
+
+/// Runs `name` on all three back ends in a folder of its own under `prefix`.
+#[track_caller]
+fn on_all_in(name: &str, prefix: &str) -> (Ran, Ran, Ran) {
+    let folder = scratch(&format!("{prefix}-{name}"));
+    let cache = folder.join("cache");
+    let jit = jit(name, &cache);
+    let native = run_file(&build_native(name, &folder, &cache));
+    let wasm = run_wasm(&build_wasm(name, &folder, &cache));
+    (jit, native, wasm)
+}
+
+#[test]
+fn hello_world_gives_the_same_on_the_jit_the_executable_and_wasm() {
+    let (jit, native, wasm) = on_all("hello");
+    assert_eq!(jit.stdout, "hello\n");
+    assert_eq!(jit.status, Some(0));
+    assert_eq!(jit, native);
+    assert_eq!(jit, wasm);
+}
+
+#[test]
+fn structs_give_the_same_on_the_jit_the_executable_and_wasm() {
+    let (jit, native, wasm) = on_all("structs");
+    assert_eq!(jit.stdout, "structs ok\n");
+    assert_eq!(jit, native);
+    assert_eq!(jit, wasm);
+}
+
+#[test]
+fn enums_give_the_same_on_the_jit_the_executable_and_wasm() {
+    let (jit, native, wasm) = on_all("enums");
+    assert_eq!(jit.stdout, "enums ok\n");
+    assert_eq!(jit, native);
+    assert_eq!(jit, wasm);
+}
+
+#[test]
+fn arithmetic_gives_the_same_on_the_jit_the_executable_and_wasm() {
+    let (jit, native, wasm) = on_all("arithmetic");
+    assert_eq!(jit.stdout, "arithmetic ok\n");
+    assert_eq!(jit, native);
+    assert_eq!(jit, wasm);
+}
+
+#[test]
+fn integer_and_float_operations_give_the_same_on_the_jit_the_executable_and_wasm() {
+    let (jit, native, wasm) = on_all("numbers");
+    assert_eq!(jit.stdout, "numbers ok\n");
+    assert_eq!(jit, native);
+    assert_eq!(jit, wasm);
+}
+
+#[test]
+fn every_program_gives_the_same_on_the_jit_the_executable_and_wasm() {
+    for name in PROGRAMS {
+        let (jit, native, wasm) = on_all_in(name, "targets-every");
+        assert_eq!(jit, native, "{name}: the executable");
+        assert_eq!(jit, wasm, "{name}: wasm");
+    }
+}
+
+#[test]
+fn a_fault_ends_a_wasm_module_with_status_101_and_the_report_of_the_jit() {
+    let folder = scratch("targets-fault-report");
+    let wasm = run_wasm(&build_wasm("fault_shift", &folder, &folder.join("cache")));
+    assert_eq!(wasm.status, Some(101));
+    assert!(
+        wasm.stderr
+            .starts_with("fault: shift out of range: shift amount 40 out of range\n"),
+        "{}",
+        wasm.stderr
+    );
+    assert!(wasm.stderr.contains("main.mote:2:5"), "{}", wasm.stderr);
+    assert!(wasm.stderr.contains("= in: pkg.shift"), "{}", wasm.stderr);
+}
+
+#[test]
+fn exit_ends_a_wasm_module_with_its_status() {
+    let folder = scratch("targets-exit");
+    let wasm = run_wasm(&build_wasm("exit_code", &folder, &folder.join("cache")));
+    assert_eq!(wasm.status, Some(7));
+    assert_eq!(wasm.stdout, "");
+}
+
+#[test]
+fn run_with_the_wasm_target_gives_what_the_jit_gives() {
+    for name in ["hello", "structs", "exit_code", "fault_divide"] {
+        let cache = scratch(&format!("targets-run-{name}"));
+        let wasm = mote(
+            &["run", text(&program(name)), "--target=wasm32-wasi"],
+            &cache,
+        );
+        assert_eq!(wasm, jit(name, &cache), "{name}");
+    }
+}
+
+#[test]
+fn a_wasm_module_is_a_valid_module_with_the_wasi_imports_and_exports() {
+    let folder = scratch("targets-valid");
+    let bytes = fs::read(build_wasm("structs", &folder, &folder.join("cache"))).unwrap();
+    assert_eq!(&bytes[..8], b"\0asm\x01\0\0\0");
+    let mut imports = Vec::new();
+    let mut exports = Vec::new();
+    for payload in wasmparser::Parser::new(0).parse_all(&bytes) {
+        match payload.expect("a module that parses") {
+            wasmparser::Payload::ImportSection(section) => {
+                for import in section.into_imports() {
+                    let import = import.unwrap();
+                    imports.push(format!("{}.{}", import.module, import.name));
+                }
+            }
+            wasmparser::Payload::ExportSection(section) => {
+                for export in section {
+                    exports.push(export.unwrap().name.to_string());
+                }
+            }
+            _ => {}
+        }
+    }
+    assert_eq!(
+        imports,
+        [
+            "wasi_snapshot_preview1.fd_write",
+            "wasi_snapshot_preview1.proc_exit"
+        ]
+    );
+    assert_eq!(exports, ["memory", "_start"]);
+    wasmparser::Validator::new().validate_all(&bytes).unwrap();
+}
+
+#[test]
+fn equal_input_gives_a_wasm_module_of_equal_bytes() {
+    let a = scratch("targets-determinism-a");
+    let b = scratch("targets-determinism-b");
+    let first = fs::read(build_wasm("enums", &a, &a.join("cache"))).unwrap();
+    let second = fs::read(build_wasm("enums", &b, &b.join("cache"))).unwrap();
+    assert_eq!(first, second);
+}
+
+#[test]
+fn a_program_that_cannot_be_built_stops_the_wasm_build_with_the_message_of_run() {
+    for (name, code) in [
+        ("error_type", "E2001"),
+        ("error_unsupported", "E8775"),
+        ("error_no_main", "E5101"),
+    ] {
+        let folder = scratch(&format!("targets-refused-{name}"));
+        let output = folder.join("program.wasm");
+        let built = mote(
+            &[
+                "build",
+                text(&program(name)),
+                "--target=wasm32-wasi",
+                &format!("--output={}", text(&output)),
+            ],
+            &folder.join("cache"),
+        );
+        assert_eq!(built.status, Some(1), "{name}");
+        assert!(
+            built.stderr.starts_with(&format!("error[{code}]")),
+            "{name}: {}",
+            built.stderr
+        );
+        assert!(!output.exists(), "{name}: a file was made");
+    }
+}
+
+#[test]
+fn a_128_bit_integer_is_refused_for_wasm_and_runs_elsewhere() {
+    let folder = scratch("targets-wide");
+    let cache = folder.join("cache");
+    let output = folder.join("wide.wasm");
+    let built = mote(
+        &[
+            "build",
+            text(&program("wide")),
+            "--target=wasm32-wasi",
+            &format!("--output={}", text(&output)),
+        ],
+        &cache,
+    );
+    assert_eq!(built.status, Some(1));
+    assert!(
+        built.stderr.starts_with("error[E8775]") && built.stderr.contains("a 128 bit integer"),
+        "{}",
+        built.stderr
+    );
+    assert!(!output.exists());
+    let jit = jit("wide", &cache);
+    assert_eq!((jit.stdout.as_str(), jit.status), ("wide ok\n", Some(0)));
+}
+
+/// Builds `name` for `target` and gives the bytes of the file.
+#[track_caller]
+fn image(name: &str, target: &str, folder: &std::path::Path) -> Vec<u8> {
+    let output = folder.join(format!("{name}-{target}"));
+    let built = mote(
+        &[
+            "build",
+            text(&program(name)),
+            &format!("--target={target}"),
+            &format!("--output={}", text(&output)),
+        ],
+        &folder.join("cache"),
+    );
+    assert_eq!(built.status, Some(0), "{name} {target}: {}", built.stderr);
+    fs::read(&output).expect("the image is written")
+}
+
+#[test]
+fn linux_images_are_static_elf_executables_with_the_entry_in_the_code() {
+    let folder = scratch("targets-elf");
+    for target in ["x86_64-linux-musl", "x86_64-linux-gnu"] {
+        for name in ["hello", "structs", "fault_shift"] {
+            let bytes = image(name, target, &folder);
+            assert_eq!(&bytes[..4], b"\x7fELF", "{name}");
+            assert_eq!(u16::from_le_bytes([bytes[16], bytes[17]]), 2, "executable");
+            assert_eq!(u16::from_le_bytes([bytes[18], bytes[19]]), 62, "x86_64");
+            let entry = u64::from_le_bytes(bytes[24..32].try_into().unwrap());
+            let count = usize::from(u16::from_le_bytes([bytes[56], bytes[57]]));
+            let holds_entry = (0..count).any(|i| {
+                let at = 64 + 56 * i;
+                let word =
+                    |o: usize| u64::from_le_bytes(bytes[at + o..at + o + 8].try_into().unwrap());
+                let flags = u32::from_le_bytes(bytes[at + 4..at + 8].try_into().unwrap());
+                flags & 1 != 0 && word(16) <= entry && entry < word(16) + word(40)
+            });
+            assert!(holds_entry, "{name}: the entry is outside the code");
+            assert_eq!(
+                bytes,
+                image(name, target, &folder),
+                "{name}: not deterministic"
+            );
+        }
+    }
+}
+
+#[test]
+fn windows_images_are_pe_executables() {
+    let folder = scratch("targets-pe");
+    let bytes = image("hello", "x86_64-windows-msvc", &folder);
+    assert_eq!(&bytes[..2], b"MZ");
+    assert_eq!(&bytes[0x40..0x44], b"PE\0\0");
+    assert_eq!(bytes, image("hello", "x86_64-windows-msvc", &folder));
+}
+
+#[test]
+fn a_build_for_a_machine_without_a_back_end_is_refused() {
+    let cache = scratch("targets-other");
+    let built = mote(
+        &[
+            "build",
+            text(&program("hello")),
+            "--target=aarch64-linux-gnu",
+        ],
+        &cache,
+    );
+    assert_eq!(built.status, Some(1));
+    assert!(built.stderr.starts_with("error[E7005]"), "{}", built.stderr);
+}
+
+#[test]
+fn run_for_another_machine_and_an_unknown_target_are_refused() {
+    let cache = scratch("targets-run-other");
+    let other = if cfg!(target_os = "linux") {
+        "--target=x86_64-windows-msvc"
+    } else {
+        "--target=x86_64-linux-musl"
+    };
+    let ran = mote(&["run", text(&program("hello")), other], &cache);
+    assert_eq!(ran.status, Some(3));
+    assert!(ran.stderr.starts_with("error[E7005]"), "{}", ran.stderr);
+    let unknown = mote(
+        &["build", text(&program("hello")), "--target=vax-vms"],
+        &cache,
+    );
+    assert_eq!(unknown.status, Some(3));
+    assert!(
+        unknown.stderr.starts_with("error[E7001]"),
+        "{}",
+        unknown.stderr
+    );
+}
+
+#[test]
+fn run_without_a_runner_for_wasm_is_e8611() {
+    let folder = scratch("targets-no-runner");
+    let empty = folder.join("empty");
+    fs::create_dir_all(&empty).unwrap();
+    let output = std::process::Command::new(env!("CARGO_BIN_EXE_mote"))
+        .args(["run", text(&program("hello")), "--target=wasm32-wasi"])
+        .env("MOTE_CACHE_DIR", folder.join("cache"))
+        .env("PATH", &empty)
+        .output()
+        .unwrap();
+    let ran = Ran::of(&output);
+    assert_eq!(ran.status, Some(1));
+    assert!(ran.stderr.starts_with("error[E8611]"), "{}", ran.stderr);
+    assert_eq!(ran.stdout, "");
+}
+
+#[test]
+fn the_default_wasm_output_is_named_after_the_source() {
+    let folder = scratch("targets-default-output");
+    let result = mote_in(
+        &["build", text(&program("hello")), "--target=wasm32-wasi"],
+        &folder.join("cache"),
+        Some(&folder),
+    );
+    assert_eq!(result.status, Some(0), "{}", result.stderr);
+    assert!(folder.join("main.wasm").is_file());
+}
