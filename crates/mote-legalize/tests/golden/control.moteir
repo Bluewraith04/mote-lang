@@ -1,0 +1,888 @@
+; L0 on X86_64LinuxGnu
+func @pkg.count_down(i64) -> i64 level=L0 ptr=64 {
+  loc l0 = 0:443
+  loc l1 = 0:458
+b0(%0: i64):
+  %1: i64 = iconst 0
+  br b1(%0, %1)
+b1(%2: i64, %3: i64):
+  %4: i64 = iconst 0
+  %5: i1 = icmp sgt %2, %4
+  cond_br %5, b3(), b2()
+b2():
+  ret %3
+b3():
+  %6: i64 = iconst 1
+  %7: i64, %8: i1 = sub_ovf_s %2, %6 !loc l0
+  cond_br %8, b4(), b5() !loc l0
+b4() cold:
+  fault overflow_sub %2, %6 !loc l0
+b5():
+  %9: i64 = iconst 1
+  %10: i64, %11: i1 = add_ovf_s %3, %9 !loc l1
+  cond_br %11, b6(), b7() !loc l1
+b6() cold:
+  fault overflow_add %3, %9 !loc l1
+b7():
+  br b1(%7, %10)
+}
+
+func @pkg.early(i64) -> i64 level=L0 ptr=64 {
+b0(%0: i64):
+  %1: i64 = iconst 5
+  %2: i1 = icmp sgt %0, %1
+  cond_br %2, b3(), b2()
+b1():
+  ret %0
+b2():
+  br b1()
+b3():
+  %3: i64 = iconst 5
+  ret %3
+}
+
+func @pkg.first_multiple(i64, i64) -> i64 level=L0 ptr=64 {
+  loc l0 = 0:626
+  loc l1 = 0:680
+b0(%0: i64, %1: i64):
+  %2: i64 = iconst 1
+  br b1(%2)
+b1(%3: i64):
+  %4: i1 = icmp sgt %3, %1
+  cond_br %4, b5(), b4()
+b2(%5: i64):
+  ret %5
+b3():
+  %6: i64 = iconst 0
+  %7: i1 = icmp eq %0, %6
+  cond_br %7, b9(), b10() !loc l0
+b4():
+  br b3()
+b5():
+  %8: i64 = iconst 18446744073709551615
+  br b2(%8)
+b6():
+  %9: i64 = iconst 1
+  %10: i64, %11: i1 = add_ovf_s %3, %9 !loc l1
+  cond_br %11, b13(), b14() !loc l1
+b7():
+  br b6()
+b8():
+  br b2(%3)
+b9() cold:
+  fault remainder_by_zero !loc l0
+b10():
+  %12: i64 = iconst 9223372036854775808
+  %13: i64 = iconst 18446744073709551615
+  %14: i1 = icmp eq %3, %12
+  %15: i1 = icmp eq %0, %13
+  %16: i1 = and %14, %15
+  cond_br %16, b11(), b12() !loc l0
+b11() cold:
+  fault overflow_rem %3, %0 !loc l0
+b12():
+  %17: i64 = srem %3, %0 !loc l0
+  %18: i64 = iconst 0
+  %19: i1 = icmp eq %17, %18
+  cond_br %19, b8(), b7()
+b13() cold:
+  fault overflow_add %3, %9 !loc l1
+b14():
+  br b1(%10)
+}
+
+func @pkg.nested(i64) -> i64 level=L0 ptr=64 {
+  loc l0 = 0:807
+b0(%0: i64):
+  %1: i64 = iconst 0
+  %2: i64 = iconst 0
+  br b1(%2)
+b1(%3: i64):
+  %4: i1 = icmp slt %3, %0
+  cond_br %4, b2(), b4(%1)
+b2():
+  %5: i64 = iconst 0
+  br b5(%5)
+b3():
+  %6: i64 = iconst 1
+  %7: i64 = add %3, %6
+  br b1(%7)
+b4(%8: i64):
+  ret %8
+b5(%9: i64):
+  %10: i1 = icmp slt %9, %0
+  cond_br %10, b6(), b8()
+b6():
+  %11: i64, %12: i1 = mul_ovf_s %3, %9 !loc l0
+  cond_br %12, b12(), b13() !loc l0
+b7():
+  %13: i64 = iconst 1
+  %14: i64 = add %9, %13
+  br b5(%14)
+b8():
+  br b3()
+b9():
+  %15: i1 = icmp sgt %9, %3
+  cond_br %15, b16(), b15()
+b10():
+  br b9()
+b11():
+  br b4(%3)
+b12() cold:
+  fault overflow_mul %3, %9 !loc l0
+b13():
+  %16: i64 = iconst 10
+  %17: i1 = icmp sgt %11, %16
+  cond_br %17, b11(), b10()
+b14():
+  br b7()
+b15():
+  br b14()
+b16():
+  br b3()
+}
+
+func @pkg.sign(i64) -> i64 level=L0 ptr=64 {
+b0(%0: i64):
+  %1: i64 = iconst 0
+  %2: i1 = icmp slt %0, %1
+  cond_br %2, b3(), b2()
+b1(%3: i64):
+  ret %3
+b2():
+  %4: i64 = iconst 0
+  %5: i1 = icmp eq %0, %4
+  cond_br %5, b6(), b5()
+b3():
+  %6: i64 = iconst 18446744073709551615
+  br b1(%6)
+b4(%7: i64):
+  br b1(%7)
+b5():
+  %8: i64 = iconst 1
+  br b4(%8)
+b6():
+  %9: i64 = iconst 0
+  br b4(%9)
+}
+
+func @pkg.sum_inclusive(i64) -> i64 level=L0 ptr=64 {
+  loc l0 = 0:316
+b0(%0: i64):
+  %1: i64 = iconst 0
+  %2: i64 = iconst 1
+  br b1(%2, %1)
+b1(%3: i64, %4: i64):
+  %5: i1 = icmp sle %3, %0
+  cond_br %5, b2(), b4(%4)
+b2():
+  %6: i64, %7: i1 = add_ovf_s %4, %3 !loc l0
+  cond_br %7, b5(), b6() !loc l0
+b3():
+  %8: i1 = icmp eq %3, %0
+  cond_br %8, b4(%6), b7()
+b4(%9: i64):
+  ret %9
+b5() cold:
+  fault overflow_add %4, %3 !loc l0
+b6():
+  br b3()
+b7():
+  %10: i64 = iconst 1
+  %11: i64 = add %3, %10
+  br b1(%11, %6)
+}
+
+func @pkg.sum_to(i64) -> i64 level=L0 ptr=64 {
+  loc l0 = 0:197
+b0(%0: i64):
+  %1: i64 = iconst 0
+  %2: i64 = iconst 0
+  br b1(%2, %1)
+b1(%3: i64, %4: i64):
+  %5: i1 = icmp slt %3, %0
+  cond_br %5, b2(), b4()
+b2():
+  %6: i64, %7: i1 = add_ovf_s %4, %3 !loc l0
+  cond_br %7, b5(), b6() !loc l0
+b3():
+  %8: i64 = iconst 1
+  %9: i64 = add %3, %8
+  br b1(%9, %6)
+b4():
+  ret %4
+b5() cold:
+  fault overflow_add %4, %3 !loc l0
+b6():
+  br b3()
+}
+
+; L1 on X86_64LinuxGnu
+func @pkg.count_down(i64) -> i64 level=L1 ptr=64 {
+  loc l0 = 0:443
+  loc l1 = 0:458
+b0(%0: i64):
+  %1: i64 = iconst 0
+  br b1(%0, %1)
+b1(%2: i64, %3: i64):
+  %4: i64 = iconst 0
+  %5: i1 = icmp sgt %2, %4
+  cond_br %5, b3(), b2()
+b2():
+  ret %3
+b3():
+  %6: i64 = iconst 1
+  %7: i64, %8: i1 = sub_ovf_s %2, %6 !loc l0
+  cond_br %8, b4(), b5() !loc l0
+b4() cold:
+  fault overflow_sub %2, %6 !loc l0
+b5():
+  %9: i64 = iconst 1
+  %10: i64, %11: i1 = add_ovf_s %3, %9 !loc l1
+  cond_br %11, b6(), b7() !loc l1
+b6() cold:
+  fault overflow_add %3, %9 !loc l1
+b7():
+  br b1(%7, %10)
+}
+
+func @pkg.early(i64) -> i64 level=L1 ptr=64 {
+b0(%0: i64):
+  %1: i64 = iconst 5
+  %2: i1 = icmp sgt %0, %1
+  cond_br %2, b3(), b2()
+b1():
+  ret %0
+b2():
+  br b1()
+b3():
+  %3: i64 = iconst 5
+  ret %3
+}
+
+func @pkg.first_multiple(i64, i64) -> i64 level=L1 ptr=64 {
+  loc l0 = 0:626
+  loc l1 = 0:680
+b0(%0: i64, %1: i64):
+  %2: i64 = iconst 1
+  br b1(%2)
+b1(%3: i64):
+  %4: i1 = icmp sgt %3, %1
+  cond_br %4, b5(), b4()
+b2(%5: i64):
+  ret %5
+b3():
+  %6: i64 = iconst 0
+  %7: i1 = icmp eq %0, %6
+  cond_br %7, b9(), b10() !loc l0
+b4():
+  br b3()
+b5():
+  %8: i64 = iconst 18446744073709551615
+  br b2(%8)
+b6():
+  %9: i64 = iconst 1
+  %10: i64, %11: i1 = add_ovf_s %3, %9 !loc l1
+  cond_br %11, b13(), b14() !loc l1
+b7():
+  br b6()
+b8():
+  br b2(%3)
+b9() cold:
+  fault remainder_by_zero !loc l0
+b10():
+  %12: i64 = iconst 9223372036854775808
+  %13: i64 = iconst 18446744073709551615
+  %14: i1 = icmp eq %3, %12
+  %15: i1 = icmp eq %0, %13
+  %16: i1 = and %14, %15
+  cond_br %16, b11(), b12() !loc l0
+b11() cold:
+  fault overflow_rem %3, %0 !loc l0
+b12():
+  %17: i64 = srem %3, %0 !loc l0
+  %18: i64 = iconst 0
+  %19: i1 = icmp eq %17, %18
+  cond_br %19, b8(), b7()
+b13() cold:
+  fault overflow_add %3, %9 !loc l1
+b14():
+  br b1(%10)
+}
+
+func @pkg.nested(i64) -> i64 level=L1 ptr=64 {
+  loc l0 = 0:807
+b0(%0: i64):
+  %1: i64 = iconst 0
+  %2: i64 = iconst 0
+  br b1(%2)
+b1(%3: i64):
+  %4: i1 = icmp slt %3, %0
+  cond_br %4, b2(), b4(%1)
+b2():
+  %5: i64 = iconst 0
+  br b5(%5)
+b3():
+  %6: i64 = iconst 1
+  %7: i64 = add %3, %6
+  br b1(%7)
+b4(%8: i64):
+  ret %8
+b5(%9: i64):
+  %10: i1 = icmp slt %9, %0
+  cond_br %10, b6(), b8()
+b6():
+  %11: i64, %12: i1 = mul_ovf_s %3, %9 !loc l0
+  cond_br %12, b12(), b13() !loc l0
+b7():
+  %13: i64 = iconst 1
+  %14: i64 = add %9, %13
+  br b5(%14)
+b8():
+  br b3()
+b9():
+  %15: i1 = icmp sgt %9, %3
+  cond_br %15, b16(), b15()
+b10():
+  br b9()
+b11():
+  br b4(%3)
+b12() cold:
+  fault overflow_mul %3, %9 !loc l0
+b13():
+  %16: i64 = iconst 10
+  %17: i1 = icmp sgt %11, %16
+  cond_br %17, b11(), b10()
+b14():
+  br b7()
+b15():
+  br b14()
+b16():
+  br b3()
+}
+
+func @pkg.sign(i64) -> i64 level=L1 ptr=64 {
+b0(%0: i64):
+  %1: i64 = iconst 0
+  %2: i1 = icmp slt %0, %1
+  cond_br %2, b3(), b2()
+b1(%3: i64):
+  ret %3
+b2():
+  %4: i64 = iconst 0
+  %5: i1 = icmp eq %0, %4
+  cond_br %5, b6(), b5()
+b3():
+  %6: i64 = iconst 18446744073709551615
+  br b1(%6)
+b4(%7: i64):
+  br b1(%7)
+b5():
+  %8: i64 = iconst 1
+  br b4(%8)
+b6():
+  %9: i64 = iconst 0
+  br b4(%9)
+}
+
+func @pkg.sum_inclusive(i64) -> i64 level=L1 ptr=64 {
+  loc l0 = 0:316
+b0(%0: i64):
+  %1: i64 = iconst 0
+  %2: i64 = iconst 1
+  br b1(%2, %1)
+b1(%3: i64, %4: i64):
+  %5: i1 = icmp sle %3, %0
+  cond_br %5, b2(), b4(%4)
+b2():
+  %6: i64, %7: i1 = add_ovf_s %4, %3 !loc l0
+  cond_br %7, b5(), b6() !loc l0
+b3():
+  %8: i1 = icmp eq %3, %0
+  cond_br %8, b4(%6), b7()
+b4(%9: i64):
+  ret %9
+b5() cold:
+  fault overflow_add %4, %3 !loc l0
+b6():
+  br b3()
+b7():
+  %10: i64 = iconst 1
+  %11: i64 = add %3, %10
+  br b1(%11, %6)
+}
+
+func @pkg.sum_to(i64) -> i64 level=L1 ptr=64 {
+  loc l0 = 0:197
+b0(%0: i64):
+  %1: i64 = iconst 0
+  %2: i64 = iconst 0
+  br b1(%2, %1)
+b1(%3: i64, %4: i64):
+  %5: i1 = icmp slt %3, %0
+  cond_br %5, b2(), b4()
+b2():
+  %6: i64, %7: i1 = add_ovf_s %4, %3 !loc l0
+  cond_br %7, b5(), b6() !loc l0
+b3():
+  %8: i64 = iconst 1
+  %9: i64 = add %3, %8
+  br b1(%9, %6)
+b4():
+  ret %4
+b5() cold:
+  fault overflow_add %4, %3 !loc l0
+b6():
+  br b3()
+}
+
+; L2 on X86_64LinuxGnu
+func @pkg.count_down(i64) -> i64 level=L2 ptr=64 {
+  loc l0 = 0:443
+  loc l1 = 0:458
+b0(%0: i64):
+  %1: i64 = iconst 0
+  br b1(%0, %1)
+b1(%2: i64, %3: i64):
+  %4: i64 = iconst 0
+  %5: i1 = icmp sgt %2, %4
+  cond_br %5, b3(), b2()
+b2():
+  ret %3
+b3():
+  %6: i64 = iconst 1
+  %7: i64, %8: i1 = sub_ovf_s %2, %6 !loc l0
+  cond_br %8, b7(), b4() !loc l0
+b4():
+  %9: i64 = iconst 1
+  %10: i64, %11: i1 = add_ovf_s %3, %9 !loc l1
+  cond_br %11, b6(), b5() !loc l1
+b5():
+  br b1(%7, %10)
+b6() cold:
+  fault overflow_add %3, %9 !loc l1
+b7() cold:
+  fault overflow_sub %2, %6 !loc l0
+}
+
+func @pkg.early(i64) -> i64 level=L2 ptr=64 {
+b0(%0: i64):
+  %1: i64 = iconst 5
+  %2: i1 = icmp sgt %0, %1
+  cond_br %2, b3(), b1()
+b1():
+  br b2()
+b2():
+  ret %0
+b3():
+  %3: i64 = iconst 5
+  ret %3
+}
+
+func @pkg.first_multiple(i64, i64) -> i64 level=L2 ptr=64 {
+  loc l0 = 0:626
+  loc l1 = 0:680
+b0(%0: i64, %1: i64):
+  %2: i64 = iconst 1
+  br b1(%2)
+b1(%3: i64):
+  %4: i1 = icmp sgt %3, %1
+  cond_br %4, b10(), b2()
+b2():
+  br b3()
+b3():
+  %5: i64 = iconst 0
+  %6: i1 = icmp eq %0, %5
+  cond_br %6, b14(), b4() !loc l0
+b4():
+  %7: i64 = iconst 9223372036854775808
+  %8: i64 = iconst 18446744073709551615
+  %9: i1 = icmp eq %3, %7
+  %10: i1 = icmp eq %0, %8
+  %11: i1 = and %9, %10
+  cond_br %11, b13(), b5() !loc l0
+b5():
+  %12: i64 = srem %3, %0 !loc l0
+  %13: i64 = iconst 0
+  %14: i1 = icmp eq %12, %13
+  cond_br %14, b9(), b6()
+b6():
+  br b7()
+b7():
+  %15: i64 = iconst 1
+  %16: i64, %17: i1 = add_ovf_s %3, %15 !loc l1
+  cond_br %17, b12(), b8() !loc l1
+b8():
+  br b1(%16)
+b9():
+  br b11(%3)
+b10():
+  %18: i64 = iconst 18446744073709551615
+  br b11(%18)
+b11(%19: i64):
+  ret %19
+b12() cold:
+  fault overflow_add %3, %15 !loc l1
+b13() cold:
+  fault overflow_rem %3, %0 !loc l0
+b14() cold:
+  fault remainder_by_zero !loc l0
+}
+
+func @pkg.nested(i64) -> i64 level=L2 ptr=64 {
+  loc l0 = 0:807
+b0(%0: i64):
+  %1: i64 = iconst 0
+  %2: i64 = iconst 0
+  br b1(%2)
+b1(%3: i64):
+  %4: i1 = icmp slt %3, %0
+  cond_br %4, b3(), b2()
+b2():
+  br b16(%1)
+b3():
+  %5: i64 = iconst 0
+  br b4(%5)
+b4(%6: i64):
+  %7: i1 = icmp slt %6, %0
+  cond_br %7, b6(), b5()
+b5():
+  br b14()
+b6():
+  %8: i64, %9: i1 = mul_ovf_s %3, %6 !loc l0
+  cond_br %9, b17(), b7() !loc l0
+b7():
+  %10: i64 = iconst 10
+  %11: i1 = icmp sgt %8, %10
+  cond_br %11, b15(), b8()
+b8():
+  br b9()
+b9():
+  %12: i1 = icmp sgt %6, %3
+  cond_br %12, b13(), b10()
+b10():
+  br b11()
+b11():
+  br b12()
+b12():
+  %13: i64 = iconst 1
+  %14: i64 = add %6, %13
+  br b4(%14)
+b13():
+  br b14()
+b14():
+  %15: i64 = iconst 1
+  %16: i64 = add %3, %15
+  br b1(%16)
+b15():
+  br b16(%3)
+b16(%17: i64):
+  ret %17
+b17() cold:
+  fault overflow_mul %3, %6 !loc l0
+}
+
+func @pkg.sign(i64) -> i64 level=L2 ptr=64 {
+b0(%0: i64):
+  %1: i64 = iconst 0
+  %2: i1 = icmp slt %0, %1
+  cond_br %2, b5(), b1()
+b1():
+  %3: i64 = iconst 0
+  %4: i1 = icmp eq %0, %3
+  cond_br %4, b3(), b2()
+b2():
+  %5: i64 = iconst 1
+  br b4(%5)
+b3():
+  %6: i64 = iconst 0
+  br b4(%6)
+b4(%7: i64):
+  br b6(%7)
+b5():
+  %8: i64 = iconst 18446744073709551615
+  br b6(%8)
+b6(%9: i64):
+  ret %9
+}
+
+func @pkg.sum_inclusive(i64) -> i64 level=L2 ptr=64 {
+  loc l0 = 0:316
+b0(%0: i64):
+  %1: i64 = iconst 0
+  %2: i64 = iconst 1
+  br b1(%2, %1)
+b1(%3: i64, %4: i64):
+  %5: i1 = icmp sle %3, %0
+  cond_br %5, b3(), b2()
+b2():
+  br b8(%4)
+b3():
+  %6: i64, %7: i1 = add_ovf_s %4, %3 !loc l0
+  cond_br %7, b9(), b4() !loc l0
+b4():
+  br b5()
+b5():
+  %8: i1 = icmp eq %3, %0
+  cond_br %8, b7(), b6()
+b6():
+  %9: i64 = iconst 1
+  %10: i64 = add %3, %9
+  br b1(%10, %6)
+b7():
+  br b8(%6)
+b8(%11: i64):
+  ret %11
+b9() cold:
+  fault overflow_add %4, %3 !loc l0
+}
+
+func @pkg.sum_to(i64) -> i64 level=L2 ptr=64 {
+  loc l0 = 0:197
+b0(%0: i64):
+  %1: i64 = iconst 0
+  %2: i64 = iconst 0
+  br b1(%2, %1)
+b1(%3: i64, %4: i64):
+  %5: i1 = icmp slt %3, %0
+  cond_br %5, b3(), b2()
+b2():
+  ret %4
+b3():
+  %6: i64, %7: i1 = add_ovf_s %4, %3 !loc l0
+  cond_br %7, b6(), b4() !loc l0
+b4():
+  br b5()
+b5():
+  %8: i64 = iconst 1
+  %9: i64 = add %3, %8
+  br b1(%9, %6)
+b6() cold:
+  fault overflow_add %4, %3 !loc l0
+}
+
+; L2 on Wasm32Freestanding
+func @pkg.count_down(i64) -> i64 level=L2 ptr=32 {
+  loc l0 = 0:443
+  loc l1 = 0:458
+b0(%0: i64):
+  %1: i64 = iconst 0
+  br b1(%0, %1)
+b1(%2: i64, %3: i64):
+  %4: i64 = iconst 0
+  %5: i1 = icmp sgt %2, %4
+  cond_br %5, b3(), b2()
+b2():
+  ret %3
+b3():
+  %6: i64 = iconst 1
+  %7: i64, %8: i1 = sub_ovf_s %2, %6 !loc l0
+  cond_br %8, b7(), b4() !loc l0
+b4():
+  %9: i64 = iconst 1
+  %10: i64, %11: i1 = add_ovf_s %3, %9 !loc l1
+  cond_br %11, b6(), b5() !loc l1
+b5():
+  br b1(%7, %10)
+b6() cold:
+  fault overflow_add %3, %9 !loc l1
+b7() cold:
+  fault overflow_sub %2, %6 !loc l0
+}
+
+func @pkg.early(i64) -> i64 level=L2 ptr=32 {
+b0(%0: i64):
+  %1: i64 = iconst 5
+  %2: i1 = icmp sgt %0, %1
+  cond_br %2, b3(), b1()
+b1():
+  br b2()
+b2():
+  ret %0
+b3():
+  %3: i64 = iconst 5
+  ret %3
+}
+
+func @pkg.first_multiple(i64, i64) -> i64 level=L2 ptr=32 {
+  loc l0 = 0:626
+  loc l1 = 0:680
+b0(%0: i64, %1: i64):
+  %2: i64 = iconst 1
+  br b1(%2)
+b1(%3: i64):
+  %4: i1 = icmp sgt %3, %1
+  cond_br %4, b10(), b2()
+b2():
+  br b3()
+b3():
+  %5: i64 = iconst 0
+  %6: i1 = icmp eq %0, %5
+  cond_br %6, b14(), b4() !loc l0
+b4():
+  %7: i64 = iconst 9223372036854775808
+  %8: i64 = iconst 18446744073709551615
+  %9: i1 = icmp eq %3, %7
+  %10: i1 = icmp eq %0, %8
+  %11: i1 = and %9, %10
+  cond_br %11, b13(), b5() !loc l0
+b5():
+  %12: i64 = srem %3, %0 !loc l0
+  %13: i64 = iconst 0
+  %14: i1 = icmp eq %12, %13
+  cond_br %14, b9(), b6()
+b6():
+  br b7()
+b7():
+  %15: i64 = iconst 1
+  %16: i64, %17: i1 = add_ovf_s %3, %15 !loc l1
+  cond_br %17, b12(), b8() !loc l1
+b8():
+  br b1(%16)
+b9():
+  br b11(%3)
+b10():
+  %18: i64 = iconst 18446744073709551615
+  br b11(%18)
+b11(%19: i64):
+  ret %19
+b12() cold:
+  fault overflow_add %3, %15 !loc l1
+b13() cold:
+  fault overflow_rem %3, %0 !loc l0
+b14() cold:
+  fault remainder_by_zero !loc l0
+}
+
+func @pkg.nested(i64) -> i64 level=L2 ptr=32 {
+  loc l0 = 0:807
+b0(%0: i64):
+  %1: i64 = iconst 0
+  %2: i64 = iconst 0
+  br b1(%2)
+b1(%3: i64):
+  %4: i1 = icmp slt %3, %0
+  cond_br %4, b3(), b2()
+b2():
+  br b16(%1)
+b3():
+  %5: i64 = iconst 0
+  br b4(%5)
+b4(%6: i64):
+  %7: i1 = icmp slt %6, %0
+  cond_br %7, b6(), b5()
+b5():
+  br b14()
+b6():
+  %8: i64, %9: i1 = mul_ovf_s %3, %6 !loc l0
+  cond_br %9, b17(), b7() !loc l0
+b7():
+  %10: i64 = iconst 10
+  %11: i1 = icmp sgt %8, %10
+  cond_br %11, b15(), b8()
+b8():
+  br b9()
+b9():
+  %12: i1 = icmp sgt %6, %3
+  cond_br %12, b13(), b10()
+b10():
+  br b11()
+b11():
+  br b12()
+b12():
+  %13: i64 = iconst 1
+  %14: i64 = add %6, %13
+  br b4(%14)
+b13():
+  br b14()
+b14():
+  %15: i64 = iconst 1
+  %16: i64 = add %3, %15
+  br b1(%16)
+b15():
+  br b16(%3)
+b16(%17: i64):
+  ret %17
+b17() cold:
+  fault overflow_mul %3, %6 !loc l0
+}
+
+func @pkg.sign(i64) -> i64 level=L2 ptr=32 {
+b0(%0: i64):
+  %1: i64 = iconst 0
+  %2: i1 = icmp slt %0, %1
+  cond_br %2, b5(), b1()
+b1():
+  %3: i64 = iconst 0
+  %4: i1 = icmp eq %0, %3
+  cond_br %4, b3(), b2()
+b2():
+  %5: i64 = iconst 1
+  br b4(%5)
+b3():
+  %6: i64 = iconst 0
+  br b4(%6)
+b4(%7: i64):
+  br b6(%7)
+b5():
+  %8: i64 = iconst 18446744073709551615
+  br b6(%8)
+b6(%9: i64):
+  ret %9
+}
+
+func @pkg.sum_inclusive(i64) -> i64 level=L2 ptr=32 {
+  loc l0 = 0:316
+b0(%0: i64):
+  %1: i64 = iconst 0
+  %2: i64 = iconst 1
+  br b1(%2, %1)
+b1(%3: i64, %4: i64):
+  %5: i1 = icmp sle %3, %0
+  cond_br %5, b3(), b2()
+b2():
+  br b8(%4)
+b3():
+  %6: i64, %7: i1 = add_ovf_s %4, %3 !loc l0
+  cond_br %7, b9(), b4() !loc l0
+b4():
+  br b5()
+b5():
+  %8: i1 = icmp eq %3, %0
+  cond_br %8, b7(), b6()
+b6():
+  %9: i64 = iconst 1
+  %10: i64 = add %3, %9
+  br b1(%10, %6)
+b7():
+  br b8(%6)
+b8(%11: i64):
+  ret %11
+b9() cold:
+  fault overflow_add %4, %3 !loc l0
+}
+
+func @pkg.sum_to(i64) -> i64 level=L2 ptr=32 {
+  loc l0 = 0:197
+b0(%0: i64):
+  %1: i64 = iconst 0
+  %2: i64 = iconst 0
+  br b1(%2, %1)
+b1(%3: i64, %4: i64):
+  %5: i1 = icmp slt %3, %0
+  cond_br %5, b3(), b2()
+b2():
+  ret %4
+b3():
+  %6: i64, %7: i1 = add_ovf_s %4, %3 !loc l0
+  cond_br %7, b6(), b4() !loc l0
+b4():
+  br b5()
+b5():
+  %8: i64 = iconst 1
+  %9: i64 = add %3, %8
+  br b1(%9, %6)
+b6() cold:
+  fault overflow_add %4, %3 !loc l0
+}
+

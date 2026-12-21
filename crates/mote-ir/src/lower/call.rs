@@ -1,0 +1,166 @@
+//! Calls: arguments in the order of the parameters, defaults and built-ins.
+
+use mote_types::body::{Callee, ExprId};
+use mote_types::defs::Builtin;
+use mote_types::sig::{Convention, SigKind};
+use mote_types::{item_signature, typecheck_body};
+
+use super::{Diverged, Lowered, Lowerer, qualified_name};
+use crate::ir::{Callee as IrCallee, CalleeRef, Intrinsic, Op, Type, ValueId};
+
+impl Lowerer<'_, '_> {
+    pub(crate) fn lower_call(
+        &mut self,
+        id: ExprId,
+        callee: &Callee,
+        receiver: Option<ExprId>,
+        args: &[(u32, ExprId)],
+    ) -> Lowered {
+        let typed = self.typed();
+        let span = typed.typed.expr(id).span;
+        let loc = self.loc(span);
+        match *callee {
+            Callee::Builtin(builtin) => {
+                let mut values = vec![None; builtin.params().len()];
+                for &(param, arg) in args {
+                    values[param as usize] = self.lower_expr(arg)?;
+                }
+                self.builtin(builtin, &values)
+            }
+            Callee::Function(def) => {
+                let signature = item_signature(self.cx, def);
+                let SigKind::Fn(sig) = &signature.kind else {
+                    mote_base::ice!("a call of something that is not a function");
+                };
+                let ir_sig = self.ir_signature(sig);
+                let count = sig.params.len();
+                let first = usize::from(sig.receiver.is_some());
+                // One slot per declared parameter, receiver first.
+                let mut values: Vec<Option<Option<ValueId>>> = vec![None; first + count];
+                if let (Some(receiver), Some((convention, _))) = (receiver, &sig.receiver) {
+                    values[0] = Some(self.lower_argument(receiver, *convention)?);
+                }
+                let declared = super::declared_params(sig);
+                for &(param, arg) in args {
+                    // A call that names the receiver as an argument counts it as parameter 0.
+                    let at = param as usize + usize::from(receiver.is_some());
+                    values[at] = Some(self.lower_argument(arg, declared[at].0)?);
+                }
+                let missing: Vec<usize> = (0..count)
+                    .filter(|&p| values[first + p].is_none())
+                    .collect();
+                if !missing.is_empty() {
+                    let callee_body = typecheck_body(self.cx, def);
+                    for p in missing {
+                        let Some(&(_, default)) = callee_body
+                            .typed
+                            .defaults
+                            .iter()
+                            .find(|&&(at, _)| at as usize == p)
+                        else {
+                            mote_base::ice!("a parameter without an argument has no default");
+                        };
+                        let saved = std::mem::replace(&mut self.body, callee_body.clone());
+                        let was = std::mem::replace(&mut self.in_default, true);
+                        let value = self.lower_expr(default);
+                        self.in_default = was;
+                        self.body = saved;
+                        values[first + p] = Some(value?);
+                    }
+                }
+                let operands: Vec<ValueId> = values.into_iter().flatten().flatten().collect();
+                let map = self.map.clone();
+                let target = IrCallee::Direct(CalleeRef {
+                    name: qualified_name(&map, def),
+                    sig: ir_sig.clone(),
+                });
+                let results = self.b.emit(
+                    Op::Call {
+                        callee: target,
+                        args: operands,
+                    },
+                    &ir_sig.rets,
+                    Some(loc),
+                );
+                if ir_sig.noreturn {
+                    self.b.emit(Op::Unreachable, &[], None);
+                    return Err(Diverged);
+                }
+                Ok(results.first().copied())
+            }
+        }
+    }
+
+    /// The operand for an argument: the value, or the address for a `var`
+    /// parameter.
+    fn lower_argument(
+        &mut self,
+        arg: ExprId,
+        convention: Convention,
+    ) -> Result<Option<ValueId>, Diverged> {
+        if convention != Convention::Var {
+            return self.lower_expr(arg);
+        }
+        let place = self.lower_place(arg)?;
+        Ok(Some(match self.place_address(&place) {
+            Some(address) => address,
+            None => self.b.emit1(Op::Null, Type::Ptr, None),
+        }))
+    }
+
+    fn builtin(&mut self, builtin: Builtin, values: &[Option<ValueId>]) -> Lowered {
+        match builtin {
+            Builtin::Write => {
+                let (Some(fd), Some(text)) = (values[0], values[1]) else {
+                    mote_base::ice!("the arguments of write have no value");
+                };
+                let (len, data) = self.slice_parts(text);
+                let result = self.b.emit1(
+                    Op::Call {
+                        callee: IrCallee::Intrinsic(Intrinsic::SysWrite),
+                        args: vec![fd, len, data],
+                    },
+                    Type::I64,
+                    None,
+                );
+                Ok(Some(result))
+            }
+            Builtin::Exit => {
+                let Some(code) = values[0] else {
+                    mote_base::ice!("the argument of exit has no value");
+                };
+                self.b.emit(
+                    Op::Call {
+                        callee: IrCallee::Intrinsic(Intrinsic::SysExit),
+                        args: vec![code],
+                    },
+                    &[],
+                    None,
+                );
+                self.b.emit(Op::Unreachable, &[], None);
+                Err(Diverged)
+            }
+        }
+    }
+
+    /// The length and the address of the bytes of a string slice.
+    fn slice_parts(&mut self, slice: ValueId) -> (ValueId, ValueId) {
+        let len = self.b.emit1(
+            Op::Extract {
+                agg: slice,
+                index: 0,
+            },
+            Type::I64,
+            None,
+        );
+        let data = self.b.emit1(
+            Op::Extract {
+                agg: slice,
+                index: 1,
+            },
+            Type::Ptr,
+            None,
+        );
+        (len, data)
+    }
+}

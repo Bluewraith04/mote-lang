@@ -1,0 +1,39 @@
+fn add(a: Int, b: Int) -> Int {
+    a + b
+}
+
+fn divide(a: Int, b: Int) -> Int {
+    a / b
+}
+
+fn remainder(a: Int, b: Int) -> Int {
+    a % b
+}
+
+fn shift(a: UInt32, n: UInt32) -> UInt32 {
+    (a << n) >> 1
+}
+
+fn narrow(a: Int) -> Int8 {
+    a as Int8
+}
+
+fn widen(a: UInt8) -> Int {
+    a as Int
+}
+
+fn negate(a: Int) -> Int {
+    -a
+}
+
+fn mix(a: Float, b: Float) -> Float {
+    a * b + 1.5
+}
+
+fn compare(a: Int, b: Int) -> Bool {
+    a < b && b != 0 || a == b
+}
+
+fn small(a: Int8, b: Int8) -> Int8 {
+    a * b - 3
+}

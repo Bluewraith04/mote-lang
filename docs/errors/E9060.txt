@@ -1,0 +1,25 @@
+TITLE
+    IR verification failed (function, pass, rule)
+
+RULE
+    The IR of a function is checked after it is lowered and after every
+    pass. A function that fails a check is not given to the next pass.
+
+WHY
+    A pass that leaves broken IR would make later passes and the code
+    generator give wrong code without saying so.
+
+WRONG
+    No source should cause this. It reports a fault in the compiler. The
+    message names the function, the last pass that ran (or "lowering") and
+    the rule that failed: structure, ssa, types, reducibility, level, calls,
+    faults or tables.
+
+RIGHT
+    Report the source file and the message.
+
+FIXES
+    1. Report a compiler bug with the source file and the message.
+
+SEE ALSO
+    E9061

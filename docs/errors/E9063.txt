@@ -1,0 +1,27 @@
+TITLE
+    function exceeds the instruction limit
+
+RULE
+    A function lowers to at most 16777216 instructions.
+
+WHY
+    Passes and the code generator number instructions with 32 bits and
+    keep tables of them. A function over the limit cannot be compiled.
+
+WRONG
+        fn main() {
+            // a body that lowers to more than 16777216 instructions
+        }
+
+RIGHT
+        fn main() {
+            part_one()
+            part_two()
+        }
+
+FIXES
+    1. Split the function into smaller functions.
+    2. Move large tables of data out of the function body.
+
+SEE ALSO
+    E9060

@@ -1,0 +1,383 @@
+//! Lowering of a checked function body to a function at level L0.
+
+mod call;
+mod expr;
+mod ops;
+mod pat;
+
+use std::collections::BTreeMap;
+use std::sync::Arc;
+
+use mote_base::{Code, Diag, Span, Target};
+use mote_db::Cx;
+use mote_types::body::{ExprId, ExprKind, LocalId, LoopId};
+use mote_types::sig::{Convention, FnSig, SigKind};
+use mote_types::ty::{DefId, DefKind};
+use mote_types::{CheckedBody, DefMap, Ty, def_map, item_signature, typecheck_body};
+use rustc_hash::FxHashMap;
+
+use crate::builder::{Builder, Variable};
+use crate::ir::{BlockId, FaultKind, Function, Level, LocId, Op, Signature, Type, ValueId};
+use crate::layouts::Types;
+
+/// The code after this point cannot run.
+pub(crate) struct Diverged;
+
+/// The value of an expression: `None` when it takes no bytes.
+pub(crate) type Val = Option<ValueId>;
+
+pub(crate) type Lowered = Result<Val, Diverged>;
+
+/// Where a local lives.
+#[derive(Clone, Copy)]
+enum Storage {
+    /// Takes no bytes.
+    Zst,
+    /// A value that changes by new assignments.
+    Var(Variable),
+    /// A stack slot, at this address.
+    Slot(ValueId),
+    /// Memory owned by the caller, at the address the parameter holds.
+    Indirect(ValueId),
+}
+
+struct LoopCtx {
+    id: LoopId,
+    /// Where `continue` goes.
+    cont: BlockId,
+    exit: BlockId,
+}
+
+pub(crate) struct Lowerer<'a, 'cx> {
+    cx: &'a Cx<'cx>,
+    map: Arc<DefMap>,
+    types: Types<'a, 'cx>,
+    b: Builder,
+    body: Arc<CheckedBody>,
+    file: u32,
+    offset: u32,
+    locals: Vec<Storage>,
+    loops: Vec<LoopCtx>,
+    faults: BTreeMap<(u8, LocId), BlockId>,
+    strings: FxHashMap<Arc<str>, u32>,
+    /// A default value is being lowered, in the body of the callee.
+    in_default: bool,
+    /// A construct that cannot be lowered was reported.
+    failed: bool,
+    diags: Vec<Diag>,
+}
+
+/// The name of a function in the IR: its module, its type and its name.
+pub fn qualified_name(map: &DefMap, def: DefId) -> String {
+    let Some(data) = map.def(def) else {
+        mote_base::ice!("the name of a definition that does not exist was asked for");
+    };
+    let mut name = map.module_path(data.module);
+    if let Some(owner) = data.owner.and_then(|o| map.def(o)) {
+        name.push('.');
+        name.push_str(owner.name.as_str());
+    }
+    name.push('.');
+    name.push_str(data.name.as_str());
+    name
+}
+
+/// What came of lowering one function.
+pub struct Lowering {
+    pub function: Option<Function>,
+    pub diags: Vec<Diag>,
+}
+
+/// Lowers the body of a function to level L0.
+///
+/// Gives no function when the body has errors or uses a construct that is not
+/// lowered; those are reported in the diagnostics.
+pub fn lower_function(cx: &Cx<'_>, def: DefId, target: Target) -> Lowering {
+    let empty = Lowering {
+        function: None,
+        diags: Vec::new(),
+    };
+    let map = def_map(cx, ());
+    let Some(data) = map.def(def) else {
+        return empty;
+    };
+    if data.kind != DefKind::Function {
+        return empty;
+    }
+    let signature = item_signature(cx, def);
+    let SigKind::Fn(sig) = &signature.kind else {
+        return empty;
+    };
+    let body = typecheck_body(cx, def);
+    if body
+        .diags
+        .iter()
+        .any(|d| d.code.info().severity == mote_base::Severity::Error)
+    {
+        return empty;
+    }
+    let Some((file, offset)) = mote_types::sig::declaration_site(cx, &map, def) else {
+        return empty;
+    };
+    let name = qualified_name(&map, def);
+    let skeleton = Function::new(
+        &name,
+        Level::L0,
+        target.spec().pointer_width,
+        Signature::default(),
+    );
+    let mut lowerer = Lowerer {
+        cx,
+        map,
+        types: Types::new(cx, target),
+        b: Builder::new(skeleton),
+        body,
+        file: file.index(),
+        offset,
+        locals: Vec::new(),
+        loops: Vec::new(),
+        faults: BTreeMap::new(),
+        strings: FxHashMap::default(),
+        in_default: false,
+        failed: false,
+        diags: Vec::new(),
+    };
+    lowerer.run(sig);
+    let failed = lowerer.failed || lowerer.types.too_large;
+    let diags = std::mem::take(&mut lowerer.diags);
+    if failed {
+        return Lowering {
+            function: None,
+            diags,
+        };
+    }
+    let function = lowerer.b.finish();
+    Lowering {
+        function: Some(function),
+        diags,
+    }
+}
+
+impl Lowerer<'_, '_> {
+    pub(crate) fn typed(&self) -> Arc<CheckedBody> {
+        Arc::clone(&self.body)
+    }
+
+    fn ty_of(&self, expr: ExprId) -> Ty {
+        self.body.typed.expr(expr).ty
+    }
+
+    /// The IR type of a source type, `None` for one without a value.
+    pub(crate) fn value_type(&mut self, ty: Ty) -> Option<Type> {
+        self.types.value_type(&mut self.b.f, ty)
+    }
+
+    pub(crate) fn loc(&mut self, span: Span) -> LocId {
+        self.b.f.new_loc(self.file, self.offset + span.lo())
+    }
+
+    /// Reports a construct that is not lowered.
+    pub(crate) fn unsupported(&mut self, span: Span, what: &str) {
+        self.failed = true;
+        let at = Span::new(span.file, span.lo() + self.offset, span.hi() + self.offset);
+        let diag = Diag::error(
+            Code::E8775,
+            format!("this compiler does not support {what}"),
+        )
+        .primary(at, "not supported here")
+        .rule("A construct that is not implemented is rejected, never ignored.")
+        .help("remove it or write it with the supported constructs");
+        self.diags.push(diag);
+    }
+
+    /// The signature of a function as the IR sees it.
+    pub(crate) fn ir_signature(&mut self, sig: &FnSig) -> Signature {
+        let mut params = Vec::new();
+        for (convention, ty) in declared_params(sig) {
+            if let Some(ty) = self.param_type(convention, ty) {
+                params.push(ty);
+            }
+        }
+        let rets = self.value_type(sig.ret).into_iter().collect();
+        Signature {
+            params,
+            rets,
+            noreturn: sig.ret == Ty::Never,
+        }
+    }
+
+    /// A parameter that is not read-only is passed as an address.
+    fn param_type(&mut self, convention: Convention, ty: Ty) -> Option<Type> {
+        match convention {
+            Convention::Var => Some(Type::Ptr),
+            _ => self.value_type(ty),
+        }
+    }
+
+    fn run(&mut self, sig: &FnSig) {
+        let typed = self.typed();
+        let ir_sig = self.ir_signature(sig);
+        self.b.f.sig = ir_sig;
+        let entry = self.b.create_block();
+        self.b.seal(entry);
+        self.b.switch_to(entry);
+        let declared = declared_params(sig);
+        let mut incoming = Vec::new();
+        for &(convention, ty) in &declared {
+            let value = self
+                .param_type(convention, ty)
+                .map(|t| self.b.f.add_param(entry, t));
+            incoming.push(value);
+        }
+        let slotted = self.address_taken();
+        self.locals = vec![Storage::Zst; typed.typed.locals.len()];
+        // Storage for every local; slots first so they dominate every use.
+        for (at, local) in typed.typed.locals.iter().enumerate() {
+            let is_param = typed.typed.params.iter().position(|&p| p as usize == at);
+            let convention = is_param.map(|i| declared[i].0);
+            if convention == Some(Convention::Var) {
+                self.locals[at] = match incoming[is_param.unwrap_or(0)] {
+                    Some(ptr) => Storage::Indirect(ptr),
+                    None => Storage::Zst,
+                };
+                continue;
+            }
+            let Some(ty) = self.value_type(local.ty) else {
+                continue;
+            };
+            if slotted[at] {
+                self.locals[at] = Storage::Slot(self.new_slot(local.ty));
+            } else {
+                self.locals[at] = Storage::Var(self.b.declare_var(ty));
+            }
+        }
+        for (position, &local) in typed.typed.params.iter().enumerate() {
+            let Some(value) = incoming[position] else {
+                continue;
+            };
+            if declared[position].0 != Convention::Var {
+                self.write_local(local, Some(value));
+            }
+        }
+        let root = typed.typed.root;
+        if let Ok(value) = self.lower_expr(root) {
+            let values: Vec<ValueId> = value.into_iter().collect();
+            if self.b.current().is_some() {
+                if self.b.f.sig.noreturn {
+                    self.b.emit(Op::Unreachable, &[], None);
+                } else {
+                    self.b.emit(Op::Ret(values), &[], None);
+                }
+            }
+        }
+        let limit = 1usize << 24;
+        if self.b.f.insts.len() > limit {
+            self.failed = true;
+            let at = typed.typed.expr(root).span;
+            let at = Span::new(at.file, at.lo() + self.offset, at.hi() + self.offset);
+            let diag = Diag::error(
+                Code::E9063,
+                format!("`{}` has more than {limit} instructions", self.b.f.name),
+            )
+            .primary(at, "this function is too large");
+            self.diags.push(diag);
+        }
+    }
+
+    /// Whether each local has its address passed on.
+    fn address_taken(&mut self) -> Vec<bool> {
+        let typed = self.typed();
+        let mut taken = vec![false; typed.typed.locals.len()];
+        for expr in &typed.typed.exprs {
+            let ExprKind::Call {
+                callee: mote_types::body::Callee::Function(def),
+                receiver,
+                args,
+            } = &expr.kind
+            else {
+                continue;
+            };
+            let signature = item_signature(self.cx, *def);
+            let SigKind::Fn(callee) = &signature.kind else {
+                continue;
+            };
+            if let (Some(receiver), Some((Convention::Var, _))) = (receiver, &callee.receiver) {
+                mark_root(&typed.typed, *receiver, &mut taken);
+            }
+            let declared = declared_params(callee);
+            for &(param, arg) in args {
+                let at = param as usize + usize::from(receiver.is_some());
+                if declared[at].0 == Convention::Var {
+                    mark_root(&typed.typed, arg, &mut taken);
+                }
+            }
+        }
+        taken
+    }
+
+    fn new_slot(&mut self, ty: Ty) -> ValueId {
+        let layout = self.types.layout(ty);
+        let slot = self.b.f.new_slot(layout.size, layout.align);
+        let entry = BlockId(0);
+        self.b.f.push(entry, Op::Slot(slot), &[Type::Ptr], None)[0]
+    }
+
+    /// Stores a value in a local, as a new assignment.
+    pub(crate) fn write_local(&mut self, local: LocalId, value: Val) {
+        let ty = self.body.typed.local(local).ty;
+        match (self.locals[local as usize], value) {
+            (Storage::Var(var), Some(value)) => self.b.def_var(var, value),
+            (Storage::Slot(addr) | Storage::Indirect(addr), Some(value)) => {
+                self.store_to(addr, ty, value);
+            }
+            _ => {}
+        }
+    }
+
+    /// The branch to the fault block of a kind and place, with its operands.
+    fn fault_block(&mut self, kind: FaultKind, loc: LocId, operands: &[Type]) -> BlockId {
+        let key = (kind as u8, loc);
+        if let Some(&block) = self.faults.get(&key) {
+            return block;
+        }
+        let saved = self.b.current();
+        let block = self.b.create_block();
+        let params: Vec<ValueId> = operands
+            .iter()
+            .map(|&t| self.b.f.add_param(block, t))
+            .collect();
+        self.b.f.blocks[block.index()].cold = true;
+        self.b.switch_to(block);
+        self.b.emit(
+            Op::Fault {
+                kind,
+                operands: params,
+            },
+            &[],
+            Some(loc),
+        );
+        self.b.seal(block);
+        if let Some(saved) = saved {
+            self.b.switch_to(saved);
+        }
+        self.faults.insert(key, block);
+        block
+    }
+}
+
+fn declared_params(sig: &FnSig) -> Vec<(Convention, Ty)> {
+    sig.receiver
+        .iter()
+        .copied()
+        .chain(sig.params.iter().map(|p| (p.convention, p.ty)))
+        .collect()
+}
+
+/// Marks the local at the root of a place expression.
+fn mark_root(body: &mote_types::body::TypedBody, expr: ExprId, taken: &mut [bool]) {
+    match body.expr(expr).kind {
+        ExprKind::Local(local) => taken[local as usize] = true,
+        ExprKind::Field { base, .. } => mark_root(body, base, taken),
+        _ => {}
+    }
+}
