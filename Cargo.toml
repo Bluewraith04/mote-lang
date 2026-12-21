@@ -17,3 +17,25 @@ opt-level = 2
 [profile.release]
 lto = "thin"
 codegen-units = 1
+
+# Cranelift and what it needs are built from the sources in vendor/.
+[patch.crates-io]
+cranelift-assembler-x64-meta = { path = "vendor/cranelift-assembler-x64-meta" }
+cranelift-assembler-x64 = { path = "vendor/cranelift-assembler-x64" }
+cranelift-bforest = { path = "vendor/cranelift-bforest" }
+cranelift-bitset = { path = "vendor/cranelift-bitset" }
+cranelift-codegen-meta = { path = "vendor/cranelift-codegen-meta" }
+cranelift-codegen-shared = { path = "vendor/cranelift-codegen-shared" }
+cranelift-codegen = { path = "vendor/cranelift-codegen" }
+cranelift-control = { path = "vendor/cranelift-control" }
+cranelift-entity = { path = "vendor/cranelift-entity" }
+cranelift-frontend = { path = "vendor/cranelift-frontend" }
+cranelift-isle = { path = "vendor/cranelift-isle" }
+cranelift-jit = { path = "vendor/cranelift-jit" }
+cranelift-module = { path = "vendor/cranelift-module" }
+cranelift-native = { path = "vendor/cranelift-native" }
+cranelift-srcgen = { path = "vendor/cranelift-srcgen" }
+regalloc2 = { path = "vendor/regalloc2" }
+target-lexicon = { path = "vendor/target-lexicon" }
+wasmtime-internal-core = { path = "vendor/wasmtime-internal-core" }
+wasmtime-internal-jit-icache-coherence = { path = "vendor/wasmtime-internal-jit-icache-coherence" }

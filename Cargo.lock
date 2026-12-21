@@ -69,8 +69,6 @@ checksum = "4e7648175b45a9a48536d676f68d918270699102aa8dab5496df06904c914600"
 [[package]]
 name = "cranelift-assembler-x64"
 version = "0.139.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "97657ff4e6e5431e1de91fcf6ba204e3671f56dd7119b09430ba80fc1a3fc47d"
 dependencies = [
  "cranelift-assembler-x64-meta",
 ]
@@ -78,8 +76,6 @@ dependencies = [
 [[package]]
 name = "cranelift-assembler-x64-meta"
 version = "0.139.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "30f4fee340117aebbc085d16281088681a1687730adc9469d0fd76184d7ef154"
 dependencies = [
  "cranelift-srcgen",
 ]
@@ -87,8 +83,6 @@ dependencies = [
 [[package]]
 name = "cranelift-bforest"
 version = "0.139.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "0b8c4a2274eaee240b15347b39851b0618a418f30b88b16e587395510c8600ca"
 dependencies = [
  "cranelift-entity",
  "wasmtime-internal-core",
@@ -97,8 +91,6 @@ dependencies = [
 [[package]]
 name = "cranelift-bitset"
 version = "0.139.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "43f40bc47fc3bdb4baf300e84af1d5f43716a5a22700ddd8e25898fde1fca001"
 dependencies = [
  "wasmtime-internal-core",
 ]
@@ -106,8 +98,6 @@ dependencies = [
 [[package]]
 name = "cranelift-codegen"
 version = "0.139.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "6d93a0bd3f40eb6f745ca5ce7883811192af0c10e1f99216507c7eee29645e88"
 dependencies = [
  "bumpalo",
  "cranelift-assembler-x64",
@@ -133,8 +123,6 @@ dependencies = [
 [[package]]
 name = "cranelift-codegen-meta"
 version = "0.139.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "5001ec4f5ddb88a41f5da5d777bcb6328636da2a91d492d4d85cdde1c893f14e"
 dependencies = [
  "cranelift-assembler-x64-meta",
  "cranelift-codegen-shared",
@@ -145,14 +133,10 @@ dependencies = [
 [[package]]
 name = "cranelift-codegen-shared"
 version = "0.139.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "8d12b9d741ea6676418b1924e2d9bbe6a4e8f49cb3d37a54ca7fe9bebda5aa94"
 
 [[package]]
 name = "cranelift-control"
 version = "0.139.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "522cbf604650d90ec75c2504213640e7434a27ec4d399cd534392377563794a5"
 dependencies = [
  "arbitrary",
 ]
@@ -160,8 +144,6 @@ dependencies = [
 [[package]]
 name = "cranelift-entity"
 version = "0.139.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "154749b168a7ee52b33cf0a07993ca362f9a864c4beb97f15e0c52842bac176e"
 dependencies = [
  "cranelift-bitset",
  "wasmtime-internal-core",
@@ -170,8 +152,6 @@ dependencies = [
 [[package]]
 name = "cranelift-frontend"
 version = "0.139.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "302c86596f9a017387532b07952570576dcb303742a9cb69a511fad53a8fb83c"
 dependencies = [
  "cranelift-codegen",
  "hashbrown 0.17.2",
@@ -182,14 +162,10 @@ dependencies = [
 [[package]]
 name = "cranelift-isle"
 version = "0.139.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "c5e33458103c6ba2dd35ef2532438182a25000ab4651f7ef6fdec1415d3a69e3"
 
 [[package]]
 name = "cranelift-jit"
 version = "0.139.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "76c9dac473ce3f52fc45a4b0bef0e6ccb840287a1e573c6b4a96b265c5319e12"
 dependencies = [
  "anyhow",
  "cranelift-codegen",
@@ -209,8 +185,6 @@ dependencies = [
 [[package]]
 name = "cranelift-module"
 version = "0.139.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "24d1b19692bd84129a2460636f330793a2e157050cec08cd66285ea32884fb52"
 dependencies = [
  "anyhow",
  "cranelift-codegen",
@@ -221,8 +195,6 @@ dependencies = [
 [[package]]
 name = "cranelift-native"
 version = "0.139.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "d79580b4547a59a420c81f568adf4d5d800e00f5309fb3ca599ab71a061e2850"
 dependencies = [
  "cranelift-codegen",
  "libc",
@@ -233,8 +205,6 @@ dependencies = [
 [[package]]
 name = "cranelift-srcgen"
 version = "0.139.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "41923edf9430d8aa609e4d751a06cc1892bf6b55bf49a746cef33b2618ad3faa"
 
 [[package]]
 name = "equivalent"
@@ -542,8 +512,6 @@ dependencies = [
 [[package]]
 name = "regalloc2"
 version = "0.15.4"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "f96f9aafc8017a29aac9910047746450f7379d9e9bb9c7dae1cf6ff925aac4e0"
 dependencies = [
  "allocator-api2",
  "bumpalo",
@@ -651,8 +619,6 @@ dependencies = [
 [[package]]
 name = "target-lexicon"
 version = "0.13.6"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "8c447be3a2abfa84b2d91680c56600bd6b2873866de27b36ec911be705e291da"
 
 [[package]]
 name = "tinyvec"
@@ -690,8 +656,6 @@ checksum = "ca718471876992059f251e33aafc334346ada08042b7661dd1fe313a9bced557"
 [[package]]
 name = "wasmtime-internal-core"
 version = "52.0.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "4eb4c69d7ac7005043cb32a34e46c722a95b1fd46d638e22d114af725e2318a1"
 dependencies = [
  "hashbrown 0.17.2",
  "libm",
@@ -700,8 +664,6 @@ dependencies = [
 [[package]]
 name = "wasmtime-internal-jit-icache-coherence"
 version = "52.0.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "9761e58671038ca63b4a48c5034aeaee8e7643f241edbcc2f274d9fa622e16bc"
 dependencies = [
  "libc",
  "wasmtime-internal-core",
