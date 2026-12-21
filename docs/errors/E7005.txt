@@ -1,0 +1,23 @@
+TITLE
+    output kind not supported on target
+
+RULE
+    The JIT runs a program on the machine it is started on, for the target
+    of that machine. Code lowered for another pointer width is not run.
+
+WHY
+    Machine code for another target cannot execute here, and running part of
+    it would give wrong results without saying so.
+
+WRONG
+    Running a program on a machine whose architecture or operating system the
+    compiler has no target for.
+
+RIGHT
+    Run the program on a machine the compiler has a target for.
+
+FIXES
+    1. Run the program on a supported machine.
+
+SEE ALSO
+    E9101

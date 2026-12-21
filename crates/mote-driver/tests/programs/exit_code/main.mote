@@ -1,0 +1,5 @@
+import std.sys
+
+fn main() {
+    sys.exit(7)
+}

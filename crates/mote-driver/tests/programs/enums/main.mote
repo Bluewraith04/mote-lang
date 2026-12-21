@@ -1,0 +1,97 @@
+import std.sys
+
+enum Color {
+    Red
+    Green = 4
+    Blue
+}
+
+enum Shape {
+    Empty
+    Square(Int)
+    Rect { width: Int, height: Int }
+}
+
+enum Side {
+    Left(Int)
+    Right(Int)
+}
+
+enum Maybe {
+    Some(Bool)
+    None
+}
+
+fn area(shape: Shape) -> Int {
+    match shape {
+        .Empty => 0
+        .Square(side) => side * side
+        Shape.Rect { width, height } => width * height
+    }
+}
+
+fn value(side: Side) -> Int {
+    match side {
+        .Left(n) | .Right(n) => n
+    }
+}
+
+fn code(color: Color) -> Int {
+    match color {
+        .Red => 1
+        .Green => 2
+        .Blue => 3
+    }
+}
+
+fn pick(flag: Bool) -> Maybe {
+    if flag { Maybe.Some(true) } else { .None }
+}
+
+fn unwrap(maybe: Maybe) -> Bool {
+    match maybe {
+        .Some(b) => b
+        .None => false
+    }
+}
+
+fn classify(n: Int) -> Int {
+    match n {
+        ..0 => 1
+        0 => 2
+        1..=9 | 10 => 3
+        big @ 11.. if big % 2 == 0 => 4
+        _ => 5
+    }
+}
+
+fn make() -> Shape {
+    .Rect { width: 2, height: 3 }
+}
+
+fn wrong(ok: Bool) -> Int {
+    if ok { 0 } else { 1 }
+}
+
+fn main() {
+    var failed = 0
+    failed += wrong(area(make()) == 6)
+    failed += wrong(area(.Square(4)) == 16)
+    failed += wrong(area(.Empty) == 0)
+    failed += wrong(value(.Left(1)) == 1)
+    failed += wrong(value(.Right(8)) == 8)
+    failed += wrong(code(.Red) == 1)
+    failed += wrong(code(.Green) == 2)
+    failed += wrong(code(.Blue) == 3)
+    failed += wrong(unwrap(pick(true)))
+    failed += wrong(!unwrap(pick(false)))
+    failed += wrong(classify(-4) == 1)
+    failed += wrong(classify(0) == 2)
+    failed += wrong(classify(10) == 3)
+    failed += wrong(classify(12) == 4)
+    failed += wrong(classify(13) == 5)
+    if failed == 0 {
+        let _ = sys.write(1, "enums ok\n")
+    }
+    sys.exit(failed)
+}

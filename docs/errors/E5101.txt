@@ -1,0 +1,27 @@
+TITLE
+    invalid signature for main
+
+RULE
+    A program starts at `fn main()` in its root module. It takes no
+    parameters and gives no value.
+
+WHY
+    The runner starts the program by calling `main` with nothing, so a
+    program without `main`, or with another shape of it, has no way to start.
+
+WRONG
+        fn main(count: Int) {
+        }
+
+    A root module with no `main` is rejected the same way.
+
+RIGHT
+        fn main() {
+        }
+
+FIXES
+    1. Remove the parameters of `main` and its result type.
+    2. Add `fn main() {}` to the root module.
+
+SEE ALSO
+    E8775

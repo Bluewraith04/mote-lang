@@ -1,0 +1,68 @@
+import std.sys
+
+fn add(a: Int, b: Int) -> Int {
+    a + b
+}
+
+fn divide(a: Int, b: Int) -> Int {
+    a / b
+}
+
+fn remainder(a: Int, b: Int) -> Int {
+    a % b
+}
+
+fn shift(a: UInt32, n: UInt32) -> UInt32 {
+    (a << n) >> 1
+}
+
+fn narrow(a: Int) -> Int8 {
+    a as Int8
+}
+
+fn widen(a: UInt8) -> Int {
+    a as Int
+}
+
+fn negate(a: Int) -> Int {
+    -a
+}
+
+fn mix(a: Float, b: Float) -> Float {
+    a * b + 1.5
+}
+
+fn compare(a: Int, b: Int) -> Bool {
+    a < b && b != 0 || a == b
+}
+
+fn small(a: Int8, b: Int8) -> Int8 {
+    a * b - 3
+}
+
+fn wrong(ok: Bool) -> Int {
+    if ok { 0 } else { 1 }
+}
+
+fn main() {
+    var failed = 0
+    failed += wrong(add(2, 3) == 5)
+    failed += wrong(add(-7, 3) == -4)
+    failed += wrong(divide(17, 5) == 3)
+    failed += wrong(divide(-17, 5) == -3)
+    failed += wrong(remainder(17, 5) == 2)
+    failed += wrong(remainder(-17, 5) == -2)
+    failed += wrong(shift(6, 3) == 24)
+    failed += wrong(narrow(300) == 44)
+    failed += wrong(widen(200) == 200)
+    failed += wrong(negate(9) == -9)
+    failed += wrong(mix(2.0, 4.0) == 9.5)
+    failed += wrong(compare(1, 2))
+    failed += wrong(!compare(5, 2))
+    failed += wrong(compare(0, 0))
+    failed += wrong(small(5, 6) == 27)
+    if failed == 0 {
+        let _ = sys.write(1, "arithmetic ok\n")
+    }
+    sys.exit(failed)
+}

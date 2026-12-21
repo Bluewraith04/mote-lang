@@ -1,0 +1,7 @@
+fn shift(a: UInt32, n: UInt32) -> UInt32 {
+    a << n
+}
+
+fn main() {
+    let _ = shift(1, 40)
+}

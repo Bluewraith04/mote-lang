@@ -1,0 +1,22 @@
+TITLE
+    Cranelift verifier rejected generated code
+
+RULE
+    The code made for each function is checked before it is turned into machine
+    code. A function that fails the check is not run.
+
+WHY
+    Code that fails the check would run wrong or crash without saying why.
+
+WRONG
+    No source should cause this. It reports a fault in the compiler. The message
+    names the function and the first rule the generated code breaks.
+
+RIGHT
+    Report the source file and the message.
+
+FIXES
+    1. Report a compiler bug with the source file and the message.
+
+SEE ALSO
+    E9101
