@@ -1,0 +1,199 @@
+//! The IR types of source types, and the aggregate layouts behind them.
+
+use std::sync::Arc;
+
+use mote_base::{Target, TargetSpec};
+use mote_db::Cx;
+use mote_layout::{Abi, Layout, Scalar, ScalarKind, Variants, layout_of};
+use mote_types::sig::{AdtSig, SigKind};
+use mote_types::ty::DefId;
+use mote_types::{Ty, def_map, item_signature};
+use rustc_hash::FxHashMap;
+
+use crate::ir::{AggClass, AggField, AggId, AggLayout, AggVariant, FieldKind, Function, Tag, Type};
+
+/// The IR type of a scalar of a layout.
+pub fn scalar_type(scalar: Scalar) -> Type {
+    match scalar.kind {
+        ScalarKind::Int { .. } => Type::int(scalar.bits).unwrap_or_else(|| {
+            mote_base::ice!("an integer of {} bits has no IR type", scalar.bits)
+        }),
+        ScalarKind::Float => {
+            if scalar.bits == 32 {
+                Type::F32
+            } else {
+                Type::F64
+            }
+        }
+        ScalarKind::Pointer => Type::Ptr,
+    }
+}
+
+/// Source types seen as IR types, with the layouts of the aggregates met.
+pub struct Types<'a, 'cx> {
+    cx: &'a Cx<'cx>,
+    pub target: Target,
+    aggs: FxHashMap<Ty, Option<AggId>>,
+    /// Set when a type that is too large was met; it has been reported.
+    pub too_large: bool,
+}
+
+impl<'a, 'cx> Types<'a, 'cx> {
+    pub fn new(cx: &'a Cx<'cx>, target: Target) -> Self {
+        Types {
+            cx,
+            target,
+            aggs: FxHashMap::default(),
+            too_large: false,
+        }
+    }
+
+    pub fn spec(&self) -> TargetSpec {
+        self.target.spec()
+    }
+
+    /// The layout of a type; one that is too large gives a layout of nothing.
+    pub fn layout(&mut self, ty: Ty) -> Arc<Layout> {
+        match layout_of(self.cx, (ty, self.target)) {
+            Some(layout) => layout,
+            None => {
+                self.too_large = true;
+                layout_of(self.cx, (Ty::Null, self.target)).unwrap_or_else(|| {
+                    mote_base::ice!("the layout of Null was asked for and is missing")
+                })
+            }
+        }
+    }
+
+    /// Whether values of the type take no bytes or cannot exist.
+    pub fn is_erased(&mut self, ty: Ty) -> bool {
+        let layout = self.layout(ty);
+        layout.size == 0 || layout.uninhabited
+    }
+
+    /// The IR type of a value of `ty`, `None` for one that has no value.
+    pub fn value_type(&mut self, f: &mut Function, ty: Ty) -> Option<Type> {
+        if matches!(ty, Ty::Null | Ty::Never) || self.is_erased(ty) {
+            return None;
+        }
+        Some(match ty {
+            Ty::Adt(_) | Ty::StrSlice => Type::Agg(self.agg(f, ty)?),
+            Ty::Var(_) | Ty::Error => mote_base::ice!("the type {ty:?} reached the IR"),
+            _ => match self.layout(ty).abi {
+                Abi::Scalar(scalar) => scalar_type(scalar),
+                _ => mote_base::ice!("the type {ty:?} is not a scalar"),
+            },
+        })
+    }
+
+    /// The aggregate layout of a struct, enum or string slice.
+    pub fn agg(&mut self, f: &mut Function, ty: Ty) -> Option<AggId> {
+        if let Some(&known) = self.aggs.get(&ty) {
+            return known;
+        }
+        let layout = self.layout(ty);
+        if layout.size == 0 || layout.uninhabited {
+            self.aggs.insert(ty, None);
+            return None;
+        }
+        let (name, variants) = self.shape(ty);
+        let class = match layout.abi {
+            Abi::Scalar(a) => AggClass::Regs(vec![(0, scalar_type(a))]),
+            Abi::ScalarPair(a, b) => {
+                let second = round_up(a.size(), b.size().max(1));
+                AggClass::Regs(vec![(0, scalar_type(a)), (second, scalar_type(b))])
+            }
+            Abi::Aggregate => AggClass::Memory,
+            Abi::Uninhabited => AggClass::Zst,
+        };
+        let tag = match &layout.variants {
+            Variants::Single => Tag::None,
+            Variants::Tagged { tag, variants } => Tag::Tagged {
+                ty: scalar_type(*tag),
+                marks: variants.iter().map(|v| v.tag.unwrap_or(0)).collect(),
+            },
+            Variants::Niche {
+                untagged,
+                niche,
+                variants,
+            } => Tag::Niche {
+                offset: niche.offset,
+                ty: scalar_type(niche.scalar),
+                untagged: *untagged,
+                marks: variants.iter().map(|v| v.tag).collect(),
+            },
+        };
+        let offsets = variant_offsets(&layout);
+        let mut out = Vec::new();
+        for (variant, offsets) in variants.iter().zip(offsets) {
+            let mut fields = Vec::new();
+            for (&field_ty, &offset) in variant.iter().zip(&offsets) {
+                let kind = self.field_kind(f, field_ty);
+                fields.push(AggField { offset, kind });
+            }
+            out.push(AggVariant { fields });
+        }
+        f.aggs.push(AggLayout {
+            name,
+            size: layout.size,
+            align: layout.align,
+            class,
+            variants: out,
+            tag,
+        });
+        let id = AggId(f.aggs.len() as u32 - 1);
+        self.aggs.insert(ty, Some(id));
+        Some(id)
+    }
+
+    fn field_kind(&mut self, f: &mut Function, ty: Ty) -> FieldKind {
+        match self.value_type(f, ty) {
+            None => FieldKind::Zst,
+            Some(Type::Agg(id)) => FieldKind::Agg(id),
+            Some(scalar) => FieldKind::Scalar(scalar),
+        }
+    }
+
+    /// The name and the field types of each variant.
+    fn shape(&mut self, ty: Ty) -> (String, Vec<Vec<Ty>>) {
+        match ty {
+            Ty::StrSlice => ("StrSlice".to_string(), vec![vec![Ty::INT, Ty::String]]),
+            Ty::Adt(def) => {
+                let name = self.name_of(def);
+                let signature = item_signature(self.cx, def);
+                let SigKind::Adt(adt) = &signature.kind else {
+                    mote_base::ice!("the layout of a definition that is not a type was asked for");
+                };
+                (name, field_types(adt))
+            }
+            _ => mote_base::ice!("the type {ty:?} has no aggregate layout"),
+        }
+    }
+
+    fn name_of(&self, def: DefId) -> String {
+        let map = def_map(self.cx, ());
+        map.def(def)
+            .map_or_else(|| "?".to_string(), |d| d.name.as_str().to_string())
+    }
+}
+
+fn field_types(adt: &AdtSig) -> Vec<Vec<Ty>> {
+    adt.variants
+        .iter()
+        .map(|v| v.fields.iter().map(|f| f.ty).collect())
+        .collect()
+}
+
+/// The offsets of the fields of each variant.
+fn variant_offsets(layout: &Layout) -> Vec<Vec<u64>> {
+    match &layout.variants {
+        Variants::Single => vec![layout.fields.offsets.clone()],
+        Variants::Tagged { variants, .. } | Variants::Niche { variants, .. } => {
+            variants.iter().map(|v| v.fields.offsets.clone()).collect()
+        }
+    }
+}
+
+fn round_up(value: u64, align: u64) -> u64 {
+    value.next_multiple_of(align)
+}

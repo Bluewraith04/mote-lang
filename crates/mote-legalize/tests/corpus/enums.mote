@@ -1,0 +1,75 @@
+enum Color {
+    Red
+    Green = 4
+    Blue
+}
+
+enum Shape {
+    Empty
+    Square(Int)
+    Rect { width: Int, height: Int }
+}
+
+enum Side {
+    Left(Int)
+    Right(Int)
+}
+
+enum Maybe {
+    Some(Bool)
+    None
+}
+
+fn area(shape: Shape) -> Int {
+    match shape {
+        .Empty => 0
+        .Square(side) => side * side
+        Shape.Rect { width, height } => width * height
+    }
+}
+
+fn value(side: Side) -> Int {
+    match side {
+        .Left(n) | .Right(n) => n
+    }
+}
+
+fn code(color: Color) -> Int {
+    match color {
+        .Red => 1
+        .Green => 2
+        .Blue => 3
+    }
+}
+
+fn pick(flag: Bool) -> Maybe {
+    if flag { Maybe.Some(true) } else { .None }
+}
+
+fn unwrap(maybe: Maybe) -> Bool {
+    match maybe {
+        .Some(b) => b
+        .None => false
+    }
+}
+
+fn classify(n: Int) -> Char {
+    match n {
+        ..0 => 'n'
+        0 => 'z'
+        1..=9 | 10 => 's'
+        big @ 11.. if big % 2 == 0 => 'e'
+        _ => 'o'
+    }
+}
+
+fn make() -> Shape {
+    .Rect { width: 2, height: 3 }
+}
+
+fn main() {
+    let shape = make()
+    let total = area(shape) + area(.Square(4)) + value(.Left(1)) + code(.Blue)
+    let b = unwrap(pick(total > 3))
+    let letter = classify(total)
+}

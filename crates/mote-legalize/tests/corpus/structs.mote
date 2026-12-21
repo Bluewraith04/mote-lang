@@ -1,0 +1,62 @@
+struct Point {
+    x: Int
+    y: Int
+}
+
+struct Segment {
+    from: Point
+    to: Point
+}
+
+struct Mixed {
+    a: UInt8
+    b: Int64
+    c: Bool
+}
+
+struct Pair(Int, Bool)
+
+extend Point {
+    fn origin() -> Self {
+        Self { x: 0, y: 0 }
+    }
+
+    fn sum(self) -> Int {
+        self.x + self.y
+    }
+
+    fn shift(var self, dx: Int) {
+        self.x += dx
+    }
+}
+
+fn length(segment: Segment) -> Int {
+    segment.to.x - segment.from.x
+}
+
+fn make(a: Int, b: Int) -> Segment {
+    Segment { from: Point { x: a, y: 0 }, to: Point { x: b, y: 1 } }
+}
+
+fn update(point: Point) -> Point {
+    Point { x: 9, ..point }
+}
+
+fn mixed(m: Mixed) -> Mixed {
+    Mixed { c: !m.c, ..m }
+}
+
+fn pair(p: Pair) -> Int {
+    let Pair(n, flag) = p
+    if flag { n } else { 0 }
+}
+
+fn main() {
+    var p = Point.origin()
+    var p.shift(2)
+    Point.shift(var p, dx: 3)
+    let s = make(p.sum(), 4)
+    let m = mixed(Mixed { a: 1, b: 2, c: true })
+    let q = update(p)
+    let total = length(s) + q.x + pair(Pair(1, m.c))
+}

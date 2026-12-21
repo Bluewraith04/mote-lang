@@ -171,6 +171,12 @@ pub(crate) fn declaration(cx: &Cx<'_>, map: &DefMap, def: DefId) -> Option<(File
     Some((file, ast_node(cx, data.ast)?))
 }
 
+/// The file of a definition and the byte offset where its declaration starts.
+pub fn declaration_site(cx: &Cx<'_>, map: &DefMap, def: DefId) -> Option<(FileId, u32)> {
+    let (file, node) = declaration(cx, map, def)?;
+    Some((file, node.text_range().start))
+}
+
 /// The span of the name of a definition.
 pub fn name_span(cx: &Cx<'_>, map: &DefMap, def: DefId) -> Option<Span> {
     let (file, node) = declaration(cx, map, def)?;

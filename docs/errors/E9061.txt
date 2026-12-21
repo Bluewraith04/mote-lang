@@ -1,0 +1,23 @@
+TITLE
+    pass run on a function of the wrong level
+
+RULE
+    A pass runs on functions of one level and gives functions of one level.
+    A pass is not run on a function of another level.
+
+WHY
+    Each level has facts the next pass relies on. A pass that runs on the
+    wrong level reads IR in a form it does not expect.
+
+WRONG
+    No source should cause this. It reports a fault in the compiler. The
+    message names the pass, the function and the two levels.
+
+RIGHT
+    Report the source file and the message.
+
+FIXES
+    1. Report a compiler bug with the source file and the message.
+
+SEE ALSO
+    E9060

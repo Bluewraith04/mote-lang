@@ -1,0 +1,70 @@
+; L0 on X86_64LinuxGnu
+func @pkg.main() -> () level=L0 ptr=64 {
+  agg a0 "StrSlice" size=16 align=8 regs(0:i64, 8:ptr) none [[0:i64, 8:ptr]]
+  global g0 ".str47e23c6c7ca48133" string align=16 bytes="000000000200000000000000000000000600000000000000060000000000000068656c6c6f0a"
+b0():
+  %0: i64 = iconst 1
+  %1: ptr = global_addr g0
+  %2: i64 = iconst 32
+  %3: ptr = ptr_add inbounds %1, %2
+  %4: i64 = iconst 6
+  %5: a0 = make a0(%4, %3)
+  %6: i64 = extract %5, 0
+  %7: ptr = extract %5, 1
+  %8: i64 = call sys_write(%0, %6, %7)
+  %9: i64 = iconst 0
+  call sys_exit(%9)
+  unreachable
+}
+
+; L1 on X86_64LinuxGnu
+func @pkg.main() -> () level=L1 ptr=64 {
+  agg a0 "StrSlice" size=16 align=8 regs(0:i64, 8:ptr) none [[0:i64, 8:ptr]]
+  global g0 ".str47e23c6c7ca48133" string align=16 bytes="000000000200000000000000000000000600000000000000060000000000000068656c6c6f0a"
+b0():
+  %0: i64 = iconst 1
+  %1: ptr = global_addr g0
+  %2: i64 = iconst 32
+  %3: ptr = ptr_add inbounds %1, %2
+  %4: i64 = iconst 6
+  %5: a0 = make a0(%4, %3)
+  %6: i64 = extract %5, 0
+  %7: ptr = extract %5, 1
+  %8: i64 = call sys_write(%0, %6, %7)
+  %9: i64 = iconst 0
+  call sys_exit(%9)
+  unreachable
+}
+
+; L2 on X86_64LinuxGnu
+func @pkg.main() -> () level=L2 ptr=64 abi {
+  agg a0 "StrSlice" size=16 align=8 regs(0:i64, 8:ptr) none [[0:i64, 8:ptr]]
+  global g0 ".str47e23c6c7ca48133" string align=16 bytes="000000000200000000000000000000000600000000000000060000000000000068656c6c6f0a"
+b0():
+  %0: i64 = iconst 1
+  %1: ptr = global_addr g0
+  %2: i64 = iconst 32
+  %3: ptr = ptr_add inbounds %1, %2
+  %4: i64 = iconst 6
+  %5: i64 = call sys_write(%0, %4, %3)
+  %6: i64 = iconst 0
+  call sys_exit(%6)
+  unreachable
+}
+
+; L2 on Wasm32Freestanding
+func @pkg.main() -> () level=L2 ptr=32 abi {
+  agg a0 "StrSlice" size=16 align=8 regs(0:i64, 8:ptr) none [[0:i64, 8:ptr]]
+  global g0 ".str47e23c6c7ca48133" string align=16 bytes="000000000200000000000000000000000600000000000000060000000000000068656c6c6f0a"
+b0():
+  %0: i64 = iconst 1
+  %1: ptr = global_addr g0
+  %2: i32 = iconst 32
+  %3: ptr = ptr_add inbounds %1, %2
+  %4: i64 = iconst 6
+  %5: i64 = call sys_write(%0, %4, %3)
+  %6: i64 = iconst 0
+  call sys_exit(%6)
+  unreachable
+}
+

@@ -104,6 +104,13 @@ version = "0.1.0"
 [[package]]
 name = "mote-ir"
 version = "0.1.0"
+dependencies = [
+ "mote-base",
+ "mote-db",
+ "mote-layout",
+ "mote-types",
+ "rustc-hash",
+]
 
 [[package]]
 name = "mote-layout"
@@ -121,6 +128,12 @@ version = "0.1.0"
 [[package]]
 name = "mote-legalize"
 version = "0.1.0"
+dependencies = [
+ "mote-base",
+ "mote-db",
+ "mote-ir",
+ "mote-types",
+]
 
 [[package]]
 name = "mote-syntax"

@@ -1,0 +1,16 @@
+import std.sys
+
+fn length(text: StrSlice) -> Int {
+    7
+}
+
+fn greet(text: StrSlice) {
+    let _ = sys.write(1, text)
+}
+
+fn main() {
+    let text = "hello"
+    let n = length(text)
+    greet(text)
+    greet("again\n")
+}
