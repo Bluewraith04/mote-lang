@@ -46,6 +46,14 @@ fn control_flow_does_what_run_does() {
 }
 
 #[test]
+fn a_128_bit_integer_passes_through_a_built_call() {
+    same_as_run("wide_call");
+    let folder = scratch("build-wide-call");
+    let built = run_file(&build_native("wide_call", &folder, &folder.join("cache")));
+    assert_eq!(built.stdout, "wide call ok\n");
+}
+
+#[test]
 fn exit_ends_the_built_program_with_its_status() {
     same_as_run("exit_code");
     let folder = scratch("build-exit-status");
