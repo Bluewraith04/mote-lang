@@ -1,0 +1,7 @@
+fn add(a: Int8, b: Int8) -> Int8 {
+    a + b
+}
+
+fn main() {
+    let _ = add(100, 100)
+}

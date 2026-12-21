@@ -1,0 +1,7 @@
+fn remainder(a: Float, b: Float) -> Float {
+    a % b
+}
+
+fn main() {
+    let _ = remainder(5.0, 3.0)
+}

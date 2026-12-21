@@ -1,0 +1,22 @@
+TITLE
+    Cranelift failed to compile a verified function
+
+RULE
+    Every function whose generated code verifies is turned into machine code.
+
+WHY
+    A function that cannot be compiled leaves the program incomplete, so the
+    run stops.
+
+WRONG
+    No source should cause this. It reports a fault in the compiler. The message
+    names the function and the reason Cranelift gave.
+
+RIGHT
+    Report the source file and the message.
+
+FIXES
+    1. Report a compiler bug with the source file and the message.
+
+SEE ALSO
+    E9100

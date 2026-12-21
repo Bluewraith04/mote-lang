@@ -1,0 +1,410 @@
+//! Compiles a module into executable memory of this process.
+//!
+//! Memory is mapped writable while code is written and made executable and
+//! read only when the module is finalized; it is never both at once.
+
+#![allow(unsafe_code)] // Calls into the compiled code.
+
+use std::collections::BTreeMap;
+
+use cranelift_codegen::Context;
+use cranelift_codegen::ir::{self, LibCall, UserFuncName};
+use cranelift_codegen::settings::{self, Configurable};
+use cranelift_frontend::FunctionBuilderContext;
+use cranelift_jit::{JITBuilder, JITModule};
+use cranelift_module::{DataDescription, DataId, FuncId, Linkage, Module as _, ModuleError};
+use mote_base::Target;
+use mote_ir::pass::PassError;
+use mote_ir::{Level, Loc, Module, Signature, Type};
+
+use crate::error::{CodegenError, RunError};
+use crate::runtime::{self, FaultSite};
+use crate::translate::{self, Env, Imports, clif_signature, intrinsic_symbol};
+
+/// The target this process runs on, if the compiler has it.
+pub fn host_target() -> Option<Target> {
+    if cfg!(all(target_arch = "x86_64", target_os = "windows")) {
+        Some(Target::X86_64WindowsMsvc)
+    } else if cfg!(all(target_arch = "aarch64", target_os = "windows")) {
+        Some(Target::Aarch64WindowsMsvc)
+    } else if cfg!(all(target_arch = "x86_64", target_os = "macos")) {
+        Some(Target::X86_64Macos)
+    } else if cfg!(all(target_arch = "aarch64", target_os = "macos")) {
+        Some(Target::Aarch64Macos)
+    } else if cfg!(all(
+        target_arch = "x86_64",
+        target_os = "linux",
+        target_env = "musl"
+    )) {
+        Some(Target::X86_64LinuxMusl)
+    } else if cfg!(all(target_arch = "x86_64", target_os = "linux")) {
+        Some(Target::X86_64LinuxGnu)
+    } else if cfg!(all(
+        target_arch = "aarch64",
+        target_os = "linux",
+        target_env = "musl"
+    )) {
+        Some(Target::Aarch64LinuxMusl)
+    } else if cfg!(all(target_arch = "aarch64", target_os = "linux")) {
+        Some(Target::Aarch64LinuxGnu)
+    } else if cfg!(all(target_arch = "riscv64", target_os = "linux")) {
+        Some(Target::Riscv64LinuxMusl)
+    } else {
+        None
+    }
+}
+
+/// A module in executable memory.
+pub struct Program {
+    _module: JITModule,
+    /// Boxed so that the addresses compiled code holds stay put.
+    #[allow(clippy::vec_box)]
+    _sites: Vec<Box<FaultSite>>,
+    entries: BTreeMap<String, (usize, Signature)>,
+}
+
+impl Program {
+    /// The names of the functions of the program.
+    pub fn functions(&self) -> impl Iterator<Item = &str> {
+        self.entries.keys().map(String::as_str)
+    }
+
+    /// Runs a function that takes and gives nothing.
+    pub fn run(&self, name: &str) -> Result<(), RunError> {
+        let address = self.entry(name, |sig| sig.params.is_empty() && sig.rets.is_empty())?;
+        // SAFETY: the address is the finalized code of a function that takes
+        // nothing and gives nothing, in the convention of the host.
+        let entry: extern "C" fn() = unsafe { std::mem::transmute(address) };
+        entry();
+        Ok(())
+    }
+
+    /// Calls a function of up to four `i64` parameters that gives one `i64` or
+    /// nothing.
+    pub fn call_i64(&self, name: &str, args: &[i64]) -> Result<Option<i64>, RunError> {
+        let all_i64 = |types: &[Type]| types.iter().all(|&t| t == Type::I64);
+        let address = self.entry(name, |sig| {
+            sig.params.len() == args.len()
+                && all_i64(&sig.params)
+                && all_i64(&sig.rets)
+                && sig.rets.len() <= 1
+        })?;
+        let returns = self.entries[name].1.rets.len() == 1;
+        // SAFETY: the address is the finalized code of a function with
+        // `args.len()` parameters of `i64` and a result of `i64` or none, in
+        // the convention of the host.
+        let result = unsafe {
+            match (args, returns) {
+                ([], true) => Some(std::mem::transmute::<usize, extern "C" fn() -> i64>(
+                    address,
+                )()),
+                ([a], true) => Some(std::mem::transmute::<usize, extern "C" fn(i64) -> i64>(
+                    address,
+                )(*a)),
+                ([a, b], true) => Some(
+                    std::mem::transmute::<usize, extern "C" fn(i64, i64) -> i64>(address)(*a, *b),
+                ),
+                ([a, b, c], true) => Some(std::mem::transmute::<
+                    usize,
+                    extern "C" fn(i64, i64, i64) -> i64,
+                >(address)(*a, *b, *c)),
+                ([a, b, c, d], true) => Some(std::mem::transmute::<
+                    usize,
+                    extern "C" fn(i64, i64, i64, i64) -> i64,
+                >(address)(*a, *b, *c, *d)),
+                ([], false) => {
+                    std::mem::transmute::<usize, extern "C" fn()>(address)();
+                    None
+                }
+                ([a], false) => {
+                    std::mem::transmute::<usize, extern "C" fn(i64)>(address)(*a);
+                    None
+                }
+                ([a, b], false) => {
+                    std::mem::transmute::<usize, extern "C" fn(i64, i64)>(address)(*a, *b);
+                    None
+                }
+                ([a, b, c], false) => {
+                    std::mem::transmute::<usize, extern "C" fn(i64, i64, i64)>(address)(*a, *b, *c);
+                    None
+                }
+                ([a, b, c, d], false) => {
+                    std::mem::transmute::<usize, extern "C" fn(i64, i64, i64, i64)>(address)(
+                        *a, *b, *c, *d,
+                    );
+                    None
+                }
+                _ => {
+                    return Err(RunError::Signature {
+                        function: name.to_string(),
+                        expected: "of at most four `i64` parameters".to_string(),
+                    });
+                }
+            }
+        };
+        Ok(result)
+    }
+
+    fn entry(&self, name: &str, accepts: impl Fn(&Signature) -> bool) -> Result<usize, RunError> {
+        let Some((address, sig)) = self.entries.get(name) else {
+            return Err(RunError::NoFunction(name.to_string()));
+        };
+        if !accepts(sig) {
+            return Err(RunError::Signature {
+                function: name.to_string(),
+                expected: "with the parameters and results of the call".to_string(),
+            });
+        }
+        Ok(*address)
+    }
+}
+
+/// Compiles every function of a module that is at level L2.
+///
+/// `locate` renders the source place of a fault.
+pub fn compile(
+    module: &Module,
+    locate: &dyn Fn(Loc) -> String,
+) -> Result<Program, Vec<CodegenError>> {
+    let errors = check(module);
+    if !errors.is_empty() {
+        return Err(errors);
+    }
+    let mut jit = new_module().map_err(|e| vec![e])?;
+    let config = jit.isa().frontend_config();
+    let call_conv = jit.isa().default_call_conv();
+    let pointer = config.pointer_type();
+
+    let imports = declare_imports(&mut jit, pointer, call_conv).map_err(|e| vec![e])?;
+    let mut functions: BTreeMap<String, FuncId> = BTreeMap::new();
+    for function in module.functions() {
+        let sig = clif_signature(&function.sig, pointer, call_conv);
+        let id = jit
+            .declare_function(&function.name, Linkage::Export, &sig)
+            .map_err(|e| vec![compile_error(&function.name, &e)])?;
+        functions.insert(function.name.clone(), id);
+    }
+    let data = define_globals(&mut jit, module).map_err(|e| vec![e])?;
+
+    let mut sites: Vec<Box<FaultSite>> = Vec::new();
+    let mut context = Context::new();
+    let mut builder_context = FunctionBuilderContext::new();
+    let mut errors = Vec::new();
+    for function in module.functions() {
+        let id = functions[&function.name];
+        context.clear();
+        context.func = ir::Function::with_name_signature(
+            UserFuncName::user(0, id.as_u32()),
+            clif_signature(&function.sig, pointer, call_conv),
+        );
+        let mut env = Env {
+            module: &mut jit,
+            functions: &functions,
+            data: &data,
+            imports: &imports,
+            sites: &mut sites,
+            locate,
+            config,
+        };
+        translate::translate(&mut env, function, &mut context.func, &mut builder_context);
+        if let Err(error) = jit.define_function(id, &mut context) {
+            errors.push(compile_error(&function.name, &error));
+        }
+    }
+    if !errors.is_empty() {
+        return Err(errors);
+    }
+    jit.finalize_definitions()
+        .map_err(|e| vec![compile_error("the module", &e)])?;
+
+    let entries = module
+        .functions()
+        .into_iter()
+        .map(|f| {
+            let address = jit.get_finalized_function(functions[&f.name]) as usize;
+            (f.name.clone(), (address, f.sig.clone()))
+        })
+        .collect();
+    Ok(Program {
+        _module: jit,
+        _sites: sites,
+        entries,
+    })
+}
+
+/// What is wrong with the module before any code is made.
+fn check(module: &Module) -> Vec<CodegenError> {
+    let mut errors = Vec::new();
+    for function in module.functions() {
+        if function.level != Level::L2 {
+            errors.push(CodegenError::Invalid(PassError::WrongLevel {
+                pass: "code generation",
+                function: function.name.clone(),
+                expected: Level::L2,
+                found: function.level,
+            }));
+        }
+        if usize::from(function.pointer_bits) != usize::BITS as usize {
+            errors.push(CodegenError::Target {
+                function: function.name.clone(),
+                pointer_bits: function.pointer_bits,
+            });
+        }
+    }
+    if !errors.is_empty() {
+        return errors;
+    }
+    let invalid = module.verify();
+    if !invalid.is_empty() {
+        errors.push(CodegenError::Invalid(PassError::Invalid {
+            after: "legalization",
+            errors: invalid,
+        }));
+    }
+    errors
+}
+
+fn setup_error(message: impl ToString) -> CodegenError {
+    CodegenError::Compile {
+        function: "the module".to_string(),
+        message: message.to_string(),
+    }
+}
+
+fn compile_error(function: &str, error: &ModuleError) -> CodegenError {
+    let message = match error {
+        ModuleError::Compilation(inner) => format!("{inner}"),
+        other => other.to_string(),
+    };
+    if let ModuleError::Compilation(cranelift_codegen::CodegenError::Verifier(errors)) = error {
+        return CodegenError::Verifier {
+            function: function.to_string(),
+            message: errors
+                .0
+                .first()
+                .map(|e| e.to_string().chars().take(300).collect())
+                .unwrap_or_default(),
+        };
+    }
+    CodegenError::Compile {
+        function: function.to_string(),
+        message,
+    }
+}
+
+/// A JIT module for the host with the runtime symbols registered.
+fn new_module() -> Result<JITModule, CodegenError> {
+    let mut flags = settings::builder();
+    let mut set = |name: &str, value: &str| flags.set(name, value).map_err(setup_error);
+    set("opt_level", "none")?;
+    set("regalloc_algorithm", "single_pass")?;
+    set("preserve_frame_pointers", "true")?;
+    set(
+        "enable_verifier",
+        if cfg!(debug_assertions) {
+            "true"
+        } else {
+            "false"
+        },
+    )?;
+    set("use_colocated_libcalls", "false")?;
+    set(
+        "is_pic",
+        if cfg!(target_arch = "x86_64") {
+            "true"
+        } else {
+            "false"
+        },
+    )?;
+    let isa = cranelift_native::builder()
+        .map_err(setup_error)?
+        .finish(settings::Flags::new(flags))
+        .map_err(setup_error)?;
+    let names = Box::new(|call: LibCall| match call {
+        LibCall::Memcpy => "mote_memcpy".to_string(),
+        other => format!("{other}"),
+    });
+    let mut builder = JITBuilder::with_isa(isa, names);
+    builder.symbol("mote_sys_write", runtime::mote_sys_write as *const u8);
+    builder.symbol("mote_sys_exit", runtime::mote_sys_exit as *const u8);
+    builder.symbol("mote_fault", runtime::mote_fault as *const u8);
+    builder.symbol("mote_memcpy", runtime::mote_memcpy as *const u8);
+    builder.symbol(
+        "mote_int128_divrem",
+        runtime::mote_int128_divrem as *const u8,
+    );
+    Ok(JITModule::new(builder))
+}
+
+fn declare_imports(
+    jit: &mut JITModule,
+    pointer: ir::Type,
+    call_conv: cranelift_codegen::isa::CallConv,
+) -> Result<Imports, CodegenError> {
+    let mut import = |name: &str, sig: ir::Signature| {
+        jit.declare_function(name, Linkage::Import, &sig)
+            .map_err(|e| compile_error(name, &e))
+    };
+    let intrinsic = |i: mote_ir::Intrinsic| clif_signature(&i.signature(), pointer, call_conv);
+    let sys_write = import(
+        intrinsic_symbol(mote_ir::Intrinsic::SysWrite),
+        intrinsic(mote_ir::Intrinsic::SysWrite),
+    )?;
+    let sys_exit = import(
+        intrinsic_symbol(mote_ir::Intrinsic::SysExit),
+        intrinsic(mote_ir::Intrinsic::SysExit),
+    )?;
+    let int = |ty| ir::AbiParam::new(ty);
+    let mut fault = ir::Signature::new(call_conv);
+    fault.params = vec![int(pointer), int(ir::types::I64), int(ir::types::I64)];
+    let fault = import("mote_fault", fault)?;
+    let mut divrem = ir::Signature::new(call_conv);
+    divrem.params = vec![
+        int(ir::types::I64),
+        int(ir::types::I64),
+        int(ir::types::I64),
+        int(ir::types::I64),
+        int(ir::types::I64),
+        int(pointer),
+    ];
+    let int128_divrem = import("mote_int128_divrem", divrem)?;
+    Ok(Imports {
+        sys_write,
+        sys_exit,
+        fault,
+        int128_divrem,
+    })
+}
+
+/// Defines every global of every function once, by symbol.
+fn define_globals(
+    jit: &mut JITModule,
+    module: &Module,
+) -> Result<BTreeMap<String, DataId>, CodegenError> {
+    let mut seen: BTreeMap<String, (DataId, &[u8])> = BTreeMap::new();
+    for function in module.functions() {
+        for global in &function.globals {
+            if let Some((_, bytes)) = seen.get(&global.symbol) {
+                if *bytes != global.bytes.as_slice() {
+                    return Err(CodegenError::GlobalClash {
+                        symbol: global.symbol.clone(),
+                    });
+                }
+                continue;
+            }
+            let id = jit
+                .declare_data(&global.symbol, Linkage::Local, false, false)
+                .map_err(|e| compile_error(&function.name, &e))?;
+            let mut description = DataDescription::new();
+            description.define(global.bytes.clone().into_boxed_slice());
+            description.set_align(global.align);
+            jit.define_data(id, &description)
+                .map_err(|e| compile_error(&function.name, &e))?;
+            seen.insert(global.symbol.clone(), (id, &global.bytes));
+        }
+    }
+    Ok(seen
+        .into_iter()
+        .map(|(symbol, (id, _))| (symbol, id))
+        .collect())
+}

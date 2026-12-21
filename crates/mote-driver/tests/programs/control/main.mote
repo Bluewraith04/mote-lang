@@ -1,0 +1,87 @@
+import std.sys
+
+fn sign(n: Int) -> Int {
+    if n < 0 {
+        -1
+    } else if n == 0 {
+        0
+    } else {
+        1
+    }
+}
+
+fn sum_to(limit: Int) -> Int {
+    var total = 0
+    for i in 0..limit {
+        total += i
+    }
+    total
+}
+
+fn sum_inclusive(limit: Int) -> Int {
+    var total = 0
+    for i in 1..=limit {
+        total += i
+    }
+    total
+}
+
+fn count_down(start: Int) -> Int {
+    var n = start
+    var steps = 0
+    while n > 0 {
+        n -= 1
+        steps += 1
+    }
+    steps
+}
+
+fn first_multiple(of: Int, limit: Int) -> Int {
+    var i = 1
+    loop {
+        if i > limit {
+            break -1
+        }
+        if i % of == 0 {
+            break (i)
+        }
+        i += 1
+    }
+}
+
+fn early(n: Int) -> Int {
+    if n > 5 {
+        return 5
+    }
+    n
+}
+
+fn fib(n: Int) -> Int {
+    if n < 2 {
+        return n
+    }
+    fib(n - 1) + fib(n - 2)
+}
+
+fn wrong(ok: Bool) -> Int {
+    if ok { 0 } else { 1 }
+}
+
+fn main() {
+    var failed = 0
+    failed += wrong(sign(-5) == -1)
+    failed += wrong(sign(0) == 0)
+    failed += wrong(sign(8) == 1)
+    failed += wrong(sum_to(5) == 10)
+    failed += wrong(sum_inclusive(5) == 15)
+    failed += wrong(count_down(7) == 7)
+    failed += wrong(first_multiple(7, 30) == 7)
+    failed += wrong(first_multiple(7, 5) == -1)
+    failed += wrong(early(9) == 5)
+    failed += wrong(early(3) == 3)
+    failed += wrong(fib(15) == 610)
+    if failed == 0 {
+        let _ = sys.write(1, "control ok\n")
+    }
+    sys.exit(failed)
+}

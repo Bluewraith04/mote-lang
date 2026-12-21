@@ -1,0 +1,83 @@
+import std.sys
+
+struct Point {
+    x: Int
+    y: Int
+}
+
+struct Segment {
+    from: Point
+    to: Point
+}
+
+struct Mixed {
+    a: UInt8
+    b: Int64
+    c: Bool
+}
+
+struct Pair(Int, Bool)
+
+extend Point {
+    fn origin() -> Self {
+        Self { x: 0, y: 0 }
+    }
+
+    fn sum(self) -> Int {
+        self.x + self.y
+    }
+
+    fn shift(var self, dx: Int) {
+        self.x += dx
+    }
+}
+
+fn length(segment: Segment) -> Int {
+    segment.to.x - segment.from.x
+}
+
+fn make(a: Int, b: Int) -> Segment {
+    Segment { from: Point { x: a, y: 0 }, to: Point { x: b, y: 1 } }
+}
+
+fn update(point: Point) -> Point {
+    Point { x: 9, ..point }
+}
+
+fn mixed(m: Mixed) -> Mixed {
+    Mixed { c: !m.c, ..m }
+}
+
+fn pair(p: Pair) -> Int {
+    let Pair(n, flag) = p
+    if flag { n } else { 0 }
+}
+
+fn wrong(ok: Bool) -> Int {
+    if ok { 0 } else { 1 }
+}
+
+fn main() {
+    var p = Point.origin()
+    var p.shift(2)
+    Point.shift(var p, dx: 3)
+    let s = make(p.sum(), 4)
+    let m = mixed(Mixed { a: 1, b: 2, c: true })
+    let q = update(p)
+    var failed = 0
+    failed += wrong(p.x == 5)
+    failed += wrong(p.sum() == 5)
+    failed += wrong(length(s) == -1)
+    failed += wrong(s.to.y == 1)
+    failed += wrong(!m.c)
+    failed += wrong(m.b == 2)
+    failed += wrong(m.a == 1)
+    failed += wrong(q.x == 9)
+    failed += wrong(q.y == 0)
+    failed += wrong(pair(Pair(7, true)) == 7)
+    failed += wrong(pair(Pair(7, false)) == 0)
+    if failed == 0 {
+        let _ = sys.write(1, "structs ok\n")
+    }
+    sys.exit(failed)
+}
