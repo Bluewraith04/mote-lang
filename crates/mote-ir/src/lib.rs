@@ -7,6 +7,7 @@ pub mod cleanup;
 pub mod ir;
 pub mod layouts;
 pub mod lower;
+pub mod mangle;
 pub mod mem2reg;
 pub mod module;
 pub mod ownership;

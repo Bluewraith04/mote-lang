@@ -16,6 +16,10 @@ pub enum CodegenError {
     Verifier { function: String, message: String },
     /// Cranelift could not compile a function that verified.
     Compile { function: String, message: String },
+    /// Programs are not built for this target.
+    Unsupported { target: String },
+    /// A function has no symbol name.
+    Symbol(mote_ir::mangle::MangleError),
     /// Two globals share a symbol but not their contents.
     GlobalClash { symbol: String },
 }
@@ -24,7 +28,11 @@ impl CodegenError {
     fn code(&self) -> Code {
         match self {
             CodegenError::Invalid(_) => Code::E9060,
-            CodegenError::Target { .. } => Code::E7005,
+            CodegenError::Target { .. } | CodegenError::Unsupported { .. } => Code::E7005,
+            CodegenError::Symbol(mote_ir::mangle::MangleError::TooManySegments { .. }) => {
+                Code::E7304
+            }
+            CodegenError::Symbol(_) => Code::E9101,
             CodegenError::Verifier { .. } => Code::E9100,
             CodegenError::Compile { .. } | CodegenError::GlobalClash { .. } => Code::E9101,
         }
@@ -47,6 +55,10 @@ impl CodegenError {
             } => format!(
                 "`{function}` is lowered for {pointer_bits} bit pointers, which the JIT does not run"
             ),
+            CodegenError::Unsupported { target } => {
+                format!("programs are not built for {target}")
+            }
+            CodegenError::Symbol(error) => error.to_string(),
             CodegenError::Verifier { function, message } => {
                 format!("the code made for `{function}` does not verify: {message}")
             }
@@ -69,6 +81,14 @@ impl CodegenError {
             CodegenError::Target { .. } => (
                 "the JIT runs programs for the host target only",
                 "run the program on a machine of the target it is built for",
+            ),
+            CodegenError::Unsupported { .. } => (
+                "a program is built for the targets the code generator has a back end for",
+                "build the program for x86_64 Windows or x86_64 Linux",
+            ),
+            CodegenError::Symbol(_) => (
+                "a path of 36 or more members has no symbol name",
+                "shorten the path of the function",
             ),
             CodegenError::Verifier { .. } => (
                 "the code made for every function verifies",

@@ -1,0 +1,30 @@
+TITLE
+    file cannot be written (read-only or I/O error)
+
+RULE
+    The output of a build is a file the compiler can write. It is written next
+    to its place under a temporary name and moved there when it is complete.
+
+WHY
+    A program that cannot be written is lost, and a half written file would
+    look like a program.
+
+WRONG
+    Building into a folder that does not exist, into a folder that cannot be
+    written, or onto a path that is a folder.
+
+        mote build main.mote -o no_such_folder/program
+
+RIGHT
+    Give a path in a folder that exists and can be written, and that is not
+    itself a folder.
+
+        mote build main.mote -o program
+
+FIXES
+    1. Create the folder or choose another one.
+    2. Check the permissions of the folder.
+    3. Choose an output path that is not an existing folder.
+
+SEE ALSO
+    E8012

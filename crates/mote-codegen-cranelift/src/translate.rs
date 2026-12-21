@@ -12,8 +12,7 @@ use cranelift_codegen::ir::{
 };
 use cranelift_codegen::isa::{CallConv, TargetFrontendConfig};
 use cranelift_frontend::{FunctionBuilder, FunctionBuilderContext};
-use cranelift_jit::JITModule;
-use cranelift_module::{DataId, FuncId, Module as _};
+use cranelift_module::{DataId, FuncId, Linkage, Module};
 use mote_base::ice;
 use mote_ir::{
     BinOp, BlockId, Callee, CastOp, Edge, FaultKind, FloatPred, Function, IntPred, Intrinsic, Op,
@@ -30,14 +29,21 @@ pub(crate) struct Imports {
     pub int128_divrem: FuncId,
 }
 
+/// Where the records of the fault sites live.
+pub(crate) enum Sites {
+    /// In the memory of this process, at addresses that stay put.
+    Memory(#[allow(clippy::vec_box)] Vec<Box<FaultSite>>),
+    /// As data of an object file, defined by the caller after translation.
+    Object(Vec<(DataId, FaultSite)>),
+}
+
 /// What the translation of one function reads from the module around it.
-pub(crate) struct Env<'a> {
-    pub module: &'a mut JITModule,
+pub(crate) struct Env<'a, M: Module> {
+    pub module: &'a mut M,
     pub functions: &'a BTreeMap<String, FuncId>,
     pub data: &'a BTreeMap<String, DataId>,
     pub imports: &'a Imports,
-    #[allow(clippy::vec_box)] // The addresses compiled code holds must stay put.
-    pub sites: &'a mut Vec<Box<FaultSite>>,
+    pub sites: &'a mut Sites,
     pub locate: &'a dyn Fn(mote_ir::Loc) -> String,
     pub config: TargetFrontendConfig,
 }
@@ -89,8 +95,8 @@ pub(crate) fn intrinsic_symbol(intrinsic: Intrinsic) -> &'static str {
 }
 
 /// Fills `func` with the translation of `f`.
-pub(crate) fn translate(
-    env: &mut Env<'_>,
+pub(crate) fn translate<M: Module>(
+    env: &mut Env<'_, M>,
     f: &Function,
     func: &mut ir::Function,
     context: &mut FunctionBuilderContext,
@@ -110,8 +116,8 @@ pub(crate) fn translate(
     t.run();
 }
 
-struct Translator<'a, 'b> {
-    env: &'a mut Env<'b>,
+struct Translator<'a, 'b, M: Module> {
+    env: &'a mut Env<'b, M>,
     f: &'a Function,
     b: FunctionBuilder<'a>,
     pointer: types::Type,
@@ -121,7 +127,7 @@ struct Translator<'a, 'b> {
     refs: BTreeMap<FuncId, ir::FuncRef>,
 }
 
-impl Translator<'_, '_> {
+impl<M: Module> Translator<'_, '_, M> {
     fn run(mut self) {
         let f = self.f;
         for block in &f.blocks {
@@ -570,14 +576,33 @@ impl Translator<'_, '_> {
 
     fn fault(&mut self, id: mote_ir::InstId, kind: FaultKind, operands: &[ValueId]) {
         let loc = self.f.inst(id).loc.map(|l| self.f.locs[l.index()]);
-        let site = Box::new(FaultSite {
+        let site = FaultSite {
             function: self.f.name.clone(),
             kind,
             location: loc.map(|l| (self.env.locate)(l)),
-        });
-        let address = &*site as *const FaultSite as usize;
-        self.env.sites.push(site);
-        let site = self.b.ins().iconst(self.pointer, address as i64);
+        };
+        let site = match &mut *self.env.sites {
+            Sites::Memory(sites) => {
+                let site = Box::new(site);
+                let address = &*site as *const FaultSite as usize;
+                sites.push(site);
+                self.b.ins().iconst(self.pointer, address as i64)
+            }
+            Sites::Object(sites) => {
+                let name = format!(".fault{}", sites.len());
+                let id = match self
+                    .env
+                    .module
+                    .declare_data(&name, Linkage::Local, false, false)
+                {
+                    Ok(id) => id,
+                    Err(error) => ice!("declaring `{name}` failed: {error}"),
+                };
+                sites.push((id, site));
+                let value = self.env.module.declare_data_in_func(id, self.b.func);
+                self.b.ins().symbol_value(self.pointer, value)
+            }
+        };
         let mut passed = Vec::with_capacity(2);
         for &operand in operands.iter().take(2) {
             passed.push(self.fault_operand(operand));

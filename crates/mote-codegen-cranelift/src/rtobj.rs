@@ -1,0 +1,710 @@
+//! The runtime of a built program, written as Cranelift functions.
+//!
+//! The functions have the names and signatures of the ones the JIT registers
+//! (`runtime`), so compiled code calls them the same way. They reach the
+//! operating system through the kernel32 functions on Windows and through
+//! system calls on Linux.
+
+use cranelift_codegen::Context;
+use cranelift_codegen::ir::condcodes::IntCC;
+use cranelift_codegen::ir::{
+    self, AbiParam, BlockArg, InstBuilder, MemFlagsData, StackSlotData, StackSlotKind, TrapCode,
+    UserFuncName, Value, types,
+};
+use cranelift_codegen::isa::{CallConv, TargetFrontendConfig};
+use cranelift_frontend::{FunctionBuilder, FunctionBuilderContext};
+use cranelift_module::{FuncId, Linkage, Module, ModuleReloc, ModuleRelocTarget};
+use mote_ir::Intrinsic;
+
+use crate::error::CodegenError;
+use crate::jit::compile_error;
+use crate::runtime::FAULT_STATUS;
+use crate::translate::{clif_signature, intrinsic_symbol};
+
+/// The operating system the runtime talks to.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum System {
+    Windows,
+    Linux,
+}
+
+/// The symbol of the function a built program starts in.
+pub(crate) fn entry_symbol(system: System) -> &'static str {
+    match system {
+        System::Windows => "mote_start",
+        System::Linux => "_start",
+    }
+}
+
+const EBADF: i64 = 9;
+const EIO: i64 = 5;
+const EINVAL: i64 = 22;
+
+/// The Linux system call numbers of x86_64.
+const SYS_WRITE: i64 = 1;
+const SYS_EXIT_GROUP: i64 = 231;
+
+/// The largest count handed to one `WriteFile`.
+const WRITE_CHUNK: i64 = 1 << 30;
+
+/// Where a function is declared and with which signature.
+struct Decl {
+    id: FuncId,
+    sig: ir::Signature,
+}
+
+/// What the generated functions know about the target.
+struct Cx {
+    pointer: ir::Type,
+    call_conv: CallConv,
+    config: TargetFrontendConfig,
+}
+
+impl Cx {
+    fn sig(&self, params: &[ir::Type], returns: &[ir::Type]) -> ir::Signature {
+        let mut sig = ir::Signature::new(self.call_conv);
+        sig.params = params.iter().map(|&t| AbiParam::new(t)).collect();
+        sig.returns = returns.iter().map(|&t| AbiParam::new(t)).collect();
+        sig
+    }
+}
+
+/// Defines the whole runtime in `module`, which gives its symbols.
+///
+/// `main` is the symbol of the function the program starts in.
+pub(crate) fn define_runtime<M: Module>(
+    module: &mut M,
+    config: TargetFrontendConfig,
+    call_conv: CallConv,
+    system: System,
+    main: &str,
+) -> Result<(), CodegenError> {
+    let cx = Cx {
+        pointer: config.pointer_type(),
+        call_conv,
+        config,
+    };
+    let (i64t, ptr) = (types::I64, cx.pointer);
+    let declare = |module: &mut M, name: &str, linkage, sig: ir::Signature| {
+        let id = module
+            .declare_function(name, linkage, &sig)
+            .map_err(|e| compile_error(name, &e))?;
+        Ok::<Decl, CodegenError>(Decl { id, sig })
+    };
+    let intrinsic = |i: Intrinsic| clif_signature(&i.signature(), ptr, call_conv);
+
+    let write = declare(
+        module,
+        intrinsic_symbol(Intrinsic::SysWrite),
+        Linkage::Export,
+        intrinsic(Intrinsic::SysWrite),
+    )?;
+    let exit = declare(
+        module,
+        intrinsic_symbol(Intrinsic::SysExit),
+        Linkage::Export,
+        intrinsic(Intrinsic::SysExit),
+    )?;
+    let fault = declare(
+        module,
+        "mote_fault",
+        Linkage::Export,
+        cx.sig(&[ptr, i64t, i64t], &[]),
+    )?;
+    let memcpy = declare(
+        module,
+        "mote_memcpy",
+        Linkage::Export,
+        cx.sig(&[ptr, ptr, i64t], &[ptr]),
+    )?;
+    let divrem = declare(
+        module,
+        "mote_int128_divrem",
+        Linkage::Export,
+        cx.sig(&[i64t, i64t, i64t, i64t, i64t, ptr], &[]),
+    )?;
+    let start = declare(module, "mote_start", Linkage::Export, cx.sig(&[], &[]))?;
+    let main = declare(module, main, Linkage::Import, cx.sig(&[], &[]))?;
+
+    match system {
+        System::Windows => define_windows(module, &cx, &write, &exit)?,
+        System::Linux => define_linux(module, &cx, &write, &exit)?,
+    }
+    define_fault(module, &cx, &fault, &write, &exit)?;
+    define_memcpy(module, &cx, &memcpy)?;
+    define_divrem(module, &cx, &divrem)?;
+    define_start(module, &cx, &start, &main, &exit)?;
+    Ok(())
+}
+
+/// Builds one function from `body`, which fills the entry block.
+fn define<M: Module>(
+    module: &mut M,
+    cx: &Cx,
+    decl: &Decl,
+    body: impl FnOnce(&mut FunctionBuilder<'_>, &mut M, ir::Block),
+) -> Result<(), CodegenError> {
+    let mut context = Context::new();
+    context.func = ir::Function::with_name_signature(
+        UserFuncName::user(0, decl.id.as_u32()),
+        decl.sig.clone(),
+    );
+    let mut builder_context = FunctionBuilderContext::new();
+    let mut builder = FunctionBuilder::new(&mut context.func, &mut builder_context);
+    let entry = builder.create_block();
+    builder.append_block_params_for_function_params(entry);
+    builder.switch_to_block(entry);
+    body(&mut builder, module, entry);
+    builder.seal_all_blocks();
+    builder.finalize(cx.config);
+    module
+        .define_function(decl.id, &mut context)
+        .map_err(|e| compile_error("the runtime", &e))
+}
+
+fn func_ref<M: Module>(b: &mut FunctionBuilder<'_>, module: &mut M, id: FuncId) -> ir::FuncRef {
+    module.declare_func_in_func(id, b.func)
+}
+
+fn flags() -> MemFlagsData {
+    MemFlagsData::trusted()
+}
+
+fn int(b: &mut FunctionBuilder<'_>, ty: ir::Type, value: i64) -> Value {
+    b.ins().iconst(ty, value)
+}
+
+fn slot(b: &mut FunctionBuilder<'_>, size: u32) -> ir::StackSlot {
+    b.create_sized_stack_slot(StackSlotData::new(StackSlotKind::ExplicitSlot, size, 4))
+}
+
+fn value_arg(v: Value) -> BlockArg {
+    BlockArg::Value(v)
+}
+
+/// The system functions on Windows: write and exit through kernel32.
+fn define_windows<M: Module>(
+    module: &mut M,
+    cx: &Cx,
+    write: &Decl,
+    exit: &Decl,
+) -> Result<(), CodegenError> {
+    let (i64t, i32t, ptr) = (types::I64, types::I32, cx.pointer);
+    let mut import = |name: &str, sig: ir::Signature| {
+        module
+            .declare_function(name, Linkage::Import, &sig)
+            .map_err(|e| compile_error(name, &e))
+    };
+    let get_std_handle = import("GetStdHandle", cx.sig(&[i32t], &[i64t]))?;
+    let write_file = import("WriteFile", cx.sig(&[i64t, ptr, i32t, ptr, ptr], &[i32t]))?;
+    let exit_process = import("ExitProcess", cx.sig(&[i32t], &[]))?;
+
+    define(module, cx, exit, |b, m, entry| {
+        let code = b.block_params(entry)[0];
+        let code = b.ins().ireduce(i32t, code);
+        let target = func_ref(b, m, exit_process);
+        b.ins().call(target, &[code]);
+        b.ins().trap(TrapCode::unwrap_user(1));
+    })?;
+
+    define(module, cx, write, |b, m, entry| {
+        let (fd, length, data) = {
+            let p = b.block_params(entry);
+            (p[0], p[1], p[2])
+        };
+        let invalid = b.create_block();
+        let empty = b.create_block();
+        let check_fd = b.create_block();
+        let bad_fd = b.create_block();
+        let go = b.create_block();
+        let failed = b.create_block();
+        let done = b.create_block();
+        let result = b.append_block_param(done, i64t);
+
+        let negative = b.ins().icmp_imm_s(IntCC::SignedLessThan, length, 0);
+        let not_negative = b.create_block();
+        b.ins().brif(negative, invalid, &[], not_negative, &[]);
+        b.switch_to_block(invalid);
+        let v = int(b, i64t, -EINVAL);
+        b.ins().jump(done, &[value_arg(v)]);
+
+        b.switch_to_block(not_negative);
+        let zero = b.ins().icmp_imm_s(IntCC::Equal, length, 0);
+        b.ins().brif(zero, empty, &[], check_fd, &[]);
+        b.switch_to_block(empty);
+        let v = int(b, i64t, 0);
+        b.ins().jump(done, &[value_arg(v)]);
+
+        b.switch_to_block(check_fd);
+        let fd_less = b.ins().iadd_imm_s(fd, -1);
+        let known = b
+            .ins()
+            .icmp_imm_s(IntCC::UnsignedLessThanOrEqual, fd_less, 1);
+        b.ins().brif(known, go, &[], bad_fd, &[]);
+        b.switch_to_block(bad_fd);
+        let v = int(b, i64t, -EBADF);
+        b.ins().jump(done, &[value_arg(v)]);
+
+        b.switch_to_block(go);
+        // The standard handles are numbered -11 for output and -12 for error.
+        let negated = b.ins().ineg(fd);
+        let id = b.ins().iadd_imm_s(negated, -10);
+        let id = b.ins().ireduce(i32t, id);
+        let get = func_ref(b, m, get_std_handle);
+        let call = b.ins().call(get, &[id]);
+        let handle = b.inst_results(call)[0];
+        let written = slot(b, 8);
+        let written_at = b.ins().stack_addr(ptr, written, 0);
+        let cap = int(b, i64t, WRITE_CHUNK);
+        let over = b.ins().icmp(IntCC::UnsignedGreaterThan, length, cap);
+        let count = b.ins().select(over, cap, length);
+        let count = b.ins().ireduce(i32t, count);
+        let null = int(b, ptr, 0);
+        let put = func_ref(b, m, write_file);
+        let call = b.ins().call(put, &[handle, data, count, written_at, null]);
+        let ok = b.inst_results(call)[0];
+        let ok = b.ins().icmp_imm_s(IntCC::NotEqual, ok, 0);
+        let succeeded = b.create_block();
+        b.ins().brif(ok, succeeded, &[], failed, &[]);
+        b.switch_to_block(succeeded);
+        let n = b.ins().load(i32t, flags(), written_at, 0);
+        let n = b.ins().uextend(i64t, n);
+        b.ins().jump(done, &[value_arg(n)]);
+        b.switch_to_block(failed);
+        let v = int(b, i64t, -EIO);
+        b.ins().jump(done, &[value_arg(v)]);
+
+        b.switch_to_block(done);
+        b.ins().return_(&[result]);
+    })
+}
+
+/// The system functions on Linux: write and exit through system calls.
+fn define_linux<M: Module>(
+    module: &mut M,
+    cx: &Cx,
+    write: &Decl,
+    exit: &Decl,
+) -> Result<(), CodegenError> {
+    let i64t = types::I64;
+    let syscall3 = module
+        .declare_function(
+            "mote_syscall3",
+            Linkage::Export,
+            &cx.sig(&[i64t, i64t, i64t, i64t], &[i64t]),
+        )
+        .map_err(|e| compile_error("mote_syscall3", &e))?;
+    // mov rax, rdi; mov rdi, rsi; mov rsi, rdx; mov rdx, rcx; syscall; ret
+    const SYSCALL3: [u8; 15] = [
+        0x48, 0x89, 0xF8, 0x48, 0x89, 0xF7, 0x48, 0x89, 0xD6, 0x48, 0x89, 0xCA, 0x0F, 0x05, 0xC3,
+    ];
+    module
+        .define_function_bytes(syscall3, 16, &SYSCALL3, &[])
+        .map_err(|e| compile_error("mote_syscall3", &e))?;
+    let start = module
+        .declare_function("_start", Linkage::Export, &cx.sig(&[], &[]))
+        .map_err(|e| compile_error("_start", &e))?;
+    let mote_start = module
+        .declare_function("mote_start", Linkage::Export, &cx.sig(&[], &[]))
+        .map_err(|e| compile_error("mote_start", &e))?;
+    // xor ebp, ebp; and rsp, -16; call mote_start; ud2
+    const START: [u8; 13] = [
+        0x31, 0xED, 0x48, 0x83, 0xE4, 0xF0, 0xE8, 0, 0, 0, 0, 0x0F, 0x0B,
+    ];
+    let relocs = [ModuleReloc {
+        offset: 7,
+        kind: cranelift_codegen::binemit::Reloc::X86CallPCRel4,
+        name: ModuleRelocTarget::user(0, mote_start.as_u32()),
+        addend: -4,
+    }];
+    module
+        .define_function_bytes(start, 16, &START, &relocs)
+        .map_err(|e| compile_error("_start", &e))?;
+
+    define(module, cx, exit, |b, m, entry| {
+        let code = b.block_params(entry)[0];
+        let number = int(b, i64t, SYS_EXIT_GROUP);
+        let zero = int(b, i64t, 0);
+        let call = func_ref(b, m, syscall3);
+        b.ins().call(call, &[number, code, zero, zero]);
+        b.ins().trap(TrapCode::unwrap_user(1));
+    })?;
+
+    define(module, cx, write, |b, m, entry| {
+        let (fd, length, data) = {
+            let p = b.block_params(entry);
+            (p[0], p[1], p[2])
+        };
+        let invalid = b.create_block();
+        let not_negative = b.create_block();
+        let empty = b.create_block();
+        let check_fd = b.create_block();
+        let bad_fd = b.create_block();
+        let go = b.create_block();
+        let done = b.create_block();
+        let result = b.append_block_param(done, i64t);
+
+        let negative = b.ins().icmp_imm_s(IntCC::SignedLessThan, length, 0);
+        b.ins().brif(negative, invalid, &[], not_negative, &[]);
+        b.switch_to_block(invalid);
+        let v = int(b, i64t, -EINVAL);
+        b.ins().jump(done, &[value_arg(v)]);
+
+        b.switch_to_block(not_negative);
+        let zero = b.ins().icmp_imm_s(IntCC::Equal, length, 0);
+        b.ins().brif(zero, empty, &[], check_fd, &[]);
+        b.switch_to_block(empty);
+        let v = int(b, i64t, 0);
+        b.ins().jump(done, &[value_arg(v)]);
+
+        b.switch_to_block(check_fd);
+        let fd_less = b.ins().iadd_imm_s(fd, -1);
+        let known = b
+            .ins()
+            .icmp_imm_s(IntCC::UnsignedLessThanOrEqual, fd_less, 1);
+        b.ins().brif(known, go, &[], bad_fd, &[]);
+        b.switch_to_block(bad_fd);
+        let v = int(b, i64t, -EBADF);
+        b.ins().jump(done, &[value_arg(v)]);
+
+        b.switch_to_block(go);
+        let number = int(b, i64t, SYS_WRITE);
+        let call = func_ref(b, m, syscall3);
+        let call = b.ins().call(call, &[number, fd, data, length]);
+        let n = b.inst_results(call)[0];
+        b.ins().jump(done, &[value_arg(n)]);
+
+        b.switch_to_block(done);
+        b.ins().return_(&[result]);
+    })?;
+    Ok(())
+}
+
+/// `mote_fault(site, first, second)`: writes the report and ends the process.
+///
+/// A site is three words (whether a number goes between the two texts, the
+/// length of the first text, the length of the second) and then the texts.
+fn define_fault<M: Module>(
+    module: &mut M,
+    cx: &Cx,
+    fault: &Decl,
+    write: &Decl,
+    exit: &Decl,
+) -> Result<(), CodegenError> {
+    let (i64t, ptr) = (types::I64, cx.pointer);
+    let (write_id, exit_id) = (write.id, exit.id);
+    define(module, cx, fault, |b, m, entry| {
+        let (site, first) = {
+            let p = b.block_params(entry);
+            (p[0], p[1])
+        };
+        let write = func_ref(b, m, write_id);
+        let exit = func_ref(b, m, exit_id);
+        let has_number = b.ins().load(i64t, flags(), site, 0);
+        let head_length = b.ins().load(i64t, flags(), site, 8);
+        let tail_length = b.ins().load(i64t, flags(), site, 16);
+        let head = b.ins().iadd_imm_s(site, 24);
+        let tail = b.ins().iadd(head, head_length);
+        let stderr = int(b, i64t, 2);
+        b.ins().call(write, &[stderr, head_length, head]);
+
+        let number = b.create_block();
+        let after = b.create_block();
+        let digits = b.create_block();
+        let pos = b.append_block_param(digits, i64t);
+        let rest = b.append_block_param(digits, i64t);
+        let print = b.create_block();
+        let print_pos = b.append_block_param(print, i64t);
+        let has = b.ins().icmp_imm_s(IntCC::NotEqual, has_number, 0);
+        b.ins().brif(has, number, &[], after, &[]);
+
+        // The number is written backwards into a buffer, at least one digit.
+        let buffer = slot(b, 32);
+        b.switch_to_block(number);
+        let end = int(b, i64t, 24);
+        b.ins().jump(digits, &[value_arg(end), value_arg(first)]);
+        b.switch_to_block(digits);
+        let quotient = b.ins().udiv_imm_u(rest, 10);
+        let tens = b.ins().imul_imm_u(quotient, 10);
+        let digit = b.ins().isub(rest, tens);
+        let digit = b.ins().iadd_imm_s(digit, i64::from(b'0'));
+        let digit = b.ins().ireduce(types::I8, digit);
+        let new_pos = b.ins().iadd_imm_s(pos, -1);
+        let base = b.ins().stack_addr(ptr, buffer, 0);
+        let at = b.ins().iadd(base, new_pos);
+        b.ins().store(flags(), digit, at, 0);
+        let more = b.ins().icmp_imm_s(IntCC::NotEqual, quotient, 0);
+        b.ins().brif(
+            more,
+            digits,
+            &[value_arg(new_pos), value_arg(quotient)],
+            print,
+            &[value_arg(new_pos)],
+        );
+        b.switch_to_block(print);
+        let base = b.ins().stack_addr(ptr, buffer, 0);
+        let at = b.ins().iadd(base, print_pos);
+        let end = int(b, i64t, 24);
+        let count = b.ins().isub(end, print_pos);
+        let stderr = int(b, i64t, 2);
+        b.ins().call(write, &[stderr, count, at]);
+        b.ins().jump(after, &[]);
+
+        b.switch_to_block(after);
+        let stderr = int(b, i64t, 2);
+        b.ins().call(write, &[stderr, tail_length, tail]);
+        let status = int(b, i64t, i64::from(FAULT_STATUS));
+        b.ins().call(exit, &[status]);
+        b.ins().trap(TrapCode::unwrap_user(1));
+    })
+}
+
+/// `mote_memcpy(dst, src, length)`: copies bytes and gives `dst`.
+fn define_memcpy<M: Module>(module: &mut M, cx: &Cx, memcpy: &Decl) -> Result<(), CodegenError> {
+    let i64t = types::I64;
+    define(module, cx, memcpy, |b, _, entry| {
+        let (dst, src, length) = {
+            let p = b.block_params(entry);
+            (p[0], p[1], p[2])
+        };
+        let head = b.create_block();
+        let index = b.append_block_param(head, i64t);
+        let body = b.create_block();
+        let done = b.create_block();
+        let zero = int(b, i64t, 0);
+        b.ins().jump(head, &[value_arg(zero)]);
+        b.switch_to_block(head);
+        let below = b.ins().icmp(IntCC::UnsignedLessThan, index, length);
+        b.ins().brif(below, body, &[], done, &[]);
+        b.switch_to_block(body);
+        let from = b.ins().iadd(src, index);
+        let to = b.ins().iadd(dst, index);
+        let byte = b.ins().load(types::I8, flags(), from, 0);
+        b.ins().store(flags(), byte, to, 0);
+        let next = b.ins().iadd_imm_s(index, 1);
+        b.ins().jump(head, &[value_arg(next)]);
+        b.switch_to_block(done);
+        b.ins().return_(&[dst]);
+    })
+}
+
+/// `mote_int128_divrem(op, a_low, a_high, b_low, b_high, out)`.
+///
+/// Binary long division: one quotient bit per round, 128 rounds.
+fn define_divrem<M: Module>(module: &mut M, cx: &Cx, divrem: &Decl) -> Result<(), CodegenError> {
+    let (i64t, i128t) = (types::I64, types::I128);
+    define(module, cx, divrem, |b, _, entry| {
+        let p = b.block_params(entry).to_vec();
+        let (op, out) = (p[0], p[5]);
+        let a = b.ins().iconcat(p[1], p[2]);
+        let divisor = b.ins().iconcat(p[3], p[4]);
+
+        // Signed operations (0 and 2) divide the magnitudes.
+        let low = b.ins().band_imm_u(op, 1);
+        let signed = b.ins().icmp_imm_s(IntCC::Equal, low, 0);
+        let a_negative = b.ins().icmp_imm_s(IntCC::SignedLessThan, a, 0);
+        let b_negative = b.ins().icmp_imm_s(IntCC::SignedLessThan, divisor, 0);
+        let a_negative = b.ins().band(a_negative, signed);
+        let b_negative = b.ins().band(b_negative, signed);
+        let a_neg = b.ins().ineg(a);
+        let b_neg = b.ins().ineg(divisor);
+        let ua = b.ins().select(a_negative, a_neg, a);
+        let ub = b.ins().select(b_negative, b_neg, divisor);
+
+        let head = b.create_block();
+        let round = b.append_block_param(head, i64t);
+        let quotient = b.append_block_param(head, i128t);
+        let remainder = b.append_block_param(head, i128t);
+        let body = b.create_block();
+        let finish = b.create_block();
+        let zero = int(b, i64t, 0);
+        let zero128 = b.ins().uextend(i128t, zero);
+        b.ins().jump(
+            head,
+            &[value_arg(zero), value_arg(zero128), value_arg(zero128)],
+        );
+
+        b.switch_to_block(head);
+        let more = b.ins().icmp_imm_s(IntCC::UnsignedLessThan, round, 128);
+        b.ins().brif(more, body, &[], finish, &[]);
+
+        b.switch_to_block(body);
+        let from_top = b.ins().ineg(round);
+        let shift = b.ins().iadd_imm_s(from_top, 127);
+        let moved = b.ins().ushr(ua, shift);
+        let bit = b.ins().band_imm_u(moved, 1);
+        let carry = b.ins().ushr_imm_u(remainder, 127);
+        let shifted = b.ins().ishl_imm_u(remainder, 1);
+        let next = b.ins().bor(shifted, bit);
+        let at_least = b.ins().icmp(IntCC::UnsignedGreaterThanOrEqual, next, ub);
+        let carried = b.ins().icmp_imm_s(IntCC::NotEqual, carry, 0);
+        let takes = b.ins().bor(at_least, carried);
+        let reduced = b.ins().isub(next, ub);
+        let new_remainder = b.ins().select(takes, reduced, next);
+        let doubled = b.ins().ishl_imm_u(quotient, 1);
+        let with_bit = b.ins().bor_imm_u(doubled, 1);
+        let new_quotient = b.ins().select(takes, with_bit, doubled);
+        let next_round = b.ins().iadd_imm_s(round, 1);
+        b.ins().jump(
+            head,
+            &[
+                value_arg(next_round),
+                value_arg(new_quotient),
+                value_arg(new_remainder),
+            ],
+        );
+
+        b.switch_to_block(finish);
+        let is_rem = b.ins().icmp_imm_s(IntCC::UnsignedGreaterThanOrEqual, op, 2);
+        let magnitude = b.ins().select(is_rem, remainder, quotient);
+        let differ = b.ins().bxor(a_negative, b_negative);
+        let negate = b.ins().select(is_rem, a_negative, differ);
+        let negated = b.ins().ineg(magnitude);
+        let result = b.ins().select(negate, negated, magnitude);
+        // A zero divisor gives the dividend for a signed division and zero
+        // for every other operation.
+        let div_by_zero = b.ins().icmp_imm_s(IntCC::Equal, divisor, 0);
+        let is_signed_div = b.ins().icmp_imm_s(IntCC::Equal, op, 0);
+        let zero_result = b.ins().select(is_signed_div, a, zero128);
+        let result = b.ins().select(div_by_zero, zero_result, result);
+        let (result_low, result_high) = b.ins().isplit(result);
+        b.ins().store(flags(), result_low, out, 0);
+        b.ins().store(flags(), result_high, out, 8);
+        b.ins().return_(&[]);
+    })
+}
+
+/// `mote_start()`: runs the program and ends the process with status 0.
+fn define_start<M: Module>(
+    module: &mut M,
+    cx: &Cx,
+    start: &Decl,
+    main: &Decl,
+    exit: &Decl,
+) -> Result<(), CodegenError> {
+    let (main_id, exit_id) = (main.id, exit.id);
+    define(module, cx, start, |b, m, _| {
+        let main = func_ref(b, m, main_id);
+        let exit = func_ref(b, m, exit_id);
+        b.ins().call(main, &[]);
+        let status = int(b, types::I64, 0);
+        b.ins().call(exit, &[status]);
+        b.ins().trap(TrapCode::unwrap_user(1));
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use cranelift_codegen::isa::CallConv;
+    use cranelift_module::{Linkage, Module};
+
+    use super::*;
+    use crate::jit::new_module;
+
+    /// Defines one runtime function in a JIT module and gives its address.
+    fn jit(
+        name: &str,
+        params: &[ir::Type],
+        returns: &[ir::Type],
+        define_it: fn(&mut cranelift_jit::JITModule, &Cx, &Decl) -> Result<(), CodegenError>,
+    ) -> (cranelift_jit::JITModule, usize) {
+        let mut module = new_module().expect("the JIT module is made");
+        let config = module.isa().frontend_config();
+        let call_conv: CallConv = module.isa().default_call_conv();
+        let cx = Cx {
+            pointer: config.pointer_type(),
+            call_conv,
+            config,
+        };
+        let sig = cx.sig(params, returns);
+        let id = module
+            .declare_function(name, Linkage::Export, &sig)
+            .expect("the function is declared");
+        define_it(&mut module, &cx, &Decl { id, sig }).expect("the function is defined");
+        module
+            .finalize_definitions()
+            .expect("the module is finalized");
+        let address = module.get_finalized_function(id) as usize;
+        (module, address)
+    }
+
+    type Divrem = extern "C" fn(u64, u64, u64, u64, u64, *mut u64);
+
+    fn divrem(op: u64, a: i128, b: i128, function: Divrem) -> i128 {
+        let mut out = [0u64; 2];
+        function(
+            op,
+            a as u64,
+            (a >> 64) as u64,
+            b as u64,
+            (b >> 64) as u64,
+            out.as_mut_ptr(),
+        );
+        (i128::from(out[1]) << 64) | i128::from(out[0])
+    }
+
+    #[test]
+    #[allow(unsafe_code)] // Calls the code the test compiled.
+    fn division_of_128_bit_integers_matches_the_machine() {
+        let i64t = types::I64;
+        let (_module, address) = jit(
+            "divrem",
+            &[i64t, i64t, i64t, i64t, i64t, i64t],
+            &[],
+            define_divrem,
+        );
+        // SAFETY: the address is the finalized function with this signature.
+        let function: Divrem = unsafe { std::mem::transmute(address) };
+        let values: [i128; 12] = [
+            0,
+            1,
+            -1,
+            7,
+            -7,
+            1 << 64,
+            -(1 << 64) - 5,
+            i128::MAX,
+            i128::MIN,
+            i128::MIN + 1,
+            0x1234_5678_9abc_def0_1122_3344_5566_7788,
+            -0x0fed_cba9_8765_4321_0123_4567_89ab_cdef,
+        ];
+        for &a in &values {
+            for &b in &values {
+                let (ua, ub) = (a as u128, b as u128);
+                let expected = [
+                    a.checked_div(b)
+                        .unwrap_or(if b == 0 { a } else { i128::MIN }),
+                    ua.checked_div(ub).unwrap_or(0) as i128,
+                    a.checked_rem(b).unwrap_or(0),
+                    ua.checked_rem(ub).unwrap_or(0) as i128,
+                ];
+                for (op, want) in expected.into_iter().enumerate() {
+                    assert_eq!(divrem(op as u64, a, b, function), want, "op {op}: {a} {b}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    #[allow(unsafe_code)] // Calls the code the test compiled.
+    fn copying_moves_every_byte() {
+        let (_module, address) = jit(
+            "copy",
+            &[types::I64, types::I64, types::I64],
+            &[types::I64],
+            define_memcpy,
+        );
+        // SAFETY: the address is the finalized function with this signature.
+        let copy: extern "C" fn(*mut u8, *const u8, usize) -> *mut u8 =
+            unsafe { std::mem::transmute(address) };
+        let from: Vec<u8> = (0..200).map(|i| i as u8).collect();
+        for length in [0, 1, 7, 8, 9, 199, 200] {
+            let mut to = vec![0xAAu8; 200];
+            let returned = copy(to.as_mut_ptr(), from.as_ptr(), length);
+            assert_eq!(returned, to.as_mut_ptr());
+            assert_eq!(&to[..length], &from[..length]);
+            assert!(to[length..].iter().all(|&b| b == 0xAA));
+        }
+    }
+}
