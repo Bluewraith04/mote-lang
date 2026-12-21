@@ -39,12 +39,13 @@ struct Printer<'a> {
 fn ty_name(ty: Type) -> String {
     match ty {
         Type::Agg(id) => format!("a{}", id.0),
+        Type::Vec(lane, lanes) => format!("{}x{lanes}", lane.name()),
         other => scalar_name(other).unwrap_or("?").to_string(),
     }
 }
 
 fn rets_text(sig: &Signature) -> String {
-    match (sig.rets.as_slice(), sig.noreturn) {
+    let text = match (sig.rets.as_slice(), sig.noreturn) {
         (_, true) => "noreturn".to_string(),
         ([], false) => "()".to_string(),
         ([one], false) => ty_name(*one),
@@ -52,6 +53,10 @@ fn rets_text(sig: &Signature) -> String {
             let list: Vec<String> = many.iter().map(|t| ty_name(*t)).collect();
             format!("({})", list.join(", "))
         }
+    };
+    match sig.memory_ret {
+        Some((size, align)) => format!("{text} memory({size}, {align})"),
+        None => text,
     }
 }
 
@@ -82,12 +87,14 @@ impl Printer<'_> {
     fn function(&mut self) {
         let f = self.f;
         let header = format!(
-            "func @{}({}) -> {} level={} ptr={} {{",
+            "func @{}({}) -> {} level={} ptr={}{}{} {{",
             f.name,
             types_text(&f.sig.params),
             rets_text(&f.sig),
             f.level,
-            f.pointer_bits
+            f.pointer_bits,
+            if f.suspends { " suspends" } else { "" },
+            if f.abi_lowered { " abi" } else { "" }
         );
         self.line(&header);
         for (at, agg) in f.aggs.iter().enumerate() {
@@ -267,11 +274,12 @@ impl Printer<'_> {
             } => format!("variant_field {}, {variant}, {index}", v(agg)),
             Op::Call { callee, args } => match callee {
                 Callee::Direct(target) => format!(
-                    "call @{}({}) : ({}) -> {}",
+                    "call @{}({}) : ({}) -> {}{}",
                     target.name,
                     self.values(args),
                     types_text(&target.sig.params),
-                    rets_text(&target.sig)
+                    rets_text(&target.sig),
+                    if target.suspends { " suspends" } else { "" }
                 ),
                 Callee::Intrinsic(i) => format!("call {}({})", i.name(), self.values(args)),
             },

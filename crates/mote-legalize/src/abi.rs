@@ -1,43 +1,42 @@
-//! Aggregates that live in memory cross calls by address.
+//! The calling convention: a result by address becomes a leading parameter.
+
+use std::collections::BTreeMap;
 
 use mote_ir::pass::{Pass, PassInfo};
-use mote_ir::{AggClass, BlockId, Callee, Function, InstId, Level, Op, Signature, Type, ValueId};
+use mote_ir::{BlockId, Callee, Function, InstId, Level, Op, Type, ValueId};
 
 use crate::emit::Emit;
 
-/// Parameters of a memory aggregate become addresses and a returned one is
-/// written through a leading address parameter.
+/// A function that returns the address of a value it owns writes the value
+/// through an address its caller gives; a caller gives a slot of its own.
 pub struct LowerAbi;
 
 impl Pass for LowerAbi {
     fn info(&self) -> PassInfo {
         PassInfo {
             name: "lower_abi",
-            input: Level::L1,
-            output: Level::L1,
+            input: Level::L2,
+            output: Level::L2,
         }
     }
 
     fn run(&self, f: &mut Function) {
-        let old_sig = f.sig.clone();
-        let sret = returns_memory(f, &old_sig);
-        let mut hoisted = Emit::new();
-        let mut prologue = Emit::new();
-
-        let mut params = Vec::new();
-        let sret_param = sret.then(|| f.new_value(Type::Ptr));
-        params.extend(sret_param);
-        for param in f.blocks[0].params.clone() {
-            if is_memory(f, f.ty(param)) {
-                let address = f.new_value(Type::Ptr);
-                params.push(address);
-                prologue.inst(f, Op::LoadAgg { ptr: address }, vec![param]);
-            } else {
-                params.push(param);
-            }
+        if f.abi_lowered {
+            mote_base::ice!("the ABI of `{}` is lowered twice", f.name);
         }
+        let mut hoisted = Emit::new();
+        let mut alias: BTreeMap<ValueId, ValueId> = BTreeMap::new();
 
-        let mut lists: Vec<Vec<InstId>> = Vec::new();
+        let result = f.sig.memory_ret;
+        let result_address = result.map(|_| {
+            let address = f.new_value(Type::Ptr);
+            f.blocks[0].params.insert(0, address);
+            f.sig.params.insert(0, Type::Ptr);
+            f.sig.rets.clear();
+            f.sig.memory_ret = None;
+            address
+        });
+
         for at in 0..f.blocks.len() {
             let block = BlockId(at as u32);
             let mut out = Emit::new();
@@ -48,49 +47,33 @@ impl Pass for LowerAbi {
                     Op::Call {
                         callee: Callee::Direct(mut callee),
                         mut args,
-                    } if abi_sig(f, &callee.sig) != callee.sig => {
-                        let result_slot = returns_memory(f, &callee.sig)
-                            .then(|| memory_slot(f, &mut hoisted, callee.sig.rets[0]));
-                        for (arg, ty) in args.iter_mut().zip(&callee.sig.params) {
-                            if is_memory(f, *ty) {
-                                let slot = memory_slot(f, &mut hoisted, *ty);
-                                out.op(
-                                    f,
-                                    Op::StoreAgg {
-                                        value: *arg,
-                                        ptr: slot,
-                                    },
-                                    &[],
-                                );
-                                *arg = slot;
-                            }
-                        }
-                        let old_results = f.insts[id.index()].results.clone();
-                        let new_sig = abi_sig(f, &callee.sig);
-                        callee.sig = new_sig;
-                        let mut after = Vec::new();
-                        if let Some(slot) = result_slot {
-                            args.insert(0, slot);
-                            after = old_results;
-                            f.insts[id.index()].results.clear();
-                        }
+                    } if callee.sig.memory_ret.is_some() => {
+                        let (size, align) = callee.sig.memory_ret.unwrap_or((0, 1));
+                        let slot = f.new_slot(size, align);
+                        let address = hoisted.one(f, Op::Slot(slot), Type::Ptr);
+                        args.insert(0, address);
+                        callee.sig.params.insert(0, Type::Ptr);
+                        callee.sig.rets.clear();
+                        callee.sig.memory_ret = None;
+                        let old = std::mem::take(&mut f.insts[id.index()].results);
+                        alias.insert(old[0], address);
                         f.insts[id.index()].op = Op::Call {
                             callee: Callee::Direct(callee),
                             args,
                         };
                         out.ids.push(id);
-                        if let Some(slot) = result_slot {
-                            out.inst(f, Op::LoadAgg { ptr: slot }, after);
-                        }
                     }
-                    Op::Ret(values) if sret => {
-                        let address =
-                            sret_param.unwrap_or_else(|| mote_base::ice!("no result address"));
+                    Op::Ret(values) if result.is_some() => {
+                        let (size, _) = result.unwrap_or((0, 1));
+                        let dst = result_address.unwrap_or_else(|| {
+                            mote_base::ice!("a result by address has no address")
+                        });
                         out.op(
                             f,
-                            Op::StoreAgg {
-                                value: values[0],
-                                ptr: address,
+                            Op::Memcpy {
+                                dst,
+                                src: values[0],
+                                size,
                             },
                             &[],
                         );
@@ -100,57 +83,24 @@ impl Pass for LowerAbi {
                     _ => out.ids.push(id),
                 }
             }
-            lists.push(out.ids);
-        }
-        let mut entry = hoisted.ids;
-        entry.extend(prologue.ids);
-        entry.extend(lists[0].iter().copied());
-        lists[0] = entry;
-        for (at, mut ids) in lists.into_iter().enumerate() {
+            let mut ids = out.ids;
+            if at == 0 {
+                let mut entry = std::mem::take(&mut hoisted.ids);
+                entry.extend(ids);
+                ids = entry;
+            }
             let term = ids.pop();
             let block = &mut f.blocks[at];
             block.insts = ids;
             block.term = term;
         }
-        f.blocks[0].params = params;
-        f.sig = abi_sig(f, &old_sig);
+        // Slots made for calls in later blocks are placed in the entry block.
+        if !hoisted.ids.is_empty() {
+            let mut entry = std::mem::take(&mut hoisted.ids);
+            entry.append(&mut f.blocks[0].insts);
+            f.blocks[0].insts = entry;
+        }
+        f.replace_uses(|v| alias.get(&v).copied().unwrap_or(v));
+        f.abi_lowered = true;
     }
-}
-
-fn is_memory(f: &Function, ty: Type) -> bool {
-    matches!(ty, Type::Agg(id) if f.agg(id).class == AggClass::Memory)
-}
-
-fn returns_memory(f: &Function, sig: &Signature) -> bool {
-    matches!(sig.rets.as_slice(), [ty] if is_memory(f, *ty))
-}
-
-/// The signature with memory aggregates passed by address.
-fn abi_sig(f: &Function, sig: &Signature) -> Signature {
-    let mut params: Vec<Type> = sig
-        .params
-        .iter()
-        .map(|&t| if is_memory(f, t) { Type::Ptr } else { t })
-        .collect();
-    let mut rets = sig.rets.clone();
-    if returns_memory(f, sig) {
-        params.insert(0, Type::Ptr);
-        rets.clear();
-    }
-    Signature {
-        params,
-        rets,
-        noreturn: sig.noreturn,
-    }
-}
-
-/// The address of a new slot that holds a value of the aggregate type.
-fn memory_slot(f: &mut Function, hoisted: &mut Emit, ty: Type) -> ValueId {
-    let Type::Agg(id) = ty else {
-        mote_base::ice!("a slot for a value that is not an aggregate");
-    };
-    let layout = f.agg(id);
-    let (size, align) = (layout.size, layout.align);
-    let slot = f.new_slot(size, align);
-    hoisted.one(f, Op::Slot(slot), Type::Ptr)
 }

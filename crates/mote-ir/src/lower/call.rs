@@ -73,6 +73,7 @@ impl Lowerer<'_, '_> {
                 let target = IrCallee::Direct(CalleeRef {
                     name: qualified_name(&map, def),
                     sig: ir_sig.clone(),
+                    suspends: false,
                 });
                 let results = self.b.emit(
                     Op::Call {

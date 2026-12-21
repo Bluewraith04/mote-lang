@@ -203,6 +203,7 @@ impl Lowerer<'_, '_> {
             params,
             rets,
             noreturn: sig.ret == Ty::Never,
+            memory_ret: None,
         }
     }
 

@@ -43,8 +43,52 @@ pub enum Type {
     F32,
     F64,
     Ptr,
+    /// A vector of two or more lanes.
+    Vec(Lane, u16),
     /// An aggregate of a layout; only at the levels L0 and L1.
     Agg(AggId),
+}
+
+/// The type of one lane of a vector.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum Lane {
+    I8,
+    I16,
+    I32,
+    I64,
+    F32,
+    F64,
+}
+
+impl Lane {
+    pub const ALL: [Lane; 6] = [
+        Lane::I8,
+        Lane::I16,
+        Lane::I32,
+        Lane::I64,
+        Lane::F32,
+        Lane::F64,
+    ];
+
+    pub fn size(self) -> u64 {
+        match self {
+            Lane::I8 => 1,
+            Lane::I16 => 2,
+            Lane::I32 | Lane::F32 => 4,
+            Lane::I64 | Lane::F64 => 8,
+        }
+    }
+
+    pub fn name(self) -> &'static str {
+        match self {
+            Lane::I8 => "i8",
+            Lane::I16 => "i16",
+            Lane::I32 => "i32",
+            Lane::I64 => "i64",
+            Lane::F32 => "f32",
+            Lane::F64 => "f64",
+        }
+    }
 }
 
 impl Type {
@@ -86,7 +130,7 @@ impl Type {
         matches!(self, Type::Agg(_))
     }
 
-    /// The size in bytes of a scalar; a pointer is `pointer_bits` wide.
+    /// The size in bytes of a scalar or vector; a pointer is `pointer_bits` wide.
     pub fn size(self, pointer_bits: u8) -> Option<u64> {
         match self {
             Type::I1 | Type::I8 => Some(1),
@@ -95,6 +139,7 @@ impl Type {
             Type::I64 | Type::F64 => Some(8),
             Type::I128 => Some(16),
             Type::Ptr => Some(u64::from(pointer_bits / 8)),
+            Type::Vec(lane, lanes) => Some(lane.size() * u64::from(lanes)),
             Type::Agg(_) => None,
         }
     }
@@ -215,6 +260,10 @@ pub struct Signature {
     pub rets: Vec<Type>,
     /// A call never returns.
     pub noreturn: bool,
+    /// The one result is the address of a value of this size and alignment
+    /// that the callee owns; the caller reads it. Gone once the ABI is
+    /// lowered.
+    pub memory_ret: Option<(u64, u64)>,
 }
 
 /// A function called by name, with the signature the call site assumes.
@@ -222,6 +271,8 @@ pub struct Signature {
 pub struct CalleeRef {
     pub name: String,
     pub sig: Signature,
+    /// The callee suspends; a call of it is a suspension point.
+    pub suspends: bool,
 }
 
 /// Operations a back end provides itself.
@@ -250,11 +301,13 @@ impl Intrinsic {
                 params: vec![Type::I64, Type::I64, Type::Ptr],
                 rets: vec![Type::I64],
                 noreturn: false,
+                memory_ret: None,
             },
             Intrinsic::SysExit => Signature {
                 params: vec![Type::I64],
                 rets: Vec::new(),
                 noreturn: true,
+                memory_ret: None,
             },
         }
     }
@@ -643,6 +696,10 @@ pub struct Function {
     pub insts: Vec<Inst>,
     /// The type of each value.
     pub values: Vec<Type>,
+    /// The function has suspension points; a function that does is refused at level L2.
+    pub suspends: bool,
+    /// The calling convention is lowered: no signature has a `memory_ret`.
+    pub abi_lowered: bool,
 }
 
 impl Function {
@@ -659,6 +716,8 @@ impl Function {
             blocks: Vec::new(),
             insts: Vec::new(),
             values: Vec::new(),
+            suspends: false,
+            abi_lowered: false,
         }
     }
 

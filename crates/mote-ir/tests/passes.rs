@@ -181,3 +181,23 @@ fn the_text_form_round_trips() {
         assert_eq!(print_function(&function(&printed)), printed);
     }
 }
+
+#[test]
+fn flags_and_vector_types_round_trip() {
+    let text = "
+func @f(i32x4, f64x2) -> ptr memory(16, 8) level=L1 ptr=32 suspends abi {
+  slot s0 size=16 align=8
+b0(%0: i32x4, %1: f64x2):
+  call @g(%0) : (i32x4) -> i64 suspends
+  %2: ptr = slot s0
+  ret %2
+}
+";
+    let f = function(text);
+    assert!(f.suspends && f.abi_lowered);
+    assert_eq!(f.sig.memory_ret, Some((16, 8)));
+    assert_eq!(
+        print_function(&function(&print_function(&f))),
+        print_function(&f)
+    );
+}

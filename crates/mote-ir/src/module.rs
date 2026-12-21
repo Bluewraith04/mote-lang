@@ -61,6 +61,17 @@ impl Module {
                             ),
                         })
                     }
+                    Some(callee) if callee.suspends != target.suspends => {
+                        errors.push(VerifyError {
+                            rule: Rule::Calls,
+                            function: function.name.clone(),
+                            block: None,
+                            message: format!(
+                                "the call of `{}` disagrees with it on suspending",
+                                target.name
+                            ),
+                        })
+                    }
                     Some(callee) if callee.level != function.level => errors.push(VerifyError {
                         rule: Rule::Level,
                         function: function.name.clone(),
@@ -93,5 +104,8 @@ fn same_signature(a: &Function, sa: &Signature, b: &Function, sb: &Signature) ->
                 (x, y) => x == y,
             })
     };
-    sa.noreturn == sb.noreturn && same(&sa.params, &sb.params) && same(&sa.rets, &sb.rets)
+    sa.noreturn == sb.noreturn
+        && sa.memory_ret == sb.memory_ret
+        && same(&sa.params, &sb.params)
+        && same(&sa.rets, &sb.rets)
 }

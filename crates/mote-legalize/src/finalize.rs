@@ -19,6 +19,9 @@ impl Pass for Finalize {
     }
 
     fn run(&self, f: &mut Function) {
+        if !f.abi_lowered {
+            mote_base::ice!("`{}` is finalized before its ABI is lowered", f.name);
+        }
         split_critical_edges(f);
         reorder(f);
         compact(f);

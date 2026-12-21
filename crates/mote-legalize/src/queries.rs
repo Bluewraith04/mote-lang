@@ -18,7 +18,7 @@ pub fn legalize(
     observe: impl FnMut(&'static str, &Function),
 ) -> Result<(), PassError> {
     debug_assert_eq!(f.level, Level::L1);
-    let passes: [&dyn Pass; 4] = [&Mem2Reg, &LowerAbi, &LowerAggregates, &Finalize];
+    let passes: [&dyn Pass; 4] = [&Mem2Reg, &LowerAggregates, &LowerAbi, &Finalize];
     run_pipeline(&passes, f, observe)
 }
 

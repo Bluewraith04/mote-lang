@@ -72,16 +72,7 @@ impl State<'_> {
         insts.append(&mut entry.insts);
         entry.insts = insts;
 
-        let sig = self.f.sig.clone();
-        self.f.sig = Signature {
-            params: sig
-                .params
-                .iter()
-                .flat_map(|&t| self.flat_types(t))
-                .collect(),
-            rets: sig.rets.iter().flat_map(|&t| self.flat_types(t)).collect(),
-            noreturn: sig.noreturn,
-        };
+        self.f.sig = self.flat_sig(&self.f.sig);
 
         let alias = std::mem::take(&mut self.alias);
         let resolve = |mut v: ValueId| {
@@ -101,18 +92,22 @@ impl State<'_> {
             Type::Agg(id) => match &self.f.agg(id).class {
                 AggClass::Regs(parts) => parts.iter().map(|&(_, t)| t).collect(),
                 AggClass::Zst => Vec::new(),
-                AggClass::Memory => {
-                    mote_base::ice!(
-                        "a memory aggregate crosses a call or a return in `{}`",
-                        self.f.name
-                    )
-                }
+                AggClass::Memory => vec![Type::Ptr],
             },
             _ => vec![ty],
         }
     }
 
+    /// A memory aggregate is passed as the address of a value the callee only
+    /// reads, and returned as the address of a value the callee owns.
     fn flat_sig(&self, sig: &Signature) -> Signature {
+        let memory_ret = match sig.rets.as_slice() {
+            [Type::Agg(id)] if self.f.agg(*id).class == AggClass::Memory => {
+                let layout = self.f.agg(*id);
+                Some((layout.size, layout.align))
+            }
+            _ => sig.memory_ret,
+        };
         Signature {
             params: sig
                 .params
@@ -121,6 +116,7 @@ impl State<'_> {
                 .collect(),
             rets: sig.rets.iter().flat_map(|&t| self.flat_types(t)).collect(),
             noreturn: sig.noreturn,
+            memory_ret,
         }
     }
 
@@ -154,10 +150,14 @@ impl State<'_> {
                 let layout = self.layout_of(ty);
                 match layout.class {
                     AggClass::Memory => {
-                        if at == 0 {
-                            mote_base::ice!("a memory aggregate parameter of `{}`", self.f.name);
-                        }
-                        let address = self.new_slot(layout.size, layout.align);
+                        // The function takes the address of a value it only reads.
+                        let address = if at == 0 {
+                            let address = self.f.new_value(Type::Ptr);
+                            params.push(address);
+                            address
+                        } else {
+                            self.new_slot(layout.size, layout.align)
+                        };
                         self.repr[param.index()] = Some(Repr::Mem(address));
                     }
                     _ => {
@@ -231,12 +231,7 @@ impl State<'_> {
             match self.repr.get(v.index()).and_then(Option::as_ref) {
                 None => flat.push(v),
                 Some(Repr::Parts(parts)) => flat.extend(parts),
-                Some(Repr::Mem(_)) => {
-                    mote_base::ice!(
-                        "a memory aggregate crosses a call or a return in `{}`",
-                        self.f.name
-                    )
-                }
+                Some(Repr::Mem(address)) => flat.push(*address),
             }
         }
         flat
@@ -446,12 +441,16 @@ impl State<'_> {
                 };
                 let mut new_results = Vec::new();
                 for old in results {
-                    if let Type::Agg(_) = self.f.ty(old) {
+                    if let Type::Agg(id) = self.f.ty(old) {
                         let types = self.flat_types(self.f.ty(old));
                         let parts: Vec<ValueId> =
                             types.into_iter().map(|t| self.f.new_value(t)).collect();
                         new_results.extend(&parts);
-                        self.set(old, Repr::Parts(parts));
+                        if self.f.agg(id).class == AggClass::Memory {
+                            self.set(old, Repr::Mem(parts[0]));
+                        } else {
+                            self.set(old, Repr::Parts(parts));
+                        }
                     } else {
                         new_results.push(old);
                     }

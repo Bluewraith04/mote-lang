@@ -99,7 +99,7 @@ b0():
 }
 
 ; L2 on X86_64LinuxGnu
-func @pkg.greet(i64, ptr) -> () level=L2 ptr=64 {
+func @pkg.greet(i64, ptr) -> () level=L2 ptr=64 abi {
   agg a0 "StrSlice" size=16 align=8 regs(0:i64, 8:ptr) none [[0:i64, 8:ptr]]
 b0(%0: i64, %1: ptr):
   %2: i64 = iconst 1
@@ -107,14 +107,14 @@ b0(%0: i64, %1: ptr):
   ret
 }
 
-func @pkg.length(i64, ptr) -> i64 level=L2 ptr=64 {
+func @pkg.length(i64, ptr) -> i64 level=L2 ptr=64 abi {
   agg a0 "StrSlice" size=16 align=8 regs(0:i64, 8:ptr) none [[0:i64, 8:ptr]]
 b0(%0: i64, %1: ptr):
   %2: i64 = iconst 7
   ret %2
 }
 
-func @pkg.main() -> () level=L2 ptr=64 {
+func @pkg.main() -> () level=L2 ptr=64 abi {
   agg a0 "StrSlice" size=16 align=8 regs(0:i64, 8:ptr) none [[0:i64, 8:ptr]]
   global g0 ".str191230403feae166" string align=16 bytes="000000000200000000000000000000000500000000000000050000000000000068656c6c6f"
   global g1 ".str492ce8db59fc89e1" string align=16 bytes="0000000002000000000000000000000006000000000000000600000000000000616761696e0a"
@@ -144,7 +144,7 @@ b0():
 }
 
 ; L2 on Wasm32Freestanding
-func @pkg.greet(i64, ptr) -> () level=L2 ptr=32 {
+func @pkg.greet(i64, ptr) -> () level=L2 ptr=32 abi {
   agg a0 "StrSlice" size=16 align=8 regs(0:i64, 8:ptr) none [[0:i64, 8:ptr]]
 b0(%0: i64, %1: ptr):
   %2: i64 = iconst 1
@@ -152,14 +152,14 @@ b0(%0: i64, %1: ptr):
   ret
 }
 
-func @pkg.length(i64, ptr) -> i64 level=L2 ptr=32 {
+func @pkg.length(i64, ptr) -> i64 level=L2 ptr=32 abi {
   agg a0 "StrSlice" size=16 align=8 regs(0:i64, 8:ptr) none [[0:i64, 8:ptr]]
 b0(%0: i64, %1: ptr):
   %2: i64 = iconst 7
   ret %2
 }
 
-func @pkg.main() -> () level=L2 ptr=32 {
+func @pkg.main() -> () level=L2 ptr=32 abi {
   agg a0 "StrSlice" size=16 align=8 regs(0:i64, 8:ptr) none [[0:i64, 8:ptr]]
   global g0 ".str191230403feae166" string align=16 bytes="000000000200000000000000000000000500000000000000050000000000000068656c6c6f"
   global g1 ".str492ce8db59fc89e1" string align=16 bytes="0000000002000000000000000000000006000000000000000600000000000000616761696e0a"

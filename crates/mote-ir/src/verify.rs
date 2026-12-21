@@ -272,6 +272,9 @@ impl Verifier<'_> {
                 "a function that never returns has a result",
             );
         }
+        if let Some(problem) = memory_ret_problem(&f.sig) {
+            self.fail(Rule::Types, None, problem);
+        }
     }
 
     // Structure -----------------------------------------------------------
@@ -822,6 +825,22 @@ impl Verifier<'_> {
     ) {
         let f = self.f;
         let sig = callee.signature();
+        if let Some(problem) = memory_ret_problem(&sig) {
+            self.err_types(block, id, problem);
+        }
+        if let crate::ir::Callee::Direct(direct) = callee
+            && direct.suspends
+            && !f.suspends
+        {
+            self.fail(
+                Rule::Calls,
+                Some(block),
+                format!(
+                    "inst {}: a call that suspends in a function that does not",
+                    id.0
+                ),
+            );
+        }
         let got: Vec<Type> = args.iter().map(|&a| f.ty(a)).collect();
         if got != sig.params {
             self.fail(
@@ -861,8 +880,24 @@ impl Verifier<'_> {
         if !self.errors.is_empty() {
             return;
         }
+        if f.abi_lowered && f.level != Level::L2 {
+            self.fail(Rule::Level, None, "the ABI is lowered before level L2");
+        }
+        if f.abi_lowered && self.has_memory_ret() {
+            self.fail(
+                Rule::Level,
+                None,
+                "a result by address after the ABI is lowered",
+            );
+        }
         if f.level != Level::L2 {
             return;
+        }
+        if f.suspends {
+            self.fail(Rule::Level, None, "a function that suspends at level L2");
+        }
+        if f.values.iter().any(|t| matches!(t, Type::Vec(..))) {
+            self.fail(Rule::Level, None, "a vector value at level L2");
         }
         for &ty in f.values.iter().chain(&f.sig.params).chain(&f.sig.rets) {
             if ty.is_agg() {
@@ -883,6 +918,10 @@ impl Verifier<'_> {
                     Op::LoadAgg { .. } => "load_agg",
                     Op::StoreAgg { .. } => "store_agg",
                     Op::FieldAddr { .. } => "field_addr",
+                    Op::Call {
+                        callee: crate::ir::Callee::Direct(direct),
+                        ..
+                    } if direct.suspends => "a call that suspends",
                     Op::Call { callee, .. } => {
                         let sig = callee.signature();
                         if sig.params.iter().chain(&sig.rets).any(|t| t.is_agg()) {
@@ -896,6 +935,15 @@ impl Verifier<'_> {
                 self.fail(Rule::Level, Some(here), format!("{name} at level L2"));
             }
         }
+    }
+
+    fn has_memory_ret(&self) -> bool {
+        let f = self.f;
+        f.sig.memory_ret.is_some()
+            || f.insts.iter().any(|i| match &i.op {
+                Op::Call { callee, .. } => callee.signature().memory_ret.is_some(),
+                _ => false,
+            })
     }
 
     fn reducibility(&mut self) {
@@ -913,6 +961,19 @@ impl Verifier<'_> {
                 ),
             );
         }
+    }
+}
+
+/// What is wrong with a result by address, if anything.
+fn memory_ret_problem(sig: &crate::ir::Signature) -> Option<&'static str> {
+    match sig.memory_ret {
+        Some(_) if sig.rets != [Type::Ptr] || sig.noreturn => {
+            Some("a result by address is one ptr and the function returns")
+        }
+        Some((_, align)) if !align.is_power_of_two() => {
+            Some("the alignment of a result by address is not a power of two")
+        }
+        _ => None,
     }
 }
 

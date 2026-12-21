@@ -1,6 +1,6 @@
 //! The spelling of the operations in the text form.
 
-use crate::ir::{BinOp, CastOp, FaultKind, FloatPred, IntPred, Intrinsic, OvfOp, Type, UnOp};
+use crate::ir::{BinOp, CastOp, FaultKind, FloatPred, IntPred, Intrinsic, Lane, OvfOp, Type, UnOp};
 
 macro_rules! table {
     ($name:ident, $ty:ty, $($variant:path => $text:literal),* $(,)?) => {
@@ -90,7 +90,7 @@ pub fn scalar_name(ty: Type) -> Option<&'static str> {
         Type::F32 => "f32",
         Type::F64 => "f64",
         Type::Ptr => "ptr",
-        Type::Agg(_) => return None,
+        Type::Agg(_) | Type::Vec(..) => return None,
     })
 }
 
@@ -107,4 +107,11 @@ pub fn scalar_from_name(text: &str) -> Option<Type> {
         "ptr" => Type::Ptr,
         _ => return None,
     })
+}
+
+/// A vector type written as its lane and the number of lanes, such as `i32x4`.
+pub fn vector_from_name(text: &str) -> Option<Type> {
+    let (lane, lanes) = text.split_once('x')?;
+    let lane = Lane::ALL.iter().copied().find(|l| l.name() == lane)?;
+    Some(Type::Vec(lane, lanes.parse().ok()?))
 }

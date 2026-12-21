@@ -191,3 +191,57 @@ b0():
     let error = run_pipeline(&passes, &mut f, |_, _| {}).expect_err("the level is wrong");
     assert!(matches!(error, PassError::WrongLevel { .. }));
 }
+
+#[test]
+fn the_address_of_a_result_is_returned_until_the_abi_is_lowered() {
+    let mut f = parse_function(&format!(
+        "
+func @f(i64) -> a0 level=L1 ptr=64 {{
+  {MEMORY}
+b0(%0: i64):
+  %1: a0 = make a0(%0, %0, %0)
+  ret %1
+}}
+"
+    ))
+    .expect("the text parses");
+    let passes: [&dyn mote_ir::pass::Pass; 1] = [&mote_legalize::LowerAggregates];
+    run_pipeline(&passes, &mut f, |_, _| {}).expect("the pass runs");
+    assert_eq!(f.sig.rets, [Type::Ptr]);
+    assert_eq!(f.sig.memory_ret, Some((24, 8)));
+    assert!(!f.abi_lowered);
+
+    let passes: [&dyn mote_ir::pass::Pass; 1] = [&mote_legalize::LowerAbi];
+    run_pipeline(&passes, &mut f, |_, _| {}).expect("the pass runs");
+    assert!(f.sig.rets.is_empty());
+    assert_eq!(f.sig.memory_ret, None);
+    assert_eq!(f.sig.params, [Type::Ptr, Type::I64]);
+    assert!(f.abi_lowered);
+}
+
+#[test]
+fn a_call_gets_a_slot_for_a_result_by_address() {
+    let f = lower(&format!(
+        "
+func @f() -> i64 level=L1 ptr=64 {{
+  {MEMORY}
+b0():
+  %0: a0 = call @g() : () -> a0
+  %1: i64 = extract %0, 1
+  ret %1
+}}
+"
+    ));
+    let Some(Op::Call { callee, args }) = f
+        .insts
+        .iter()
+        .map(|i| &i.op)
+        .find(|o| matches!(o, Op::Call { .. }))
+    else {
+        panic!("the call is kept");
+    };
+    assert_eq!(callee.signature().params, [Type::Ptr]);
+    assert!(callee.signature().rets.is_empty());
+    assert_eq!(args.len(), 1);
+    assert_eq!(f.slots.len(), 1);
+}

@@ -213,3 +213,138 @@ b1(%1: i64):
         Rule::Structure,
     );
 }
+
+#[test]
+fn a_function_that_suspends_is_refused_at_machine_level() {
+    rejects(
+        "
+func @f() -> () level=L2 ptr=64 suspends {
+b0():
+  ret
+}
+",
+        Rule::Level,
+    );
+}
+
+#[test]
+fn a_suspending_function_is_accepted_before_machine_level() {
+    let text = "
+func @f() -> () level=L1 ptr=64 suspends {
+b0():
+  call @g() : () -> () suspends
+  ret
+}
+";
+    assert_eq!(rules(text), vec![]);
+}
+
+#[test]
+fn a_call_that_suspends_needs_a_function_that_suspends() {
+    rejects(
+        "
+func @f() -> () level=L1 ptr=64 {
+b0():
+  call @g() : () -> () suspends
+  ret
+}
+",
+        Rule::Calls,
+    );
+}
+
+#[test]
+fn a_call_that_suspends_is_refused_at_machine_level() {
+    rejects(
+        "
+func @f() -> () level=L2 ptr=64 suspends {
+b0():
+  call @g() : () -> () suspends
+  ret
+}
+",
+        Rule::Level,
+    );
+}
+
+#[test]
+fn a_vector_value_is_refused_at_machine_level() {
+    rejects(
+        "
+func @f(i32x4) -> () level=L2 ptr=64 {
+b0(%0: i32x4):
+  ret
+}
+",
+        Rule::Level,
+    );
+    let before = "
+func @f(i32x4) -> () level=L1 ptr=64 {
+b0(%0: i32x4):
+  ret
+}
+";
+    assert_eq!(rules(before), vec![]);
+}
+
+#[test]
+fn a_result_by_address_is_one_pointer() {
+    rejects(
+        "
+func @f() -> i64 memory(8, 8) level=L2 ptr=64 {
+b0():
+  %0: i64 = iconst 0
+  ret %0
+}
+",
+        Rule::Types,
+    );
+    rejects(
+        "
+func @f() -> ptr memory(8, 3) level=L2 ptr=64 {
+  slot s0 size=8 align=8
+b0():
+  %0: ptr = slot s0
+  ret %0
+}
+",
+        Rule::Types,
+    );
+}
+
+#[test]
+fn a_result_by_address_is_gone_once_the_abi_is_lowered() {
+    rejects(
+        "
+func @f() -> ptr memory(8, 8) level=L2 ptr=64 abi {
+  slot s0 size=8 align=8
+b0():
+  %0: ptr = slot s0
+  ret %0
+}
+",
+        Rule::Level,
+    );
+    let before = "
+func @f() -> ptr memory(8, 8) level=L2 ptr=64 {
+  slot s0 size=8 align=8
+b0():
+  %0: ptr = slot s0
+  ret %0
+}
+";
+    assert_eq!(rules(before), vec![]);
+}
+
+#[test]
+fn the_abi_cannot_be_lowered_before_machine_level() {
+    rejects(
+        "
+func @f() -> () level=L1 ptr=64 abi {
+b0():
+  ret
+}
+",
+        Rule::Level,
+    );
+}

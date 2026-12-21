@@ -5,7 +5,7 @@ use std::fmt;
 
 use super::names::{
     BINARY, CASTS, FAULTS, FLOAT_PREDS, INT_PREDS, OVERFLOW, UNARY, intrinsic, lookup,
-    scalar_from_name,
+    scalar_from_name, vector_from_name,
 };
 use crate::ir::{
     AggClass, AggField, AggId, AggLayout, AggVariant, Block, BlockId, Callee, CalleeRef, Edge,
@@ -203,6 +203,9 @@ impl Cursor<'_> {
         if let Some(t) = scalar_from_name(&w) {
             return Ok(t);
         }
+        if let Some(t) = vector_from_name(&w) {
+            return Ok(t);
+        }
         w.strip_prefix('a')
             .and_then(|n| n.parse().ok())
             .map(|n| Type::Agg(AggId(n)))
@@ -231,6 +234,14 @@ impl Cursor<'_> {
             sig.rets = self.types()?;
         } else {
             sig.rets = vec![self.ty()?];
+        }
+        if self.eat_word("memory") {
+            self.expect_p('(')?;
+            let size = self.number()?;
+            self.expect_p(',')?;
+            let align = self.number()?;
+            self.expect_p(')')?;
+            sig.memory_ret = Some((size as u64, align as u64));
         }
         Ok(())
     }
@@ -351,8 +362,13 @@ fn parse_header(toks: &[Tok]) -> Res<Function> {
     c.expect_p('=')?;
     let level = c.level()?;
     let pointer_bits = c.keyed("ptr")?;
+    let suspends = c.eat_word("suspends");
+    let abi_lowered = c.eat_word("abi");
     c.expect_p('{')?;
-    Ok(Function::new(&name, level, pointer_bits as u8, sig))
+    let mut f = Function::new(&name, level, pointer_bits as u8, sig);
+    f.suspends = suspends;
+    f.abi_lowered = abi_lowered;
+    Ok(f)
 }
 
 fn is_table(toks: &[Tok]) -> bool {
@@ -892,8 +908,13 @@ impl Parser {
                     return Err("`->` expected".to_string());
                 }
                 c.rets(&mut sig)?;
+                let suspends = c.eat_word("suspends");
                 Ok(Op::Call {
-                    callee: Callee::Direct(CalleeRef { name, sig }),
+                    callee: Callee::Direct(CalleeRef {
+                        name,
+                        sig,
+                        suspends,
+                    }),
                     args,
                 })
             }

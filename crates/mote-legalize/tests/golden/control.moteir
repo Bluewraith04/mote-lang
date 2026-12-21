@@ -437,7 +437,7 @@ b6():
 }
 
 ; L2 on X86_64LinuxGnu
-func @pkg.count_down(i64) -> i64 level=L2 ptr=64 {
+func @pkg.count_down(i64) -> i64 level=L2 ptr=64 abi {
   loc l0 = 0:443
   loc l1 = 0:458
 b0(%0: i64):
@@ -465,7 +465,7 @@ b7() cold:
   fault overflow_sub %2, %6 !loc l0
 }
 
-func @pkg.early(i64) -> i64 level=L2 ptr=64 {
+func @pkg.early(i64) -> i64 level=L2 ptr=64 abi {
 b0(%0: i64):
   %1: i64 = iconst 5
   %2: i1 = icmp sgt %0, %1
@@ -479,7 +479,7 @@ b3():
   ret %3
 }
 
-func @pkg.first_multiple(i64, i64) -> i64 level=L2 ptr=64 {
+func @pkg.first_multiple(i64, i64) -> i64 level=L2 ptr=64 abi {
   loc l0 = 0:626
   loc l1 = 0:680
 b0(%0: i64, %1: i64):
@@ -529,7 +529,7 @@ b14() cold:
   fault remainder_by_zero !loc l0
 }
 
-func @pkg.nested(i64) -> i64 level=L2 ptr=64 {
+func @pkg.nested(i64) -> i64 level=L2 ptr=64 abi {
   loc l0 = 0:807
 b0(%0: i64):
   %1: i64 = iconst 0
@@ -582,7 +582,7 @@ b17() cold:
   fault overflow_mul %3, %6 !loc l0
 }
 
-func @pkg.sign(i64) -> i64 level=L2 ptr=64 {
+func @pkg.sign(i64) -> i64 level=L2 ptr=64 abi {
 b0(%0: i64):
   %1: i64 = iconst 0
   %2: i1 = icmp slt %0, %1
@@ -606,7 +606,7 @@ b6(%9: i64):
   ret %9
 }
 
-func @pkg.sum_inclusive(i64) -> i64 level=L2 ptr=64 {
+func @pkg.sum_inclusive(i64) -> i64 level=L2 ptr=64 abi {
   loc l0 = 0:316
 b0(%0: i64):
   %1: i64 = iconst 0
@@ -637,7 +637,7 @@ b9() cold:
   fault overflow_add %4, %3 !loc l0
 }
 
-func @pkg.sum_to(i64) -> i64 level=L2 ptr=64 {
+func @pkg.sum_to(i64) -> i64 level=L2 ptr=64 abi {
   loc l0 = 0:197
 b0(%0: i64):
   %1: i64 = iconst 0
@@ -662,7 +662,7 @@ b6() cold:
 }
 
 ; L2 on Wasm32Freestanding
-func @pkg.count_down(i64) -> i64 level=L2 ptr=32 {
+func @pkg.count_down(i64) -> i64 level=L2 ptr=32 abi {
   loc l0 = 0:443
   loc l1 = 0:458
 b0(%0: i64):
@@ -690,7 +690,7 @@ b7() cold:
   fault overflow_sub %2, %6 !loc l0
 }
 
-func @pkg.early(i64) -> i64 level=L2 ptr=32 {
+func @pkg.early(i64) -> i64 level=L2 ptr=32 abi {
 b0(%0: i64):
   %1: i64 = iconst 5
   %2: i1 = icmp sgt %0, %1
@@ -704,7 +704,7 @@ b3():
   ret %3
 }
 
-func @pkg.first_multiple(i64, i64) -> i64 level=L2 ptr=32 {
+func @pkg.first_multiple(i64, i64) -> i64 level=L2 ptr=32 abi {
   loc l0 = 0:626
   loc l1 = 0:680
 b0(%0: i64, %1: i64):
@@ -754,7 +754,7 @@ b14() cold:
   fault remainder_by_zero !loc l0
 }
 
-func @pkg.nested(i64) -> i64 level=L2 ptr=32 {
+func @pkg.nested(i64) -> i64 level=L2 ptr=32 abi {
   loc l0 = 0:807
 b0(%0: i64):
   %1: i64 = iconst 0
@@ -807,7 +807,7 @@ b17() cold:
   fault overflow_mul %3, %6 !loc l0
 }
 
-func @pkg.sign(i64) -> i64 level=L2 ptr=32 {
+func @pkg.sign(i64) -> i64 level=L2 ptr=32 abi {
 b0(%0: i64):
   %1: i64 = iconst 0
   %2: i1 = icmp slt %0, %1
@@ -831,7 +831,7 @@ b6(%9: i64):
   ret %9
 }
 
-func @pkg.sum_inclusive(i64) -> i64 level=L2 ptr=32 {
+func @pkg.sum_inclusive(i64) -> i64 level=L2 ptr=32 abi {
   loc l0 = 0:316
 b0(%0: i64):
   %1: i64 = iconst 0
@@ -862,7 +862,7 @@ b9() cold:
   fault overflow_add %4, %3 !loc l0
 }
 
-func @pkg.sum_to(i64) -> i64 level=L2 ptr=32 {
+func @pkg.sum_to(i64) -> i64 level=L2 ptr=32 abi {
   loc l0 = 0:197
 b0(%0: i64):
   %1: i64 = iconst 0

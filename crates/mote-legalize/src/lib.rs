@@ -1,8 +1,10 @@
 //! Rewrites IR into the form a code generator takes: no aggregate values,
-//! memory aggregates passed by address, blocks in emission order.
+//! memory aggregates passed and returned by address, blocks in emission
+//! order.
 //!
-//! The IR has no calls that suspend and no vector types, so no pass handles
-//! them.
+//! The passes run in the order `lower_aggregates`, `lower_abi`, `finalize`.
+//! No function suspends and no vector value exists, so no pass lowers
+//! suspension or vectors; the verifier refuses both at level L2.
 
 mod abi;
 mod aggregates;
