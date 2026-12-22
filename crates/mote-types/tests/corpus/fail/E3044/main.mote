@@ -1,0 +1,5 @@
+import self.shapes.Point
+
+fn main() {
+    let area = Point { x: 1 }.area() //~ E3044
+}

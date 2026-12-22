@@ -1,0 +1,28 @@
+TITLE
+    trait not in scope
+
+RULE
+    A trait method is called with `.` only in a module that declares or
+    imports the trait.
+
+WHY
+    A module sees which names its calls can mean.
+
+WRONG
+        // shapes.mote declares `pub trait Area` and extends `Int` with it.
+        fn main() {
+            let area = 3.area()
+        }
+
+RIGHT
+        import self.shapes.Area as _
+
+        fn main() {
+            let area = 3.area()
+        }
+
+FIXES
+    1. Import the trait, with `as _` to leave its name out.
+
+SEE ALSO
+    E3062

@@ -1,0 +1,30 @@
+TITLE
+    associated type missing in extend
+
+RULE
+    A conformance gives each associated type that has no default.
+
+WHY
+    The signatures of the trait are read with these types.
+
+WRONG
+        trait Source {
+            type Item
+        }
+
+        extend Int: Source {}
+
+RIGHT
+        trait Source {
+            type Item
+        }
+
+        extend Int: Source {
+            type Item = Int
+        }
+
+FIXES
+    1. Add `type Name = ..` to the block.
+
+SEE ALSO
+    E3041

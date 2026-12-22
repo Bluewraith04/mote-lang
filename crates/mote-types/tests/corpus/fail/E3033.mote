@@ -1,0 +1,11 @@
+trait Source {
+    type Item
+}
+
+struct Point {
+    x: Int
+}
+
+extend Point: Source {} //~ E3033
+
+fn main() {}

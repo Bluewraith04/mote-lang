@@ -1,0 +1,27 @@
+struct Number {
+    value: Int
+}
+
+type Alias = Number
+
+extend Alias {
+    fn double(self) -> Int {
+        self.value * 2
+    }
+}
+
+trait Double {
+    fn double(self) -> Int
+}
+
+extend Int: Double {
+    fn double(self) -> Int {
+        self * 2
+    }
+}
+
+fn main() {
+    let a = Number { value: 2 }.double()
+    let b = a.double()
+    if b == 8 {}
+}

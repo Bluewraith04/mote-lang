@@ -1,0 +1,23 @@
+trait Shape {
+    const SIDES: Int = 0
+    fn area(self) -> Int
+
+    fn doubled(self) -> Int {
+        self.area() * 2
+    }
+}
+
+struct Point {
+    x: Int
+}
+
+extend Point: Shape {
+    fn area(self) -> Int {
+        self.x
+    }
+}
+
+fn main() {
+    let area = Point { x: Point.SIDES }.doubled()
+    if area == 0 {}
+}

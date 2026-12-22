@@ -35,9 +35,13 @@ fn entries(cache: &Path, kind: &str) -> Vec<PathBuf> {
 
 /// Copies a program of the corpus into `folder` and gives its main file.
 fn copy_program(name: &str, folder: &Path) -> PathBuf {
-    let main = folder.join("main.mote");
-    fs::copy(program(name), &main).expect("the program is copied");
-    main
+    let written = program(name);
+    let source = written.parent().expect("a program folder");
+    for file in files(source) {
+        let below = file.strip_prefix(source).expect("below the program");
+        fs::copy(&file, folder.join(below)).expect("the program is copied");
+    }
+    folder.join("main.mote")
 }
 
 /// Builds `main` to `output`, which must succeed, and gives the time it took.
@@ -237,6 +241,7 @@ fn a_one_line_edit_of_the_corpus_rebuilds_in_under_a_second() {
         "control",
         "numbers",
         "generics",
+        "traits",
     ] {
         let folder = scratch(&format!("cache-time-{name}"));
         let cache = folder.join("cache");

@@ -6,9 +6,10 @@ use mote_base::{Code, Span, Symbol, intern};
 use mote_syntax::ast::{self, AstNode, HasAttrs};
 use mote_syntax::{SyntaxKind, literals};
 
+use super::call::Target;
 use super::generic::Written;
 use super::{Checker, Entry, Site};
-use crate::body::{ExprId, ExprKind, Literal};
+use crate::body::{Callee, ExprId, ExprKind, Literal};
 use crate::collect::name_ref;
 use crate::defs::{Entity, PathError, StdModule, nearest};
 use crate::infer::VarKind;
@@ -275,6 +276,7 @@ impl Checker<'_, '_> {
                     ..Written::default()
                 };
                 if name.as_str() == "Self"
+                    && matches!(entity, Entity::Def(_))
                     && written.own.is_empty()
                     && let Some(Ty::Adt(_, args)) = self.generics.self_ty
                 {
@@ -304,15 +306,9 @@ impl Checker<'_, '_> {
                 Entry::Entity(entity, _) => Some(entity),
             };
         }
-        if self.generics.params.iter().any(|p| p.name == name) {
-            self.report(
-                Code::E3020,
-                name_span,
-                format!("`{name}` is a type parameter without any operations"),
-                "A type parameter offers only what its bounds promise.",
-                "pass the value in",
-            );
-            return Some(Entity::Error);
+        let param = self.generics.params.iter().position(|p| p.name == name);
+        if let Some(at) = param.filter(|_| name.as_str() != "Self") {
+            return Some(Entity::Primitive(Ty::Param(at as u32)));
         }
         let entity = match name.as_str() {
             "self" => {
@@ -339,7 +335,11 @@ impl Checker<'_, '_> {
                     Entity::Error
                 }
             },
-            "Self" if self.owner.is_some() => self.owner.map_or(Entity::Error, Entity::Def),
+            "Self" if self.generics.self_ty.is_some() => match self.generics.self_ty {
+                Some(Ty::Adt(def, _)) => Entity::Def(def),
+                Some(ty) => Entity::Primitive(ty),
+                None => Entity::Error,
+            },
             _ => match self.map.lookup(self.module, name) {
                 Some(binding) => {
                     self.used.extend(binding.import);
@@ -490,6 +490,9 @@ impl Checker<'_, '_> {
                     self.unsupported(span, "functions as values");
                     return self.poison(span);
                 }
+                Some(DefKind::Const) => {
+                    return self.constant_value(def, span, name, written, expected);
+                }
                 Some(kind) => kind.describe(),
                 None => return self.poison(span),
             },
@@ -502,6 +505,16 @@ impl Checker<'_, '_> {
             },
             Entity::Module(_) | Entity::Std(StdModule::Root | StdModule::Sys) => "module",
             Entity::Std(StdModule::Prelude) => "module",
+            Entity::Primitive(Ty::Param(_)) => {
+                self.report(
+                    Code::E3020,
+                    span,
+                    format!("`{name}` is a type parameter, expected a value"),
+                    "A type parameter offers only what its bounds promise.",
+                    "pass the value in",
+                );
+                return self.poison(span);
+            }
             Entity::Primitive(_) => "type",
             Entity::Builtin(_) => {
                 self.unsupported(span, "functions as values");
@@ -517,6 +530,37 @@ impl Checker<'_, '_> {
             "call it, construct it or name a value",
         );
         self.poison(span)
+    }
+
+    /// An associated constant, which is a call of its body.
+    fn constant_value(
+        &mut self,
+        def: DefId,
+        span: Span,
+        name: Symbol,
+        written: &Written,
+        expected: Option<Ty>,
+    ) -> ExprId {
+        let item = item_signature(self.cx, def);
+        let Some(signature) = item.as_fn() else {
+            return self.poison(span);
+        };
+        let target = Target {
+            name,
+            at: span,
+            written: written.clone(),
+            span,
+            expected,
+        };
+        let args = self.item_arguments(def, &item.generics, &target);
+        self.select();
+        let ty = self.normalize(signature.ret.substitute(&args), span);
+        let kind = ExprKind::Call {
+            callee: Callee::Function(def, TyList::new(&args)),
+            receiver: None,
+            args: Vec::new(),
+        };
+        self.push(ty, span, kind)
     }
 
     /// A unit struct or unit variant.
@@ -620,11 +664,12 @@ impl Checker<'_, '_> {
             ),
             (None, None) => return self.poison(span),
         };
+        self.select();
         let ty = self.ty_of(base);
         let (def, args) = match ty {
             Ty::Adt(def, args) => (Some(def), args),
             Ty::Error | Ty::Never => return self.poison(span),
-            Ty::Param(_) => {
+            Ty::Param(_) | Ty::Proj(..) => {
                 let owner = self.name_of_ty(ty);
                 self.report(
                     Code::E3020,
@@ -647,7 +692,7 @@ impl Checker<'_, '_> {
             }
             _ => (None, TyList::EMPTY),
         };
-        let adt = def.and_then(|def| Some((def, self.adt_at(def, args.as_slice())?)));
+        let adt = def.and_then(|def| Some((def, self.adt_at(def, args.as_slice(), name_span)?)));
         if let Some((def, adt)) = &adt
             && !adt.is_enum
         {
@@ -766,7 +811,7 @@ impl Checker<'_, '_> {
             let args = self.adt_arguments(def, is_variant, &written, head_span);
             let ty = Self::adt_type(def, &args);
             self.hint(ty, expected);
-            Some((def, v, self.variant_at(def, v, &args)?, ty))
+            Some((def, v, self.variant_at(def, v, &args, head_span)?, ty))
         });
 
         let mut fields: Vec<(u32, ExprId)> = Vec::new();

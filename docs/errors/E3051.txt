@@ -1,0 +1,38 @@
+TITLE
+    overlapping extend blocks
+
+RULE
+    No two conformances of a trait fit the same types. Their bounds are not
+    looked at.
+
+WHY
+    A call runs one method, and no block is preferred over another.
+
+WRONG
+        trait Show {}
+
+        struct Holder<T> {
+            value: T
+        }
+
+        extend<T> Holder<T>: Show {}
+
+        extend Holder<Int>: Show {}
+
+RIGHT
+        trait Show {}
+
+        struct Holder<T> {
+            value: T
+        }
+
+        extend Holder<Bool>: Show {}
+
+        extend Holder<Int>: Show {}
+
+FIXES
+    1. Remove one of the blocks.
+    2. Narrow their types so that none is in both.
+
+SEE ALSO
+    E1003

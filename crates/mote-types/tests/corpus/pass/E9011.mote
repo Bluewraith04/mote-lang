@@ -1,0 +1,24 @@
+trait Show {
+    fn show(self) -> Int
+}
+
+struct Holder<T> {
+    value: T
+}
+
+extend Int: Show {
+    fn show(self) -> Int {
+        self
+    }
+}
+
+extend<T: Show> Holder<T>: Show {
+    fn show(self) -> Int {
+        self.value.show()
+    }
+}
+
+fn main() {
+    let x = Holder { value: Holder { value: Holder { value: 1 } } }.show()
+    if x == 1 {}
+}

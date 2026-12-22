@@ -24,6 +24,11 @@ pub enum DefKind {
     Struct,
     Enum,
     Alias,
+    Trait,
+    /// An `extend` block that names a trait.
+    Extend,
+    AssocType,
+    Const,
 }
 
 impl DefKind {
@@ -34,7 +39,16 @@ impl DefKind {
             DefKind::Struct => "struct",
             DefKind::Enum => "enum",
             DefKind::Alias => "type alias",
+            DefKind::Trait => "trait",
+            DefKind::Extend => "conformance",
+            DefKind::AssocType => "associated type",
+            DefKind::Const => "constant",
         }
+    }
+
+    /// Whether the definition has a body to check and compile.
+    pub fn has_body(self) -> bool {
+        matches!(self, DefKind::Function | DefKind::Const)
     }
 }
 
@@ -139,6 +153,9 @@ pub enum Ty {
     Adt(DefId, TyList),
     /// A type parameter of the enclosing item, by position.
     Param(u32),
+    /// An associated type of a trait, at a type and the trait's arguments,
+    /// that no conformance fixes.
+    Proj(DefId, TyList),
     Var(u32),
     /// Stands for a type that was reported; it matches every type.
     Error,
@@ -158,6 +175,7 @@ impl Ty {
         match self {
             Ty::Param(at) => args.get(at as usize).copied().unwrap_or(Ty::Error),
             Ty::Adt(def, list) => Ty::Adt(def, list.substitute(args)),
+            Ty::Proj(def, list) => Ty::Proj(def, list.substitute(args)),
             other => other,
         }
     }
@@ -174,8 +192,25 @@ impl Ty {
             Ty::Float(FloatTy::F64) => "Float64",
             Ty::String => "String",
             Ty::StrSlice => "StrSlice",
-            Ty::Adt(..) | Ty::Param(_) | Ty::Var(_) | Ty::Error => return None,
+            Ty::Adt(..) | Ty::Param(_) | Ty::Proj(..) | Ty::Var(_) | Ty::Error => return None,
         })
+    }
+
+    /// The arguments of a struct, enum or projection.
+    pub fn arguments(self) -> Option<TyList> {
+        match self {
+            Ty::Adt(_, list) | Ty::Proj(_, list) => Some(list),
+            _ => None,
+        }
+    }
+
+    /// The same struct, enum or projection with other arguments.
+    pub fn with_arguments(self, list: TyList) -> Ty {
+        match self {
+            Ty::Adt(def, _) => Ty::Adt(def, list),
+            Ty::Proj(def, _) => Ty::Proj(def, list),
+            other => other,
+        }
     }
 
     /// The type a built-in name stands for.
@@ -204,6 +239,12 @@ impl StableHash for Ty {
             args.stable_hash(hasher);
             return;
         }
+        if let Ty::Proj(def, args) = *self {
+            hasher.write_u8(12);
+            hasher.write_u32(def.index());
+            args.stable_hash(hasher);
+            return;
+        }
         let (tag, extra) = match *self {
             Ty::Null => (0, 0),
             Ty::Never => (1, 0),
@@ -217,6 +258,7 @@ impl StableHash for Ty {
             Ty::Var(var) => (9, var),
             Ty::Error => (10, 0),
             Ty::Param(at) => (11, at),
+            Ty::Proj(def, _) => (12, def.index()),
         };
         hasher.write_u8(tag);
         hasher.write_u32(extra);

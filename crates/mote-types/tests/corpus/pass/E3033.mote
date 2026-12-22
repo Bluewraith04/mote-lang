@@ -1,0 +1,18 @@
+trait Source {
+    type Item = Self
+}
+
+struct Point {
+    x: Int
+}
+
+extend Point: Source {}
+
+fn item<S: Source>(own value: S.Item) -> S.Item {
+    value
+}
+
+fn main() {
+    let point = item<Point>(Point { x: 1 })
+    if point.x == 1 {}
+}

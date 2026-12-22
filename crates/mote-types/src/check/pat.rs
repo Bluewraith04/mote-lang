@@ -345,7 +345,7 @@ impl Checker<'_, '_> {
             return PatKind::Error;
         }
         let args: Vec<Ty> = args.iter().map(|&arg| self.table.zonk(arg)).collect();
-        let Some(declared) = self.variant_at(def, variant, &args) else {
+        let Some(declared) = self.variant_at(def, variant, &args, span) else {
             self.unknown_parts(&parts, mutable, bindings);
             return PatKind::Error;
         };

@@ -1,0 +1,7 @@
+trait Source {
+    fn pick<T = Int>(self) -> Int {
+        0
+    }
+}
+
+fn main() {}

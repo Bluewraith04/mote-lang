@@ -1,0 +1,28 @@
+trait Show {
+    fn show(self) -> Int
+    fn make() -> Self
+}
+
+struct Point {
+    x: Int
+}
+
+extend Point: Show {
+    fn show(self) -> Int {
+        self.x
+    }
+
+    fn make() -> Point {
+        Point { x: 0 }
+    }
+}
+
+fn bounded<T: Show>(a: T) -> Int {
+    let other = T.make()
+    a.show() + other.show()
+}
+
+fn main() {
+    let x = bounded(Point.make()) + Point { x: 1 }.show()
+    if x == 1 {}
+}

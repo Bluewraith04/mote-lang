@@ -1,0 +1,38 @@
+TITLE
+    member signature differs from trait
+
+RULE
+    A member of a conformance has the signature the trait declares: the same
+    receiver, parameter names, conventions and types, result and bounds.
+    Defaults are written in the trait only.
+
+WHY
+    A call through the trait is checked against the trait alone.
+
+WRONG
+        trait Scale {
+            fn scale(self, by: Int) -> Int
+        }
+
+        extend Int: Scale {
+            fn scale(self, factor: Int) -> Int {
+                self * factor
+            }
+        }
+
+RIGHT
+        trait Scale {
+            fn scale(self, by: Int) -> Int
+        }
+
+        extend Int: Scale {
+            fn scale(self, by: Int) -> Int {
+                self * by
+            }
+        }
+
+FIXES
+    1. Write the signature of the trait.
+
+SEE ALSO
+    E3042

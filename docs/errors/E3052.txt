@@ -1,0 +1,26 @@
+TITLE
+    trait cannot be implemented by hand
+
+RULE
+    `Copyable`, `Send` and the function traits are given by the compiler.
+
+WHY
+    Each states a fact about a type that the compiler decides.
+
+WRONG
+        struct Point {
+            x: Int
+        }
+
+        extend Point: Copyable {}
+
+RIGHT
+        struct Point {
+            x: Int
+        }
+
+FIXES
+    1. Remove the block.
+
+SEE ALSO
+    E3050

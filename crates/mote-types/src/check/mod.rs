@@ -4,6 +4,8 @@ mod call;
 mod control;
 mod expr;
 mod generic;
+mod method;
+mod obligations;
 mod ops;
 mod pat;
 
@@ -23,6 +25,7 @@ use crate::generics::{Generics, generics_of};
 use crate::infer::{InferTable, VarKind};
 use crate::report::{error, node_span, warning};
 use crate::sig::{FnSig, item_signature};
+use crate::traits::{Predicate, elaborate, predicates_of};
 use crate::ty::{DefId, Ty, TyList};
 use crate::{exhaustive, flow};
 
@@ -122,8 +125,8 @@ pub(crate) struct Checker<'a, 'db> {
     map: &'a DefMap,
     module: usize,
     file: FileId,
-    /// The type of `Self`, in a function of an `extend` block.
-    owner: Option<DefId>,
+    /// The definition whose body this is.
+    def: DefId,
     generics: Arc<Generics>,
     body: TypedBody,
     table: InferTable,
@@ -141,6 +144,10 @@ pub(crate) struct Checker<'a, 'db> {
     negated: FxHashSet<ExprId>,
     /// The method calls a `var` or `own` marker applies to, by position.
     marked: FxHashMap<u32, call::Marker>,
+    /// The bounds in scope, with their supertraits.
+    env: Vec<Predicate>,
+    /// The bounds still to be shown.
+    pending: Vec<obligations::Obligation>,
 }
 
 /// The body of a function and what it took to check it.
@@ -153,17 +160,19 @@ pub(crate) struct Checked {
 pub(crate) fn check_function(cx: &Cx<'_>, map: &DefMap, def: DefId, root: SyntaxNode) -> Checked {
     let data = map.def(def);
     let signature = item_signature(cx, def);
+    let predicates = predicates_of(cx, def);
+    let env = elaborate(cx, &predicates.list);
     let mut checker = Checker {
         cx,
         map,
         module: data.map_or(0, |d| d.module),
         file: data.map_or(FileId::from_u32(0), |d| map.modules[d.module].file),
-        owner: data.and_then(|d| d.owner),
+        def,
         generics: generics_of(cx, def),
         body: TypedBody::default(),
         table: InferTable::new(cx.limits().inference_vars),
         diags: Vec::new(),
-        used: Vec::new(),
+        used: predicates.imports.clone(),
         scope: Vec::new(),
         block_imports: Vec::new(),
         ret: Ty::Error,
@@ -173,11 +182,17 @@ pub(crate) fn check_function(cx: &Cx<'_>, map: &DefMap, def: DefId, root: Syntax
         too_deep: false,
         negated: FxHashSet::default(),
         marked: FxHashMap::default(),
+        env,
+        pending: Vec::new(),
     };
-    if let (Some(function), Some(signature)) = (ast::FnItem::cast(root), signature.as_fn()) {
-        checker.function(&function, signature);
-        if checker.table.overflowed {
-            checker.too_many_variables(&function);
+    if let Some(signature) = signature.as_fn() {
+        if let Some(function) = ast::FnItem::cast(root.clone()) {
+            checker.function(&function, signature);
+            if checker.table.overflowed {
+                checker.too_many_variables(&function);
+            }
+        } else if let Some(constant) = ast::AssocConst::cast(root) {
+            checker.constant(&constant, signature);
         }
     }
     checker.finish()
@@ -200,8 +215,21 @@ impl Checker<'_, '_> {
         );
     }
 
+    /// Checks the value of an associated constant, a body without parameters.
+    fn constant(&mut self, constant: &ast::AssocConst, signature: &FnSig) {
+        let Some(value) = constant.value() else {
+            return;
+        };
+        let span = self.span(value.syntax());
+        self.ret = self.normalize(signature.ret, span);
+        let ret = self.ret;
+        let id = self.expr(&value, Some(ret));
+        self.body.root = self.coerce(id, ret, Site::Plain);
+    }
+
     fn function(&mut self, function: &ast::FnItem, signature: &FnSig) {
-        self.ret = signature.ret;
+        let span = self.span(function.syntax());
+        self.ret = self.normalize(signature.ret, span);
         let list = function.params();
         let written: Vec<ast::Param> = list.iter().flat_map(|l| l.params()).collect();
 
@@ -210,8 +238,9 @@ impl Checker<'_, '_> {
             let Some(value) = param.default().and_then(|d| d.value()) else {
                 continue;
             };
-            let id = self.expr(&value, Some(sig.ty));
-            let id = self.coerce(id, sig.ty, Site::Borrow);
+            let ty = self.normalize(sig.ty, span);
+            let id = self.expr(&value, Some(ty));
+            let id = self.coerce(id, ty, Site::Borrow);
             self.body.defaults.push((at as u32, id));
         }
 
@@ -220,6 +249,7 @@ impl Checker<'_, '_> {
         {
             let span = self.span(own.syntax());
             let mutable = convention != crate::sig::Convention::Read;
+            let ty = self.normalize(ty, span);
             let local = self.local(intern("self"), ty, mutable, span);
             self.body.params.push(local);
             self.scope.push((intern("self"), Entry::Local(local)));
@@ -229,7 +259,8 @@ impl Checker<'_, '_> {
                 .name()
                 .map_or_else(|| self.span(param.syntax()), |n| self.span(n.syntax()));
             let mutable = sig.convention != crate::sig::Convention::Read;
-            let local = self.local(sig.name, sig.ty, mutable, span);
+            let ty = self.normalize(sig.ty, span);
+            let local = self.local(sig.name, ty, mutable, span);
             self.body.params.push(local);
             self.scope.push((sig.name, Entry::Local(local)));
         }
@@ -349,6 +380,11 @@ impl Checker<'_, '_> {
                 Some(VarKind::Float) => "{float}".into(),
                 _ => "_".into(),
             },
+            Ty::Proj(assoc, args) => {
+                let self_ty = args.as_slice().first().copied().unwrap_or(Ty::Error);
+                let of = mote_base::stack_guard(|| self.name_of_ty(self_ty));
+                format!("{of}.{}", self.name_of_def(assoc))
+            }
             Ty::Error => "{unknown}".into(),
         }
     }
@@ -460,6 +496,7 @@ impl Checker<'_, '_> {
     }
 
     fn finish(mut self) -> Checked {
+        self.settle_obligations();
         self.write_back();
         self.check_literals();
         let mut body = std::mem::take(&mut self.body);

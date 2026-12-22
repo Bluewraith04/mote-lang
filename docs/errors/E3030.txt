@@ -1,0 +1,30 @@
+TITLE
+    supertrait not implemented
+
+RULE
+    A type with a trait also has every supertrait of it.
+
+WHY
+    Code that asks for the trait calls the supertraits' methods too.
+
+WRONG
+        trait Named {}
+
+        trait Person: Named {}
+
+        extend Int: Person {}
+
+RIGHT
+        trait Named {}
+
+        trait Person: Named {}
+
+        extend Int: Named {}
+
+        extend Int: Person {}
+
+FIXES
+    1. Write an `extend` block for the supertrait.
+
+SEE ALSO
+    E3010

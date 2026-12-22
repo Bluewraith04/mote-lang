@@ -18,6 +18,7 @@ struct Data {
     depth: u32,
     has_vars: bool,
     has_params: bool,
+    has_projections: bool,
 }
 
 /// The type arguments of an item. Equal lists are one list, so comparing and
@@ -40,19 +41,21 @@ impl TyList {
             return TyList(Some(data));
         }
         let (mut size, mut depth) = (0u32, 0u32);
-        let (mut has_vars, mut has_params) = (false, false);
+        let (mut has_vars, mut has_params, mut has_projections) = (false, false, false);
         for &ty in types {
             size = size.saturating_add(1);
             match ty {
                 Ty::Var(_) => has_vars = true,
                 Ty::Param(_) => has_params = true,
-                Ty::Adt(_, TyList(Some(inner))) => {
-                    size = size.saturating_add(inner.size);
-                    depth = depth.max(inner.depth);
-                    has_vars |= inner.has_vars;
-                    has_params |= inner.has_params;
-                }
                 _ => {}
+            }
+            has_projections |= matches!(ty, Ty::Proj(..));
+            if let Some(TyList(Some(inner))) = ty.arguments() {
+                size = size.saturating_add(inner.size);
+                depth = depth.max(inner.depth);
+                has_vars |= inner.has_vars;
+                has_params |= inner.has_params;
+                has_projections |= inner.has_projections;
             }
         }
         let types: &'static [Ty] = Box::leak(types.into());
@@ -63,6 +66,7 @@ impl TyList {
             depth: depth + 1,
             has_vars,
             has_params,
+            has_projections,
         }));
         lists.insert(types, data);
         TyList(Some(data))
@@ -90,6 +94,10 @@ impl TyList {
 
     pub fn has_params(self) -> bool {
         self.0.is_some_and(|data| data.has_params)
+    }
+
+    pub fn has_projections(self) -> bool {
+        self.0.is_some_and(|data| data.has_projections)
     }
 
     /// The list with each parameter replaced by its argument.

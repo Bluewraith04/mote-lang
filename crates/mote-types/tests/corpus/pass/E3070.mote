@@ -1,0 +1,9 @@
+trait Base {}
+
+trait Left: Base {}
+
+trait Right: Base {}
+
+trait Both: Left + Right {}
+
+fn main() {}

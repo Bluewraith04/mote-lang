@@ -1,0 +1,9 @@
+struct Point {
+    x: Int
+}
+
+fn copy<T: Copyable>(value: T) {}
+
+fn main() {
+    copy(Point { x: 1 })
+}

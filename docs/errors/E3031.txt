@@ -1,0 +1,33 @@
+TITLE
+    trait default refers to associated type cycle
+
+RULE
+    The default of a type parameter does not name an associated type.
+
+WHY
+    What an associated type stands for depends on the parameters around it.
+
+WRONG
+        trait Source {
+            type Item
+
+            fn count<T = Self.Item>(self) -> Int {
+                0
+            }
+        }
+
+RIGHT
+        trait Source {
+            type Item
+
+            fn count<T = Int>(self) -> Int {
+                0
+            }
+        }
+
+FIXES
+    1. Name a type as the default.
+    2. Remove the default.
+
+SEE ALSO
+    E2085

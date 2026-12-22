@@ -1,0 +1,29 @@
+trait Show {
+    fn show(self) -> Int
+}
+
+extend Int: Show {
+    fn show(self) -> Int {
+        self
+    }
+}
+
+struct Shown<T: Show> {
+    value: T
+}
+
+extend<T: Show> Shown<T>: Show {
+    fn show(self) -> Int {
+        self.value.show()
+    }
+}
+
+fn shown_value<T: Show>(value: T) -> Int {
+    value.show()
+}
+
+fn main() {
+    let a = shown_value(1)
+    let b = shown_value(Shown { value: Shown { value: a } })
+    if b == 1 {}
+}

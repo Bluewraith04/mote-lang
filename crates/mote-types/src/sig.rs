@@ -264,10 +264,12 @@ query! {
                     map: &map,
                     module: data.module,
                     file,
+                    context: None,
                     self_ty: None,
                     params: &[],
                     used: &mut imports,
                     diags: &mut diags,
+                    projecting: 0,
                 };
                 let ty = scope.lower(&written);
                 let span = node_span(file, written.syntax());
@@ -343,17 +345,29 @@ fn lower_item(
         map,
         module: data.module,
         file,
+        context: Some(def),
         self_ty: generics.self_ty,
         params: &generics.params,
         used: imports,
         diags,
+        projecting: 0,
     };
     let Some(item) = ast::Item::cast(node.clone()) else {
-        // A function inside an `extend` block.
-        return match ast::FnItem::cast(node) {
-            Some(f) => SigKind::Fn(function(&mut scope, data, &f)),
-            None => SigKind::Missing,
+        // A constant is a function of no arguments that gives its value.
+        let Some(constant) = ast::AssocConst::cast(node) else {
+            return SigKind::Missing;
         };
+        let ret = constant.ty().map_or(Ty::Error, |written| {
+            let ty = scope.lower(&written);
+            let span = node_span(file, written.syntax());
+            private_in_public(scope.map, data.vis, ty, span, scope.diags);
+            ty
+        });
+        return SigKind::Fn(FnSig {
+            receiver: None,
+            params: Vec::new(),
+            ret,
+        });
     };
     match item {
         ast::Item::FnItem(f) => SigKind::Fn(function(&mut scope, data, &f)),

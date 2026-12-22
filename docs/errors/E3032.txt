@@ -1,0 +1,36 @@
+TITLE
+    ambiguous associated type
+
+RULE
+    `T.Name` is used when one bound of `T` declares `Name`.
+
+WHY
+    The compiler does not guess which trait is meant.
+
+WRONG
+        trait Reads {
+            type Item
+        }
+
+        trait Writes {
+            type Item
+        }
+
+        fn copy<T: Reads + Writes>(item: T.Item) {}
+
+RIGHT
+        trait Reads {
+            type Item
+        }
+
+        trait Writes {
+            type Item
+        }
+
+        fn copy<T: Reads + Writes>(item: (T as Reads).Item) {}
+
+FIXES
+    1. Write `(T as Trait).Name`.
+
+SEE ALSO
+    E3121

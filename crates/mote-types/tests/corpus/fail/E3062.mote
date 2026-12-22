@@ -1,0 +1,20 @@
+trait Show {
+    fn show(self) -> Int
+}
+
+struct Point {
+    x: Int
+}
+
+fn call<T>(a: T) {
+    a.go() //~ E3062
+}
+
+fn bounded<T: Show>(a: T) {
+    a.shows() //~ E3062
+    T.make() //~ E3062
+}
+
+fn main() {
+    Point { x: 1 }.show() //~ E3062
+}

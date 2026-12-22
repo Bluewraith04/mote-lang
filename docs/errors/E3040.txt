@@ -1,0 +1,34 @@
+TITLE
+    inherent extend of a foreign type
+
+RULE
+    An `extend` block without a trait is for a struct or enum of this
+    package.
+
+WHY
+    Two packages could add the same name to one type.
+
+WRONG
+        extend Int {
+            fn double(self) -> Int {
+                self * 2
+            }
+        }
+
+RIGHT
+        trait Double {
+            fn double(self) -> Int
+        }
+
+        extend Int: Double {
+            fn double(self) -> Int {
+                self * 2
+            }
+        }
+
+FIXES
+    1. Declare a trait and implement it for the type.
+    2. Wrap the type in a struct.
+
+SEE ALSO
+    E3050

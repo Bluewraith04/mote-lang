@@ -1,0 +1,20 @@
+trait Source {
+    type Item
+}
+
+struct Point {
+    x: Int
+}
+
+extend Point: Source {
+    type Item = Int
+}
+
+fn take(value: (Point as Source).Item) -> Int {
+    value + 1
+}
+
+fn main() {
+    let x = take(1)
+    if x == 2 {}
+}

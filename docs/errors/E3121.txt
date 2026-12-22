@@ -1,0 +1,29 @@
+TITLE
+    qualified path: trait has no such associated type
+
+RULE
+    `(T as Trait).Name` names an associated type that `Trait` or one of its
+    supertraits declares.
+
+WHY
+    There is no other type the path could mean.
+
+WRONG
+        trait Source {
+            type Item
+        }
+
+        fn take<T: Source>(item: (T as Source).Output) {}
+
+RIGHT
+        trait Source {
+            type Item
+        }
+
+        fn take<T: Source>(item: (T as Source).Item) {}
+
+FIXES
+    1. Check the spelling.
+
+SEE ALSO
+    E3032

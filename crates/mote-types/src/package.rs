@@ -7,11 +7,12 @@ use mote_db::{Cx, query};
 use mote_syntax::ast::{self, AstNode};
 use rustc_hash::{FxHashMap, FxHashSet};
 
-use crate::collect::{name_of, name_ref};
+use crate::collect::{alias_of, name_ref};
 use crate::defs::{DefMap, Entity, Vis, def_map};
 use crate::generics::{Site, generics_of, headers_unify};
 use crate::report::{error, warning};
 use crate::sig::{alias_type, emit_all, item_signature, name_span};
+use crate::traits::{conformance, predicates_of};
 use crate::ty::{DefId, DefKind, Ty};
 use crate::typecheck::typecheck_body;
 
@@ -42,7 +43,8 @@ fn held(cx: &Cx<'_>, def: DefId, holds: &Holds) -> (Vec<DefId>, FxHashSet<u32>) 
     let (mut defs, mut params) = (Vec::new(), FxHashSet::default());
     if let Some(adt) = signature.as_adt() {
         for field in adt.variants.iter().flat_map(|v| &v.fields) {
-            holds_of(field.ty, holds, &mut defs, &mut params);
+            let ty = crate::solve::normalize_concrete(cx, field.ty);
+            holds_of(ty, holds, &mut defs, &mut params);
         }
     }
     (defs, params)
@@ -209,7 +211,7 @@ fn leaf_span(
         None => {
             let span = last?;
             if *leaf == wanted {
-                return Some(name_of(file, tree).map_or(span, |(_, s)| s));
+                return Some(alias_of(file, tree).map_or(span, |(_, s)| s));
             }
             *leaf += 1;
             None
@@ -226,11 +228,21 @@ fn unused_imports(cx: &Cx<'_>, map: &DefMap, extends: Vec<u32>) {
             DefKind::Struct | DefKind::Enum => {
                 used.extend(&item_signature(cx, data.def).imports);
             }
-            DefKind::Function => {
+            DefKind::Function | DefKind::Const => {
                 used.extend(&item_signature(cx, data.def).imports);
                 used.extend(&typecheck_body(cx, data.def).imports);
             }
-            DefKind::Module => {}
+            DefKind::Trait => used.extend(&predicates_of(cx, data.def).imports),
+            DefKind::Extend => {
+                used.extend(&predicates_of(cx, data.def).imports);
+                if let Some(header) = conformance(cx, data.def) {
+                    used.extend(&header.imports);
+                }
+            }
+            DefKind::Module | DefKind::AssocType => {}
+        }
+        if matches!(data.kind, DefKind::Struct | DefKind::Enum) {
+            used.extend(&predicates_of(cx, data.def).imports);
         }
     }
     used.extend(extends);
@@ -241,8 +253,9 @@ fn unused_imports(cx: &Cx<'_>, map: &DefMap, extends: Vec<u32>) {
             .names
             .get(&import.name)
             .filter(|b| b.import == Some(at));
-        let checked =
-            bound.is_some_and(|b| !matches!(b.entity, Entity::Error | Entity::Unsupported));
+        // An `as _` import binds no name.
+        let checked = map.unnamed.iter().any(|&(.., import)| import == at)
+            || bound.is_some_and(|b| !matches!(b.entity, Entity::Error | Entity::Unsupported));
         if !checked || import.vis != Vis::Private || used.contains(&at) {
             continue;
         }
@@ -271,6 +284,7 @@ query! {
         recursive_types(cx, &map);
         shared_names(cx, &map);
         overlapping_methods(cx, &map);
+        crate::coherence::check(cx, &map);
         let imports = extend_headers(cx, &map);
         unused_imports(cx, &map, imports);
     }

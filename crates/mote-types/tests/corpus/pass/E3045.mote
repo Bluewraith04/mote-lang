@@ -1,0 +1,21 @@
+trait Shape {
+    fn area(self) -> Int
+}
+
+pub struct Point {
+    x: Int
+}
+
+extend Point: Shape {
+    fn area(self) -> Int {
+        self.x
+    }
+}
+
+extend Point {
+    pub fn origin() -> Point {
+        Point { x: 0 }
+    }
+}
+
+fn main() {}

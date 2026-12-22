@@ -1,0 +1,40 @@
+TITLE
+    no such method
+
+RULE
+    A method is a function with `self` of an `extend` block of the type, of a
+    trait the type has, or of a bound of a type parameter.
+
+WHY
+    There is no lookup at run time.
+
+WRONG
+        struct Point {
+            x: Int
+        }
+
+        fn main() {
+            let length = Point { x: 1 }.length()
+        }
+
+RIGHT
+        struct Point {
+            x: Int
+        }
+
+        extend Point {
+            fn length(self) -> Int {
+                self.x
+            }
+        }
+
+        fn main() {
+            let length = Point { x: 1 }.length()
+        }
+
+FIXES
+    1. Check the spelling.
+    2. Add a bound that declares the method.
+
+SEE ALSO
+    E3044

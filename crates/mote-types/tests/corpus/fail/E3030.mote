@@ -1,0 +1,11 @@
+trait Base {}
+
+trait Derived: Base {}
+
+struct Point {
+    x: Int
+}
+
+extend Point: Derived {} //~ E3030
+
+fn main() {}

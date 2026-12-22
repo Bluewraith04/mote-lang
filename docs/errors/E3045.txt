@@ -1,0 +1,36 @@
+TITLE
+    "pub" on a conformance member
+
+RULE
+    Members of a conformance take no visibility.
+
+WHY
+    They are as visible as the trait.
+
+WRONG
+        trait Area {
+            fn area(self) -> Int
+        }
+
+        extend Int: Area {
+            pub fn area(self) -> Int {
+                self
+            }
+        }
+
+RIGHT
+        trait Area {
+            fn area(self) -> Int
+        }
+
+        extend Int: Area {
+            fn area(self) -> Int {
+                self
+            }
+        }
+
+FIXES
+    1. Remove `pub`.
+
+SEE ALSO
+    E0252

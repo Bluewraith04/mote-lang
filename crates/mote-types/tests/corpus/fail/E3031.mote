@@ -1,0 +1,9 @@
+trait Source {
+    type Item
+
+    fn pick<T = Self.Item>(self) -> Int { //~ E3031
+        0
+    }
+}
+
+fn main() {}

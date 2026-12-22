@@ -1,0 +1,21 @@
+trait Show {}
+
+trait Carries<T> {}
+
+struct Point {
+    x: Int
+}
+
+struct Holder<T> {
+    value: T
+}
+
+extend Point: Show {}
+extend Holder<Bool>: Show {}
+extend Holder<Int>: Show {}
+
+extend Point: Carries<Int> {}
+extend Point: Carries<Bool> {}
+extend<T> Holder<T>: Carries<T> {}
+
+fn main() {}

@@ -1,0 +1,9 @@
+trait Show {}
+
+struct Point {
+    x: Int
+}
+
+fn never() where Point: Show {} //~ W3001
+
+fn main() {}

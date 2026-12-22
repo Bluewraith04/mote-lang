@@ -1,0 +1,33 @@
+TITLE
+    required member missing in extend
+
+RULE
+    A conformance has every method and constant of the trait that has no
+    default.
+
+WHY
+    Code that asks for the trait uses all of its members.
+
+WRONG
+        trait Area {
+            fn area(self) -> Int
+        }
+
+        extend Int: Area {}
+
+RIGHT
+        trait Area {
+            fn area(self) -> Int
+        }
+
+        extend Int: Area {
+            fn area(self) -> Int {
+                self
+            }
+        }
+
+FIXES
+    1. Add the missing members.
+
+SEE ALSO
+    E3042

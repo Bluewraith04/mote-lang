@@ -1,0 +1,34 @@
+trait Make {
+    fn make() -> Self
+    fn count() -> Int
+}
+
+extend Int: Make {
+    fn make() -> Int {
+        0
+    }
+
+    fn count() -> Int {
+        1
+    }
+}
+
+extend Bool: Make {
+    fn make() -> Bool {
+        true
+    }
+
+    fn count() -> Int {
+        2
+    }
+}
+
+fn counted<T: Make>(value: T) -> Int {
+    T.count()
+}
+
+fn main() {
+    let n: Int = Make.make()
+    let total = Int.count() + Bool.count() + counted(true)
+    if n == total {}
+}

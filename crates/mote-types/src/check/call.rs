@@ -6,13 +6,13 @@ use mote_syntax::ast::{self, AstNode};
 
 use super::expr::Resolved;
 use super::generic::{Choice, Written};
+use super::method::Member;
 use super::ops::Place;
 use super::{Checker, Site};
 use crate::body::{Callee, ExprId, ExprKind};
 use crate::collect::name_ref;
 use crate::defs::{Entity, nearest};
-use crate::generics::Generics;
-use crate::infer::VarKind;
+use crate::generics::{Generics, generics_of};
 use crate::sig::{Convention, FnSig, Shape, item_signature};
 use crate::ty::{DefId, DefKind, Ty, TyList};
 
@@ -36,12 +36,12 @@ struct Argument {
 }
 
 /// What a call names and where it is.
-struct Target {
-    name: Symbol,
-    at: Span,
-    written: Written,
-    span: Span,
-    expected: Option<Ty>,
+pub(super) struct Target {
+    pub name: Symbol,
+    pub at: Span,
+    pub written: Written,
+    pub span: Span,
+    pub expected: Option<Ty>,
 }
 
 /// The method call a marker applies to: the first one of the chain.
@@ -159,7 +159,7 @@ impl Checker<'_, '_> {
                     let entity = Entity::Variant(def, variant);
                     let written = Written {
                         owner: self.expected_arguments(expected),
-                        own: Vec::new(),
+                        ..Written::default()
                     };
                     let target = Target {
                         name,
@@ -211,11 +211,12 @@ impl Checker<'_, '_> {
                         self.stray(args);
                         return self.poison(span);
                     };
-                    let type_args = self.function_arguments(&item.generics, &target);
+                    let type_args = self.item_arguments(def, &item.generics, &target);
                     // `Type.method(value, ..)` passes the receiver first.
                     let mut params = params_of(signature, true);
                     let expected = target.expected;
-                    let ret = self.at_instance(&mut params, signature.ret, &type_args, expected);
+                    let ret =
+                        self.at_instance(&mut params, signature.ret, &type_args, expected, at);
                     let args = self.arguments(&params, args, at, name);
                     let kind = ExprKind::Call {
                         callee: Callee::Function(def, TyList::new(&type_args)),
@@ -274,7 +275,7 @@ impl Checker<'_, '_> {
     ) -> ExprId {
         let Target { at, span, .. } = *target;
         let type_args = self.adt_arguments(def, is_variant, &target.written, at);
-        let declared = self.variant_at(def, variant, &type_args);
+        let declared = self.variant_at(def, variant, &type_args, at);
         let Some(declared) = declared.filter(|v| v.shape == Shape::Tuple) else {
             self.not_a_function(at);
             self.stray(args);
@@ -346,8 +347,8 @@ impl Checker<'_, '_> {
                     name,
                     at: name_span,
                     written: Written {
-                        owner: Vec::new(),
                         own,
+                        ..Written::default()
                     },
                     span,
                     expected,
@@ -371,55 +372,12 @@ impl Checker<'_, '_> {
             span,
             expected,
         } = target;
+        self.select();
         let ty = self.ty_of(receiver);
-        let def = match ty {
-            Ty::Adt(def, _) => def,
-            Ty::Param(_) => {
-                let owner = self.name_of_ty(ty);
-                self.report(
-                    Code::E3020,
-                    name_span,
-                    format!("`{owner}` has no method `{name}`"),
-                    "A type parameter has only what every type has.",
-                    "use a concrete type",
-                );
-                self.stray(args);
-                return self.poison(span);
-            }
-            Ty::Error | Ty::Never => {
-                self.stray(args);
-                return self.poison(span);
-            }
-            Ty::Var(_) if self.table.kind(ty) == Some(VarKind::Any) => {
-                self.report(
-                    Code::E2009,
-                    span,
-                    "the type must be known before a method is called",
-                    "Types are inferred from left to right.",
-                    "write the type of the value",
-                );
-                self.stray(args);
-                return self.poison(span);
-            }
-            _ => {
-                self.unsupported(name_span, "methods of built-in types");
-                self.stray(args);
-                return self.poison(span);
-            }
+        let Some(method) = self.find_method(ty, name, name_span, span) else {
+            self.stray(args);
+            return self.poison(span);
         };
-        let method = match self.choose_method(def, name, ty, name_span) {
-            Choice::One(method) => method,
-            Choice::Ambiguous => {
-                self.stray(args);
-                return self.poison(span);
-            }
-            Choice::Missing => {
-                self.no_method(def, name, ty, name_span);
-                self.stray(args);
-                return self.poison(span);
-            }
-        };
-        self.check_method_visibility(method, name, name_span);
         let item = item_signature(self.cx, method);
         let Some(signature) = item.as_fn() else {
             self.stray(args);
@@ -453,8 +411,9 @@ impl Checker<'_, '_> {
         if let Some(self_ty) = generics.self_ty {
             self.table.unify(self_ty.substitute(&type_args), ty);
         }
+        self.register(method, &type_args, name_span);
         let mut params = params_of(signature, false);
-        let ret = self.at_instance(&mut params, signature.ret, &type_args, expected);
+        let ret = self.at_instance(&mut params, signature.ret, &type_args, expected, name_span);
         let args = self.arguments(&params, args, name_span, name);
         let kind = ExprKind::Call {
             callee: Callee::Function(method, TyList::new(&type_args)),
@@ -464,6 +423,44 @@ impl Checker<'_, '_> {
         self.push(ret, span, kind)
     }
 
+    /// The function a value of type `ty` has under `name`: one of its own
+    /// `extend` blocks, else one of a trait.
+    fn find_method(&mut self, ty: Ty, name: Symbol, name_span: Span, span: Span) -> Option<DefId> {
+        match ty {
+            Ty::Error | Ty::Never => return None,
+            Ty::Var(_) => {
+                self.report(
+                    Code::E2009,
+                    span,
+                    "the type must be known before a method is called",
+                    "Types are inferred from left to right.",
+                    "write the type of the value",
+                );
+                return None;
+            }
+            _ => {}
+        }
+        if let Ty::Adt(def, _) = ty {
+            match self.choose_method(def, name, ty, name_span) {
+                Choice::One(method) => {
+                    self.check_method_visibility(method, name, name_span);
+                    return Some(method);
+                }
+                Choice::Ambiguous => return None,
+                Choice::Missing => {}
+            }
+        }
+        match self.trait_item(ty, name, name_span) {
+            Member::Trait(method) => return Some(method),
+            Member::Error => {}
+            Member::Missing => match ty {
+                Ty::Adt(..) | Ty::Param(_) | Ty::Proj(..) => self.no_method(ty, name, name_span),
+                _ => self.unsupported(name_span, "methods of built-in types"),
+            },
+        }
+        None
+    }
+
     /// Puts type arguments into parameters and a result, and returns the result.
     fn at_instance(
         &mut self,
@@ -471,16 +468,52 @@ impl Checker<'_, '_> {
         ret: Ty,
         type_args: &[Ty],
         expected: Option<Ty>,
+        span: Span,
     ) -> Ty {
-        if type_args.is_empty() {
-            return ret;
-        }
+        self.select();
         for param in params {
-            param.ty = param.ty.substitute(type_args);
+            param.ty = self.normalize(param.ty.substitute(type_args), span);
         }
-        let ret = ret.substitute(type_args);
-        self.hint(ret, expected);
+        let ret = self.normalize(ret.substitute(type_args), span);
+        if !type_args.is_empty() {
+            self.hint(ret, expected);
+            self.select();
+        }
         ret
+    }
+
+    /// The type arguments of a function or constant named by a path, with its
+    /// bounds required.
+    pub(super) fn item_arguments(
+        &mut self,
+        def: DefId,
+        generics: &Generics,
+        target: &Target,
+    ) -> Vec<Ty> {
+        let owner = self.map.def(def).and_then(|d| d.owner);
+        let Some(trait_) = owner.filter(|&o| self.kind_of(o) == Some(DefKind::Trait)) else {
+            let args = self.function_arguments(generics, target);
+            self.register(def, &args, target.at);
+            return args;
+        };
+        let from = generics.inherited;
+        let args = self.instantiate(generics, from, &target.written.own, target.at, target.name);
+        if let Some(self_ty) = target.written.self_ty {
+            self.table.unify(args[0], self_ty);
+            self.register(def, &args, target.at);
+            return args;
+        }
+        if !target.written.owner.is_empty() {
+            let trait_generics = generics_of(self.cx, trait_);
+            let written = &target.written.owner;
+            let name = self.name_of_def(trait_);
+            let given = self.instantiate(&trait_generics, 1, written, target.at, name);
+            for (&arg, &given) in args[1..from].iter().zip(&given[1..]) {
+                self.table.unify(arg, given);
+            }
+        }
+        self.register_bare(def, &args, target.at);
+        args
     }
 
     /// The type arguments of a function named by a path.
@@ -492,8 +525,8 @@ impl Checker<'_, '_> {
             && !target.written.owner.is_empty()
         {
             let written = Written {
-                owner: Vec::new(),
                 own: target.written.owner.clone(),
+                ..Written::default()
             };
             let given = self.adt_arguments(owner, false, &written, target.at);
             let extended = Ty::Adt(owner, of).substitute(&args);
@@ -510,16 +543,25 @@ impl Checker<'_, '_> {
         }
     }
 
-    fn no_method(&mut self, owner: DefId, name: Symbol, ty: Ty, span: Span) {
+    fn no_method(&mut self, ty: Ty, name: Symbol, span: Span) {
         let written = self.name_of_ty(ty);
+        let methods = match ty {
+            Ty::Adt(owner, _) => self.map.def(owner).map_or(&[][..], |d| &d.methods),
+            _ => &[],
+        };
+        // A block for other type arguments has the name.
+        let (code, help) = if methods.iter().any(|(n, _)| *n == name) {
+            (Code::E1001, "check the type arguments")
+        } else {
+            (Code::E3062, "check the spelling")
+        };
         let mut diag = crate::report::error(
-            Code::E1001,
+            code,
             span,
             format!("`{written}` has no method `{name}`"),
-            "A method is a function of an `extend` block with `self`.",
-            "check the spelling",
+            "A method is a function with `self` of an `extend` block or of a trait.",
+            help,
         );
-        let methods = self.map.def(owner).map_or(&[][..], |d| &d.methods);
         let others = methods.iter().filter(|(n, _)| *n != name);
         if let Some(close) = nearest(name.as_str(), others.map(|(n, _)| n.as_str())) {
             diag = diag.suggest_maybe(span, "a similar method exists", close);
@@ -620,6 +662,7 @@ impl Checker<'_, '_> {
             };
             given[index] = true;
             let id = self.argument(&params[index], &arg.value);
+            self.select();
             checked.push((index as u32, id));
         }
         let missing: Vec<&Param> = params

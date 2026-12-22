@@ -1,0 +1,9 @@
+struct Point {
+    x: Int
+}
+
+extend Point: Copyable {} //~ E3052
+
+extend Point: Send {} //~ E3052
+
+fn main() {}

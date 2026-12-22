@@ -6,6 +6,7 @@
 
 pub mod body;
 mod check;
+mod coherence;
 mod collect;
 pub mod defs;
 mod exhaustive;
@@ -18,6 +19,8 @@ pub mod modules;
 mod package;
 mod report;
 pub mod sig;
+mod solve;
+pub mod traits;
 pub mod ty;
 pub mod typecheck;
 
@@ -31,8 +34,9 @@ pub use generics::{
 };
 pub use modules::{PackageSources, module_tree, set_package};
 pub use sig::{AliasType, ItemSignature, alias_type, item_signature};
+pub use solve::normalize_concrete;
 pub use ty::{DefId, Ty, TyList};
-pub use typecheck::{CheckedBody, InstanceBody, instance_body, typecheck_body};
+pub use typecheck::{CheckedBody, InstanceBody, defaults_of, instance_body, typecheck_body};
 
 use defs::DefMapQuery;
 use package::PackageChecks;
@@ -49,11 +53,11 @@ pub fn check(cx: &Cx<'_>, levels: LintLevels, deny_warnings: bool) -> Report {
             DefKind::Struct | DefKind::Enum => {
                 roots.push(Root::new::<ItemSignature>(data.def));
             }
-            DefKind::Function => {
+            DefKind::Function | DefKind::Const => {
                 roots.push(Root::new::<ItemSignature>(data.def));
                 roots.push(Root::new::<BodyDiagnostics>(data.def));
             }
-            DefKind::Module => {}
+            DefKind::Module | DefKind::Trait | DefKind::Extend | DefKind::AssocType => {}
         }
     }
     roots.push(Root::new::<PackageChecks>(()));

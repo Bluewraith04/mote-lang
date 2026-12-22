@@ -1,0 +1,5 @@
+extend Int: Display {} //~ E3050
+
+extend<T> T: Display {} //~ E3050
+
+fn main() {}

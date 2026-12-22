@@ -41,11 +41,16 @@ impl fmt::Display for MangleError {
 }
 
 /// The symbol of a function named `pkg.<module path>.<type>.<name>`, followed
-/// by the type arguments of an instance, as in `<Int64;pkg.Point>`.
+/// by the type arguments of an instance, as in `<Int64;pkg.Point>`. A method a
+/// trait gives is named `<type path>|<trait path>|<name>`, and its symbol has
+/// `X` and the trait path between the type and the name.
 pub fn function_symbol(name: &str) -> Result<String, MangleError> {
     let (path, arguments) = split_arguments(name);
     let mut symbol = Symbol::default();
-    symbol.path(path)?;
+    match path.split('|').collect::<Vec<_>>()[..] {
+        [type_path, trait_path, method] => symbol.method(type_path, trait_path, method)?,
+        _ => symbol.path(path)?,
+    }
     if let Some(arguments) = arguments {
         symbol.instance(arguments)?;
     }
@@ -161,6 +166,24 @@ impl Symbol {
                 self.paths.push(encoded);
             }
         }
+        Ok(())
+    }
+
+    /// A method of a trait: the type, `X`, the trait, then the method, which
+    /// the segment count of the type includes.
+    fn method(
+        &mut self,
+        type_path: &str,
+        trait_path: &str,
+        method: &str,
+    ) -> Result<(), MangleError> {
+        let whole = encoded_path(&format!("{type_path}.{method}"))?;
+        let ident = identifier(method);
+        let last = format!("{}{ident}", ident.len());
+        self.out.push_str(&whole[..whole.len() - last.len()]);
+        self.out.push('X');
+        self.path(trait_path)?;
+        self.out.push_str(&last);
         Ok(())
     }
 
@@ -382,6 +405,14 @@ mod tests {
         assert_eq!(
             function_symbol("pkg.f<pkg.Pair<Bool;Char>>").unwrap(),
             "_M1N23pkg1fITPN23pkg4PairITbTcEE"
+        );
+    }
+
+    #[test]
+    fn a_trait_method_names_its_type_and_trait() {
+        assert_eq!(
+            function_symbol("util_v1.Foo|std.Debug|fmt").unwrap(),
+            "_M1N37util_v13FooXN23std5Debug3fmt"
         );
     }
 
