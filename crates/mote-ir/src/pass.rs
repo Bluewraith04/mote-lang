@@ -50,7 +50,9 @@ impl PassError {
                 Code::E9061,
                 format!("the pass `{pass}` ran on `{function}` at {found}, not {expected}"),
             )
-            .primary(at, "the function is lowered here"),
+            .primary(at, "the function is lowered here")
+            .rule("a pass runs only on functions of its input level")
+            .help("report a compiler bug with the source file and the message"),
             PassError::Invalid { after, errors } => {
                 let first = errors.first();
                 let function = first.map_or("?", |e| e.function.as_str());
@@ -60,6 +62,8 @@ impl PassError {
                     format!("the IR of `{function}` is invalid after `{after}`{detail}"),
                 )
                 .primary(at, "the function is lowered here")
+                .rule("the IR of a function verifies after lowering and after every pass")
+                .help("report a compiler bug with the source file and the message")
             }
         }
     }

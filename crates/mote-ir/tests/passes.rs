@@ -1,6 +1,6 @@
 //! Passes, and the checks that run between them.
 
-use mote_base::DUMMY_SPAN;
+use mote_base::{DUMMY_SPAN, DiagSink, FileId, Span};
 use mote_ir::mem2reg::Mem2Reg;
 use mote_ir::ownership::InsertOwnership;
 use mote_ir::pass::{Pass, PassError, PassInfo, run_pipeline};
@@ -162,6 +162,24 @@ fn a_pass_that_leaves_invalid_ir_is_reported() {
     assert_eq!(*after, "breaks");
     assert_eq!(errors[0].rule, Rule::Types);
     assert_eq!(error.diag(DUMMY_SPAN).code().as_str(), "E9060");
+}
+
+#[test]
+fn pass_errors_are_complete_diagnostics() {
+    let mut wrong_level = function(PROMOTABLE);
+    wrong_level.level = Level::L0;
+    let mut invalid = function(PROMOTABLE);
+    let errors = [
+        run_pipeline(&[&Mem2Reg], &mut wrong_level, |_, _| {}),
+        run_pipeline(&[&Breaks], &mut invalid, |_, _| {}),
+    ];
+    let at = Span::new(FileId::from_u32(0), 0, 1);
+    let mut sink = DiagSink::new();
+    for error in errors {
+        // The sink panics on a diagnostic without a rule or a help line.
+        error.expect_err("the pass fails").diag(at).emit(&mut sink);
+    }
+    assert_eq!(sink.error_count(), 2);
 }
 
 #[test]

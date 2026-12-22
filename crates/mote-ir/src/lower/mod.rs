@@ -280,7 +280,9 @@ impl Lowerer<'_, '_> {
                 Code::E9063,
                 format!("`{}` has more than {limit} instructions", self.b.f.name),
             )
-            .primary(at, "this function is too large");
+            .primary(at, "this function is too large")
+            .rule("a function lowers to at most 16777216 instructions")
+            .help("split the function into smaller functions");
             self.diags.push(diag);
         }
     }
