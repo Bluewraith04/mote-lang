@@ -254,6 +254,11 @@ pub fn elaborate(cx: &Cx<'_>, predicates: &[Predicate]) -> Vec<Predicate> {
 
 /// Whether a trait is one of its own supertraits.
 pub fn supertrait_cycle(cx: &Cx<'_>, trait_: DefId) -> bool {
+    requires(cx, trait_, trait_)
+}
+
+/// Whether `above_it` is a direct or indirect supertrait of `trait_`.
+pub fn requires(cx: &Cx<'_>, trait_: DefId, above_it: DefId) -> bool {
     let above = |of: DefId| -> Vec<DefId> {
         let predicates = predicates_of(cx, of);
         let supers = predicates
@@ -265,7 +270,7 @@ pub fn supertrait_cycle(cx: &Cx<'_>, trait_: DefId) -> bool {
     let mut seen = FxHashSet::default();
     let mut pending = above(trait_);
     while let Some(next) = pending.pop() {
-        if next == trait_ {
+        if next == above_it {
             return true;
         }
         if seen.insert(next) {

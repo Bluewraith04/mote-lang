@@ -349,7 +349,12 @@ fn compute(cx: &Cx<'_>, def: DefId) -> Generics {
                 (params, self_ty) = site.extend_header(&item);
             }
         }
-        DefKind::Alias | DefKind::Module | DefKind::AssocType | DefKind::Const => {}
+        DefKind::Alias => {
+            if let Some(t) = ast::TypeItem::cast(node) {
+                site.declare(t.generic_params(), &mut params);
+            }
+        }
+        DefKind::Module | DefKind::AssocType | DefKind::Const => {}
     }
     if matches!(data.kind, DefKind::Struct | DefKind::Enum) {
         let args: Vec<Ty> = (0..params.len() as u32).map(Ty::Param).collect();
@@ -397,6 +402,20 @@ query! {
     {
         Arc::new(compute(cx, def))
     }
+}
+
+/// The arguments of the block of an inherent member at which its self type is
+/// `self_ty`.
+pub(crate) fn inherent_args(cx: &Cx<'_>, member: DefId, self_ty: Ty) -> Option<Vec<Ty>> {
+    let generics = generics_of(cx, member);
+    let mut table = InferTable::new(u32::MAX);
+    let vars: Vec<Ty> = (0..generics.params.len())
+        .map(|_| table.fresh(VarKind::Any))
+        .collect();
+    let header = generics.self_ty?.substitute(&vars);
+    table
+        .unify(header, self_ty)
+        .then(|| vars.iter().map(|&v| table.zonk(v)).collect())
 }
 
 /// The fields of a struct or enum with its parameters replaced by `args`.

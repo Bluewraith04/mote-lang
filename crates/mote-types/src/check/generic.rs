@@ -5,7 +5,7 @@ use mote_syntax::ast::{self, AstNode};
 
 use super::Checker;
 use super::method::Member;
-use crate::defs::{Entity, PathError};
+use crate::defs::{Entity, PathError, nearest};
 use crate::generics::{Generics, generics_of, headers_unify, is_specialised};
 use crate::infer::VarKind;
 use crate::lower::TypeScope;
@@ -204,13 +204,18 @@ impl Checker<'_, '_> {
             Member::Error => Some(Entity::Error),
             Member::Missing if matches!(self_ty, Ty::Param(_)) => {
                 let owner = self.name_of_ty(self_ty);
-                self.report(
+                let mut diag = crate::report::error(
                     Code::E3062,
                     span,
                     format!("no bound gives `{owner}` a member `{name}`"),
                     "A type parameter has the members its bounds promise.",
                     "add a bound that declares it",
                 );
+                let names = self.member_names(self_ty);
+                if let Some(close) = nearest(name.as_str(), names.into_iter()) {
+                    diag = diag.suggest_maybe(span, "a similar member exists", close);
+                }
+                self.diags.push(diag);
                 Some(Entity::Error)
             }
             Member::Missing => None,
@@ -366,13 +371,33 @@ impl Checker<'_, '_> {
         }
         let alias = alias_type(self.cx, def);
         self.used.extend(&alias.imports);
-        match alias.ty {
-            Ty::Adt(adt, args) => {
-                if !written.own.is_empty() {
-                    let name = self.name_of_def(def);
-                    self.wrong_arguments(span, name.as_str(), 0, written.own.len());
-                }
-                written.own = args.as_slice().to_vec();
+        let generics = generics_of(self.cx, def);
+        let given = written.own.len();
+        let total = generics.params.len();
+        let required = generics
+            .params
+            .iter()
+            .filter(|p| p.default.is_none())
+            .count();
+        let mut args = std::mem::take(&mut written.own);
+        if given != 0 && (given < required || given > total) {
+            let takes = if given > total { total } else { required };
+            let name = self.name_of_def(def);
+            self.wrong_arguments(span, name.as_str(), takes, given);
+            args.clear();
+        }
+        // Arguments that are not written are inferred from the value.
+        if args.is_empty() {
+            args = (0..total).map(|_| self.table.fresh(VarKind::Any)).collect();
+        }
+        for param in &generics.params[args.len()..] {
+            let default = param.default.unwrap_or(Ty::Error);
+            args.push(default.substitute(&args));
+        }
+        self.register(def, &args, span);
+        match alias.ty.substitute(&args) {
+            Ty::Adt(adt, of) => {
+                written.own = of.as_slice().to_vec();
                 Entity::Def(adt)
             }
             Ty::Error => Entity::Error,

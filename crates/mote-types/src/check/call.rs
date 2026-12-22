@@ -13,6 +13,7 @@ use crate::body::{Callee, ExprId, ExprKind};
 use crate::collect::name_ref;
 use crate::defs::{Entity, nearest};
 use crate::generics::{Generics, generics_of};
+use crate::infer::VarKind;
 use crate::sig::{Convention, FnSig, Shape, item_signature};
 use crate::ty::{DefId, DefKind, Ty, TyList};
 
@@ -373,7 +374,13 @@ impl Checker<'_, '_> {
             expected,
         } = target;
         self.select();
-        let ty = self.ty_of(receiver);
+        let mut ty = self.ty_of(receiver);
+        // A number whose type nothing has said takes its default to be called.
+        if matches!(self.table.kind(ty), Some(VarKind::Int | VarKind::Float)) {
+            let default = self.table.default_of(ty);
+            self.table.unify(ty, default);
+            ty = default;
+        }
         let Some(method) = self.find_method(ty, name, name_span, span) else {
             self.stray(args);
             return self.poison(span);
@@ -455,7 +462,14 @@ impl Checker<'_, '_> {
             Member::Error => {}
             Member::Missing => match ty {
                 Ty::Adt(..) | Ty::Param(_) | Ty::Proj(..) => self.no_method(ty, name, name_span),
-                _ => self.unsupported(name_span, "methods of built-in types"),
+                _ => {
+                    let names = self.member_names(ty);
+                    if nearest(name.as_str(), names.into_iter()).is_some() {
+                        self.no_method(ty, name, name_span);
+                    } else {
+                        self.unsupported(name_span, "methods of built-in types");
+                    }
+                }
             },
         }
         None
@@ -562,8 +576,9 @@ impl Checker<'_, '_> {
             "A method is a function with `self` of an `extend` block or of a trait.",
             help,
         );
-        let others = methods.iter().filter(|(n, _)| *n != name);
-        if let Some(close) = nearest(name.as_str(), others.map(|(n, _)| n.as_str())) {
+        let others = self.member_names(ty);
+        let others = others.into_iter().filter(|&n| n != name.as_str());
+        if let Some(close) = nearest(name.as_str(), others) {
             diag = diag.suggest_maybe(span, "a similar method exists", close);
         }
         self.diags.push(diag);

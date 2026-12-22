@@ -35,9 +35,9 @@ fn codes(files: &[(String, String)]) -> Vec<String> {
     found.into_iter().map(|(_, _, code)| code).collect()
 }
 
-/// The codes this crate reports have the prefixes of names and types.
+/// The codes this crate reports have the prefixes of names, types and traits.
 fn is_ours(code: &str) -> bool {
-    ["E1", "E2", "W1", "W2", "E8775"]
+    ["E1", "E2", "E3", "W1", "W2", "W3", "E8775"]
         .iter()
         .any(|prefix| code.starts_with(prefix))
 }
@@ -50,7 +50,8 @@ fn wrong_samples_report_and_right_samples_do_not() {
     for entry in fs::read_dir(folder).expect("explanations") {
         let path = entry.expect("an explanation").path();
         let code = path.file_stem().and_then(|s| s.to_str()).expect("a name");
-        if !is_ours(code) {
+        // E3021 is reported when a program is built, not when it is checked.
+        if !is_ours(code) || code == "E3021" {
             continue;
         }
         let page = fs::read_to_string(&path)
@@ -71,5 +72,5 @@ fn wrong_samples_report_and_right_samples_do_not() {
         checked += 1;
     }
     assert!(failures.is_empty(), "{}", failures.join("\n"));
-    assert!(checked >= 81, "only {checked} explanations");
+    assert!(checked >= 104, "only {checked} explanations");
 }

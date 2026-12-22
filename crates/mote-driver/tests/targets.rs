@@ -97,6 +97,27 @@ fn traits_give_the_same_on_the_jit_the_executable_and_wasm() {
 }
 
 #[test]
+fn the_number_of_threads_does_not_change_the_built_file() {
+    let folder = scratch("threads");
+    let built = ["1", "8"].map(|jobs| {
+        let output = folder.join(format!("out-{jobs}.exe"));
+        let ran = mote(
+            &[
+                "build",
+                text(&program("traits")),
+                &format!("--jobs={jobs}"),
+                "--no-object-cache",
+                &format!("--output={}", text(&output)),
+            ],
+            &folder.join(format!("cache-{jobs}")),
+        );
+        assert_eq!(ran.status, Some(0), "{}", ran.stderr);
+        std::fs::read(output).expect("the built file")
+    });
+    assert!(built[0] == built[1], "the files differ");
+}
+
+#[test]
 fn integer_and_float_operations_give_the_same_on_the_jit_the_executable_and_wasm() {
     let (jit, native, wasm) = on_all("numbers");
     assert_eq!(jit.stdout, "numbers ok\n");

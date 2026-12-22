@@ -56,6 +56,35 @@ impl Checker<'_, '_> {
         }
     }
 
+    /// The names of the members `ty` has: those of its own blocks, of the
+    /// traits it conforms to and of the bounds on it.
+    pub(super) fn member_names(&mut self, ty: Ty) -> Vec<&'static str> {
+        let own = match ty {
+            Ty::Adt(owner, _) => Some(owner),
+            _ => None,
+        };
+        let traits: Vec<DefId> = self
+            .map
+            .defs
+            .iter()
+            .filter(|d| d.kind == DefKind::Trait)
+            .map(|d| d.def)
+            .collect();
+        let mut owners: Vec<DefId> = own.into_iter().collect();
+        owners.extend(traits.into_iter().filter(|&t| self.conforms(ty, t)));
+        for bound in &self.env {
+            if self.table.resolve(bound.self_ty()) == ty {
+                owners.push(bound.trait_);
+            }
+        }
+        owners
+            .into_iter()
+            .filter_map(|owner| self.map.def(owner))
+            .flat_map(|d| d.methods.iter().chain(&d.assoc))
+            .map(|(name, _)| name.as_str())
+            .collect()
+    }
+
     fn member_from(&self, trait_: DefId, name: Symbol) -> Member {
         trait_member(self.map, trait_, name).map_or(Member::Missing, |d| Member::Trait(d.def))
     }

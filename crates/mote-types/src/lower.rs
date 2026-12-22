@@ -7,7 +7,7 @@ use mote_syntax::ast::{self, *};
 
 use crate::collect::name_ref;
 use crate::defs::{DefMap, Entity, PathError};
-use crate::generics::{GenericParam, generics_of};
+use crate::generics::{GenericParam, generics_of, inherent_args};
 use crate::report::{error, first_token, node_span, unsupported};
 use crate::sig::alias_type;
 use crate::traits::{
@@ -101,6 +101,20 @@ impl TypeScope<'_, '_> {
     /// The type of a struct or enum written with `written` arguments, the
     /// omitted ones taking their defaults.
     fn instance(&mut self, def: DefId, written: Vec<Ty>, name: Symbol, span: Span) -> Ty {
+        match self.arguments_of(def, written, name, span) {
+            Some(args) => Ty::Adt(def, TyList::new(&args)),
+            None => Ty::Error,
+        }
+    }
+
+    /// The written arguments of `def` with the defaults of the omitted ones.
+    fn arguments_of(
+        &mut self,
+        def: DefId,
+        written: Vec<Ty>,
+        name: Symbol,
+        span: Span,
+    ) -> Option<Vec<Ty>> {
         let generics = generics_of(self.cx, def);
         self.used.extend(&generics.imports);
         let total = generics.params.len();
@@ -116,29 +130,34 @@ impl TypeScope<'_, '_> {
                 required
             };
             self.wrong_count(span, name.as_str(), takes, written.len());
-            return Ty::Error;
+            return None;
         }
         let mut args = written;
         for param in &generics.params[args.len()..] {
             let default = param.default.unwrap_or(Ty::Error);
             args.push(default.substitute(&args));
         }
-        Ty::Adt(def, TyList::new(&args))
+        Some(args)
     }
 
     fn path(&mut self, path: &PathType) -> Ty {
         let span = node_span(self.file, path.syntax());
         let mut segments: Vec<Symbol> = Vec::new();
         let mut arguments: Option<GenericArgList> = None;
+        // The arguments of the type before an associated type.
+        let mut of_owner: Option<GenericArgList> = None;
         let count = path.segments().count();
         for (at, segment) in path.segments().enumerate() {
             if let Some(args) = segment.generic_args() {
-                if at + 1 < count {
+                if at + 1 == count {
+                    arguments = Some(args);
+                } else if at + 2 == count {
+                    of_owner = Some(args);
+                } else {
                     let span = node_span(self.file, args.syntax());
                     self.wrong_count(span, "this name", 0, args.args().count());
                     return Ty::Error;
                 }
-                arguments = Some(args);
             }
             let Some((name, _)) = segment.name().and_then(|n| name_ref(self.file, &n)) else {
                 return Ty::Error;
@@ -176,10 +195,23 @@ impl TypeScope<'_, '_> {
                 );
                 return Ty::Error;
             }
+            if let Some(args) = &of_owner {
+                let span = node_span(self.file, args.syntax());
+                self.wrong_count(span, "this name", 0, args.args().count());
+                return Ty::Error;
+            }
             // `T.Item` is an associated type of a bound of `T`.
             return segments[1..]
                 .iter()
                 .fold(base, |ty, &name| self.associated(ty, name, span));
+        }
+        if let Some(found) = self.inherent_path(&segments, of_owner.as_ref(), path, span) {
+            return found;
+        }
+        if let Some(args) = &of_owner {
+            let span = node_span(self.file, args.syntax());
+            self.wrong_count(span, "this name", 0, args.args().count());
+            return Ty::Error;
         }
         let used = &mut *self.used;
         let binding = self
@@ -209,10 +241,10 @@ impl TypeScope<'_, '_> {
                 Some(DefKind::Alias) => {
                     let alias = alias_type(self.cx, def);
                     self.used.extend(&alias.imports);
-                    if arguments.is_some() {
-                        self.wrong_count(span, name.as_str(), 0, written.len());
-                    }
-                    return alias.ty;
+                    let Some(args) = self.arguments_of(def, written, name, span) else {
+                        return Ty::Error;
+                    };
+                    return alias.ty.substitute(&args);
                 }
                 Some(kind) => kind.describe(),
                 None => return Ty::Error,
@@ -240,6 +272,73 @@ impl TypeScope<'_, '_> {
             "name a type",
         ));
         Ty::Error
+    }
+
+    /// The associated type an inherent block gives `owner` under `name`.
+    fn inherent(&self, owner: DefId, name: Symbol) -> Option<DefId> {
+        let members = &self.map.def(owner)?.assoc;
+        let &(_, member) = members.iter().find(|(n, _)| *n == name)?;
+        let kind = self.map.def(member)?.kind;
+        (kind == DefKind::Alias).then_some(member)
+    }
+
+    fn inherent_type(&mut self, member: DefId, self_ty: Ty, span: Span) -> Ty {
+        let alias = alias_type(self.cx, member);
+        self.used.extend(&alias.imports);
+        match inherent_args(self.cx, member, self_ty) {
+            Some(args) => alias.ty.substitute(&args),
+            None => {
+                self.diags.push(error(
+                    Code::E1001,
+                    span,
+                    "no `extend` block gives these type arguments this associated type",
+                    "A block gives its members to the types its header names.",
+                    "check the type arguments",
+                ));
+                Ty::Error
+            }
+        }
+    }
+
+    /// `Type.Name`, where `Name` is an associated type of an inherent block.
+    fn inherent_path(
+        &mut self,
+        segments: &[Symbol],
+        of_owner: Option<&GenericArgList>,
+        path: &PathType,
+        span: Span,
+    ) -> Option<Ty> {
+        let (&name, owner_path) = segments.split_last()?;
+        let owner_name = *owner_path.last()?;
+        let used = &mut *self.used;
+        let binding = self
+            .map
+            .resolve(self.module, owner_path, &mut |i| used.push(i));
+        let Entity::Def(owner) = binding.ok()?.entity else {
+            return None;
+        };
+        let written: Vec<Ty> = of_owner
+            .iter()
+            .flat_map(|list| list.args())
+            .map(|a| self.argument(&a))
+            .collect();
+        let (owner, self_ty) = match self.map.def(owner)?.kind {
+            DefKind::Struct | DefKind::Enum => (owner, None),
+            DefKind::Alias => match alias_type(self.cx, owner).ty {
+                Ty::Adt(of, args) => (of, Some(Ty::Adt(of, args))),
+                _ => return None,
+            },
+            _ => return None,
+        };
+        let member = self.inherent(owner, name)?;
+        // Resolving the whole path checks that the member is visible.
+        if let Err((at, problem)) = self.map.resolve(self.module, segments, &mut |_| {}) {
+            let diag = self.path_error(segments, at, problem, path);
+            self.diags.extend(diag);
+            return Some(Ty::Error);
+        }
+        let self_ty = self_ty.unwrap_or_else(|| self.instance(owner, written, owner_name, span));
+        Some(self.inherent_type(member, self_ty, span))
     }
 
     fn path_error(
@@ -534,6 +633,11 @@ impl TypeScope<'_, '_> {
     fn associated(&mut self, base: Ty, name: Symbol, span: Span) -> Ty {
         if base == Ty::Error {
             return Ty::Error;
+        }
+        if let Ty::Adt(owner, _) = base
+            && let Some(member) = self.inherent(owner, name)
+        {
+            return self.inherent_type(member, base, span);
         }
         if self.projecting >= MAX_PROJECTION {
             self.diags.push(error(

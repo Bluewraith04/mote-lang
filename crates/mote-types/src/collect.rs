@@ -273,7 +273,6 @@ impl Collector<'_, '_> {
             }
             AstItem::TypeItem(t) => {
                 self.declare_def(module, file, t, DefKind::Alias, entry, &[]);
-                self.generics(file, t.generic_params().map(|g| g.syntax().clone()));
             }
             AstItem::TraitItem(t) => self.declare_trait(module, file, t, entry),
             AstItem::ImportItem(i) => {
@@ -314,12 +313,6 @@ impl Collector<'_, '_> {
                 None => "`unsafe` functions",
             };
             self.emit(unsupported(span, what));
-        }
-    }
-
-    fn generics(&self, file: FileId, node: Option<mote_syntax::SyntaxNode>) {
-        if let Some(node) = node {
-            self.emit(unsupported(node_span(file, &node), "generics"));
         }
     }
 
@@ -1034,13 +1027,10 @@ impl Collector<'_, '_> {
                         self.literal_value(file, c);
                         (DefKind::Const, name_of(file, c), visibility(c))
                     }
+                    // A type with a name of its own is an alias the type owns.
                     Member::AssocType(t) => {
-                        let span = node_span(file, t.syntax());
-                        self.emit(unsupported(
-                            span,
-                            "associated types in `extend` blocks without a trait",
-                        ));
-                        continue;
+                        attributes(file, t).into_iter().for_each(|d| self.emit(d));
+                        (DefKind::Alias, name_of(file, t), visibility(t))
                     }
                 };
                 if let Some(found) = found {

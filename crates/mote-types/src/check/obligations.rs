@@ -95,10 +95,16 @@ impl Checker<'_, '_> {
 
     /// Solves what can be solved with what is known.
     pub(super) fn select(&mut self) {
+        self.select_with(false);
+    }
+
+    /// [`Self::select`], where `last` lets the only conformance that fits say
+    /// what an unknown `Self` is.
+    fn select_with(&mut self, last: bool) {
         loop {
             let mut progress = false;
             for obligation in std::mem::take(&mut self.pending) {
-                if self.attempt(&obligation) {
+                if self.attempt(&obligation, last) {
                     progress = true;
                 } else {
                     self.pending.push(obligation);
@@ -111,7 +117,7 @@ impl Checker<'_, '_> {
     }
 
     /// Whether the obligation is settled, one way or the other.
-    fn attempt(&mut self, obligation: &Obligation) -> bool {
+    fn attempt(&mut self, obligation: &Obligation, last: bool) -> bool {
         let mut solver = Solver::new(self.cx, &self.env);
         match &obligation.goal {
             &Goal::Project(projection, var) => {
@@ -134,9 +140,11 @@ impl Checker<'_, '_> {
                 true
             }
             Goal::Trait(goal) => {
-                // A conformance does not say what type a function is named on.
+                // The arguments and uses of a value say what it is before a
+                // conformance does, and no conformance says what type a
+                // function is named on.
                 let self_ty = self.table.resolve(goal.self_ty());
-                if obligation.bare && matches!(self_ty, Ty::Var(_)) {
+                if (!last || obligation.bare) && matches!(self_ty, Ty::Var(_)) {
                     return false;
                 }
                 let proved = solver.prove(&mut self.table, goal);
@@ -218,6 +226,7 @@ impl Checker<'_, '_> {
             self.table.unify(var, default);
         }
         self.select();
+        self.select_with(true);
         if !self.diags.is_empty() {
             return;
         }

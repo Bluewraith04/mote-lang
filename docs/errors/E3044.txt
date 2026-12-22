@@ -9,9 +9,19 @@ WHY
     A module sees which names its calls can mean.
 
 WRONG
-        // shapes.mote declares `pub trait Area` and extends `Int` with it.
         fn main() {
             let area = 3.area()
+        }
+
+        // file: shapes.mote
+        pub trait Area {
+            fn area(self) -> Int
+        }
+
+        extend Int: Area {
+            fn area(self) -> Int {
+                self * self
+            }
         }
 
 RIGHT
@@ -19,6 +29,17 @@ RIGHT
 
         fn main() {
             let area = 3.area()
+        }
+
+        // file: shapes.mote
+        pub trait Area {
+            fn area(self) -> Int
+        }
+
+        extend Int: Area {
+            fn area(self) -> Int {
+                self * self
+            }
         }
 
 FIXES

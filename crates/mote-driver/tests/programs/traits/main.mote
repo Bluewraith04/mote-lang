@@ -108,6 +108,67 @@ trait Marked {
 
 extend<T: Area> T: Marked {}
 
+struct Tagged { tag: Int }
+
+trait Tag {
+    fn tag_of(self) -> Int
+}
+
+// A method of the type itself comes before one of a trait.
+extend Tagged {
+    fn tag_of(self) -> Int {
+        1
+    }
+}
+
+extend Tagged: Tag {
+    fn tag_of(self) -> Int {
+        2
+    }
+}
+
+struct Chain { source: Constant }
+
+trait Holds {
+    type Inner: Source
+    fn inner(self) -> Self.Inner
+}
+
+extend Chain: Holds {
+    type Inner = Constant
+
+    fn inner(self) -> Constant {
+        self.source
+    }
+}
+
+// An associated type of an associated type.
+fn deepest<H: Holds>(holder: H) -> H.Inner.Item {
+    holder.inner().item()
+}
+
+type Both<T> = Wrapper<Wrapper<T>>
+
+struct Cell<T> { value: T }
+
+extend<T: Copyable> Cell<T> {
+    type Value = T
+
+    fn read(self) -> Self.Value {
+        self.value
+    }
+}
+
+trait Squared {
+    fn squared(self) -> Int
+}
+
+extend Int: Squared {
+    fn squared(self) -> Int {
+        self * self
+    }
+}
+
 fn total<T: Area>(a: T, b: T) -> Int {
     a.area() + b.area()
 }
@@ -174,6 +235,18 @@ fn main() {
     check(enlarge(Square { side: 1 }).side == 4, 21)
 
     check(square.mark() == 7, 22)
+
+    let tagged = Tagged { tag: 0 }
+    check(tagged.tag_of() == 1, 23)
+    check(Tag.tag_of(tagged) == 2, 24)
+    check(deepest(Chain { source: Constant { value: 6 } }) == 6, 25)
+
+    let both: Both<Constant> = Wrapper { value: Wrapper { value: Constant { value: 8 } } }
+    check(both.item() == 8, 26)
+
+    let read: Cell<Int>.Value = Cell { value: 5 }.read()
+    check(read == 5, 27)
+    check(3.squared() == 9, 28)
 
     let written = sys.write(1, "traits ok\n")
     sys.exit(0)

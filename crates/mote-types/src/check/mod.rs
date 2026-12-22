@@ -29,6 +29,9 @@ use crate::traits::{Predicate, elaborate, predicates_of};
 use crate::ty::{DefId, Ty, TyList};
 use crate::{exhaustive, flow};
 
+/// The deepest type arguments a message writes out.
+const NAMED_DEPTH: u32 = 6;
+
 /// What a name in a body's scopes stands for.
 #[derive(Clone, Copy)]
 enum Entry {
@@ -348,6 +351,11 @@ impl Checker<'_, '_> {
     }
 
     fn name_of_ty(&self, ty: Ty) -> String {
+        self.name_within(ty, NAMED_DEPTH)
+    }
+
+    /// [`Self::name_of_ty`], with `..` for arguments nested deeper than `depth`.
+    fn name_within(&self, ty: Ty, depth: u32) -> String {
         match self.table.resolve(ty) {
             Ty::Null => "Null".into(),
             Ty::Never => "Never".into(),
@@ -361,12 +369,18 @@ impl Checker<'_, '_> {
             Ty::Adt(def, args) => {
                 let mut name = self.name_of_def(def).to_string();
                 if !args.is_empty() {
-                    let names: Vec<String> = args
-                        .as_slice()
-                        .iter()
-                        .map(|&t| mote_base::stack_guard(|| self.name_of_ty(t)))
-                        .collect();
-                    name = format!("{name}<{}>", names.join(", "));
+                    let inside = match depth.checked_sub(1) {
+                        Some(depth) => {
+                            let names: Vec<String> = args
+                                .as_slice()
+                                .iter()
+                                .map(|&t| self.name_within(t, depth))
+                                .collect();
+                            names.join(", ")
+                        }
+                        None => "..".into(),
+                    };
+                    name = format!("{name}<{inside}>");
                 }
                 name
             }
@@ -382,7 +396,7 @@ impl Checker<'_, '_> {
             },
             Ty::Proj(assoc, args) => {
                 let self_ty = args.as_slice().first().copied().unwrap_or(Ty::Error);
-                let of = mote_base::stack_guard(|| self.name_of_ty(self_ty));
+                let of = self.name_within(self_ty, depth.saturating_sub(1));
                 format!("{of}.{}", self.name_of_def(assoc))
             }
             Ty::Error => "{unknown}".into(),

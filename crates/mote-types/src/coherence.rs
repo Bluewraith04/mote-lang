@@ -5,15 +5,16 @@ use mote_base::{Code, Diag, Span, Symbol};
 use mote_db::Cx;
 use mote_syntax::ast::{self, AstNode, HasBody};
 
-use crate::defs::{DefData, DefMap};
+use crate::defs::{DefData, DefMap, Entity};
 use crate::generics::{generics_of, mentions};
 use crate::infer::{InferTable, VarKind};
+use crate::lower::TypeScope;
 use crate::report::{error, node_span, warning};
 use crate::sig::{FnSig, declaration, emit_all, item_signature, name_span};
 use crate::solve::{Solver, holds};
 use crate::traits::{
     Conformance, Predicate, assoc_info, conformance, elaborate, implementation, impls_of,
-    predicates_of, supertrait_cycle,
+    predicates_of, requires, segment_name, supertrait_cycle,
 };
 use crate::ty::{DefId, DefKind, Ty, TyList};
 
@@ -21,6 +22,7 @@ use crate::ty::{DefId, DefKind, Ty, TyList};
 pub(crate) fn check(cx: &Cx<'_>, map: &DefMap) {
     let mut diags = Vec::new();
     for data in &map.defs {
+        alias_bounds(cx, map, data, &mut diags);
         match data.kind {
             DefKind::Trait => trait_item(cx, map, data, &mut diags),
             DefKind::Extend => members(cx, map, data, &mut diags),
@@ -40,7 +42,7 @@ pub(crate) fn check(cx: &Cx<'_>, map: &DefMap) {
 }
 
 fn trait_item(cx: &Cx<'_>, map: &DefMap, data: &DefData, diags: &mut Vec<Diag>) {
-    if supertrait_cycle(cx, data.def)
+    if starts_cycle(cx, map, data.def)
         && let Some(span) = name_span(cx, map, data.def)
     {
         diags.push(error(
@@ -51,6 +53,103 @@ fn trait_item(cx: &Cx<'_>, map: &DefMap, data: &DefData, diags: &mut Vec<Diag>) 
             "remove one of the supertraits",
         ));
     }
+}
+
+/// E3010: a type alias is written only with arguments that meet its bounds.
+fn alias_bounds(cx: &Cx<'_>, map: &DefMap, data: &DefData, diags: &mut Vec<Diag>) {
+    let Some((file, node)) = declaration(cx, map, data.def) else {
+        return;
+    };
+    // The members of a block are definitions of their own.
+    let holds_members = matches!(data.kind, DefKind::Trait | DefKind::Extend);
+    let paths = node.descendants().filter(|n| {
+        !holds_members
+            || !n
+                .ancestors()
+                .any(|outer| ast::FnItem::cast(outer).is_some())
+    });
+    for path in paths.filter_map(ast::PathType::cast) {
+        let segments: Vec<Symbol> = path
+            .segments()
+            .filter_map(|s| segment_name(file, &s))
+            .collect();
+        let Some(Ok(Entity::Def(alias))) = (!segments.is_empty()).then(|| {
+            map.resolve(data.module, &segments, &mut |_| {})
+                .map(|binding| binding.entity)
+        }) else {
+            continue;
+        };
+        // Those of a block are bounds on the type before the name.
+        if map
+            .def(alias)
+            .is_none_or(|d| d.kind != DefKind::Alias || d.owner.is_some())
+        {
+            continue;
+        }
+        let bounds = predicates_of(cx, alias);
+        if bounds.list.is_empty() {
+            continue;
+        }
+        let generics = generics_of(cx, data.def);
+        let (mut used, mut unused) = (Vec::new(), Vec::new());
+        let mut scope = TypeScope {
+            cx,
+            map,
+            module: data.module,
+            file,
+            context: Some(data.def),
+            self_ty: generics.self_ty,
+            params: &generics.params,
+            used: &mut used,
+            // What is wrong with the path itself is reported where it is read.
+            diags: &mut unused,
+            projecting: 0,
+        };
+        let written = path.segments().last().and_then(|s| s.generic_args());
+        let mut args: Vec<Ty> = written
+            .iter()
+            .flat_map(|list| list.args())
+            .map(|a| scope.argument(&a))
+            .collect();
+        let params = &generics_of(cx, alias).params;
+        if args.len() > params.len() {
+            continue;
+        }
+        for param in &params[args.len()..] {
+            let Some(default) = param.default else {
+                break;
+            };
+            args.push(default.substitute(&args));
+        }
+        if args.len() < params.len() {
+            continue;
+        }
+        let env = elaborate(cx, &predicates_of(cx, data.def).list);
+        let span = node_span(file, path.syntax());
+        for bound in &bounds.list {
+            if !holds(cx, &env, &bound.substitute(&args)) {
+                diags.push(error(
+                    Code::E3010,
+                    span,
+                    "the arguments do not meet the bounds of the type alias",
+                    "A type is named only at arguments that meet its bounds.",
+                    "add the bound or use another type",
+                ));
+                break;
+            }
+        }
+    }
+}
+
+/// Whether a trait is the first declared of a cycle of supertraits.
+fn starts_cycle(cx: &Cx<'_>, map: &DefMap, trait_: DefId) -> bool {
+    if !supertrait_cycle(cx, trait_) {
+        return false;
+    }
+    let earlier = map.defs.iter().take_while(|d| d.def != trait_);
+    !earlier
+        .filter(|d| d.kind == DefKind::Trait)
+        .any(|d| requires(cx, trait_, d.def) && requires(cx, d.def, trait_))
 }
 
 /// Where the header of a conformance names its trait.

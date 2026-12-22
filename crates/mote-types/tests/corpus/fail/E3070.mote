@@ -1,5 +1,5 @@
 trait First: Second {} //~ E3070
 
-trait Second: First {} //~ E3070
+trait Second: First {}
 
 fn main() {}
