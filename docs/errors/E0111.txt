@@ -2,7 +2,8 @@ TITLE
     expected a pattern
 
 RULE
-    "let", "for" and match arms start with a pattern.
+    "let", "var", "for" and match arms start with a pattern. A method call
+    and an assignment take no "var".
 
 WHY
     The pattern names what the value is bound to.

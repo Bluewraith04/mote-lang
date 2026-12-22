@@ -1,8 +1,8 @@
 //! Calls, methods, arguments and the `var` and `own` markers.
 
 use mote_base::{Code, Span, Symbol};
-use mote_syntax::SyntaxNode;
 use mote_syntax::ast::{self, AstNode};
+use mote_syntax::{SyntaxKind, SyntaxNode};
 
 use super::expr::Resolved;
 use super::generic::{Choice, Written};
@@ -17,9 +17,9 @@ use crate::infer::VarKind;
 use crate::sig::{Convention, FnSig, Shape, item_signature};
 use crate::ty::{DefId, DefKind, Ty, TyList};
 
-/// A `var` or `own` written before a call chain.
+/// A `var` or `own` written before an argument.
 #[derive(Clone, Copy)]
-pub(super) struct Marker {
+struct Marker {
     var: bool,
     span: Span,
 }
@@ -43,24 +43,6 @@ pub(super) struct Target {
     pub written: Written,
     pub span: Span,
     pub expected: Option<Ty>,
-}
-
-/// The method call a marker applies to: the first one of the chain.
-fn marked_call(expr: &ast::Expr) -> Option<u32> {
-    let mut current = Some(expr.clone());
-    let mut found = None;
-    while let Some(expr) = current {
-        current = match expr {
-            ast::Expr::MethodCall(call) => {
-                found = Some(call.syntax().text_range().start);
-                call.receiver()
-            }
-            ast::Expr::FieldExpr(field) => field.receiver(),
-            ast::Expr::CallExpr(call) => call.callee(),
-            _ => None,
-        };
-    }
-    found
 }
 
 fn arguments(file: mote_base::FileId, list: Option<ast::ArgList>) -> Vec<Argument> {
@@ -96,15 +78,16 @@ impl Checker<'_, '_> {
         let Some(inner) = marked.inner() else {
             return self.poison(span);
         };
-        let marker = Marker {
-            var: marked.var_token().is_some(),
-            span,
-        };
-        match marked_call(&inner) {
-            Some(at) => {
-                self.marked.insert(at, marker);
-            }
-            None => self.unexpected_marker(marker),
+        // Outside an argument list the parser has reported the marker.
+        let listed = marked
+            .syntax()
+            .parent()
+            .is_some_and(|p| matches!(p.kind(), SyntaxKind::ARG_LIST | SyntaxKind::NAMED_ARG));
+        if listed {
+            self.unexpected_marker(Marker {
+                var: marked.var_token().is_some(),
+                span,
+            });
         }
         self.expr(&inner, expected)
     }
@@ -115,7 +98,7 @@ impl Checker<'_, '_> {
             Code::E2032,
             marker.span,
             format!("`{word}` is not expected here"),
-            "A marker goes on an argument or receiver that the function changes or takes.",
+            "A marker goes on an argument that the function changes or takes.",
             format!("remove `{word}`"),
         );
     }
@@ -124,7 +107,7 @@ impl Checker<'_, '_> {
     fn stray(&mut self, args: Vec<Argument>) {
         for arg in args {
             let value = match &arg.value {
-                ast::Expr::MarkedExpr(m) if marked_call(&arg.value).is_none() => m.inner(),
+                ast::Expr::MarkedExpr(m) => m.inner(),
                 other => Some(other.clone()),
             };
             if let Some(value) = value {
@@ -313,7 +296,6 @@ impl Checker<'_, '_> {
         span: Span,
         expected: Option<Ty>,
     ) -> ExprId {
-        let marker = self.marked.remove(&call.syntax().text_range().start);
         let args = arguments(self.file, call.args());
         let name = call.name().and_then(|n| name_ref(self.file, &n));
         let (Some(receiver), Some((name, name_span))) = (call.receiver(), name) else {
@@ -323,9 +305,6 @@ impl Checker<'_, '_> {
         let own = self.written(call.generic_args());
         match self.resolve_value(&receiver) {
             Resolved::Entity(entity, _, _, written) => {
-                if let Some(marker) = marker {
-                    self.unexpected_marker(marker);
-                }
                 let (entity, mut written) = self.member_written(entity, written, name, name_span);
                 written.own = own;
                 let target = Target {
@@ -354,18 +333,12 @@ impl Checker<'_, '_> {
                     span,
                     expected,
                 };
-                self.method(receiver, target, marker, args)
+                self.method(receiver, target, args)
             }
         }
     }
 
-    fn method(
-        &mut self,
-        receiver: ExprId,
-        target: Target,
-        marker: Option<Marker>,
-        args: Vec<Argument>,
-    ) -> ExprId {
+    fn method(&mut self, receiver: ExprId, target: Target, args: Vec<Argument>) -> ExprId {
         let Target {
             name,
             at: name_span,
@@ -402,15 +375,16 @@ impl Checker<'_, '_> {
             self.stray(args);
             return self.poison(span);
         };
-        match (convention, marker) {
-            (Convention::Var, Some(marker)) if marker.var => self.require_mutable(receiver),
-            (Convention::Var, _) => {
-                let at = self.body.expr(receiver).span;
-                self.missing_var(at, "the receiver");
-            }
-            (Convention::Own, Some(marker)) if !marker.var => {}
-            (_, Some(marker)) => self.unexpected_marker(marker),
-            (_, None) => {}
+        // A temporary may change: it is a place of its own.
+        if convention == Convention::Var && matches!(self.place(receiver), Place::Immutable(_)) {
+            let at = self.body.expr(receiver).span;
+            self.report(
+                Code::E2033,
+                at,
+                format!("`{name}` changes its receiver, which cannot change"),
+                "A `var self` method is called on a value that can change.",
+                "declare the variable with `var`",
+            );
         }
         let generics = &item.generics;
         let from = generics.inherited;
@@ -584,14 +558,14 @@ impl Checker<'_, '_> {
         self.diags.push(diag);
     }
 
-    fn missing_var(&mut self, span: Span, what: &str) {
+    fn missing_var(&mut self, span: Span) {
         let start = span.shrink_to_start();
         self.diags.push(
             crate::report::error(
                 Code::E2031,
                 span,
-                format!("{what} is changed by the call and is not marked `var`"),
-                "A call that changes a value says so with `var`.",
+                "the argument is changed by the call and is not marked `var`",
+                "An argument that a call changes is marked `var`.",
                 "write `var` in front",
             )
             .suggest_machine(start, "add the marker", "var "),
@@ -718,8 +692,7 @@ impl Checker<'_, '_> {
 
     fn argument(&mut self, param: &Param, value: &ast::Expr) -> ExprId {
         let (value, marker) = match value {
-            // A marker before a method call belongs to its receiver.
-            ast::Expr::MarkedExpr(marked) if marked_call(value).is_none() => {
+            ast::Expr::MarkedExpr(marked) => {
                 let marker = Marker {
                     var: marked.var_token().is_some(),
                     span: self.span(marked.syntax()),
@@ -736,7 +709,7 @@ impl Checker<'_, '_> {
             (Convention::Var, Some(marker)) if marker.var => self.require_mutable(id),
             (Convention::Var, _) => {
                 let at = self.body.expr(id).span;
-                self.missing_var(at, "the argument");
+                self.missing_var(at);
             }
             (Convention::Own, Some(marker)) if !marker.var => {}
             (_, Some(marker)) => self.unexpected_marker(marker),

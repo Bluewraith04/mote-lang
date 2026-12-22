@@ -89,7 +89,7 @@ fn first_even(limit: Int) -> Int {
 
 fn main() {
     var p = Point.origin()
-    var p.move_by(1)
+    p.move_by(1)
     Point.move_by(var p, dy: 2, dx: 1)
     let q = Point { x: 3, ..p }
     let Point { x, .. } = q

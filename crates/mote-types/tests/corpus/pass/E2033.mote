@@ -10,5 +10,6 @@ extend Counter {
 
 fn main() {
     var counter = Counter { n: 0 }
-    var counter.bump()
+    counter.bump()
+    Counter { n: 0 }.bump()
 }

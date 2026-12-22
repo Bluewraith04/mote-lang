@@ -123,8 +123,8 @@ fn operators() {
 fn postfix() {
     call(1, b: 2)
     obj.method(var x, own y)
-    var target.push(1)
-    own value.finish()
+    target.push(1)
+    value.finish()
     arr[0][i + 1]
     pair.0.1
     result?.field?
@@ -178,7 +178,7 @@ fn control() {
         continue outer
     }
     while let Some(x) = stack.pop() {}
-    for (k, v) in var map {}
+    for (k, var v) in map.iter_mut() {}
     for i in 0..n {
         break
     }

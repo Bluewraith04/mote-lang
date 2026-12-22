@@ -15,7 +15,7 @@ use mote_base::{Code, Diag, FileId, Span, Symbol, intern};
 use mote_db::Cx;
 use mote_syntax::SyntaxNode;
 use mote_syntax::ast::{self, AstNode};
-use rustc_hash::{FxHashMap, FxHashSet};
+use rustc_hash::FxHashSet;
 
 use crate::body::{
     Callee, Expr, ExprId, ExprKind, Literal, LocalId, LoopId, PatId, PatKind, TypedBody,
@@ -145,8 +145,6 @@ pub(crate) struct Checker<'a, 'db> {
     too_deep: bool,
     /// Integer literals under a minus sign.
     negated: FxHashSet<ExprId>,
-    /// The method calls a `var` or `own` marker applies to, by position.
-    marked: FxHashMap<u32, call::Marker>,
     /// The bounds in scope, with their supertraits.
     env: Vec<Predicate>,
     /// The bounds still to be shown.
@@ -184,7 +182,6 @@ pub(crate) fn check_function(cx: &Cx<'_>, map: &DefMap, def: DefId, root: Syntax
         depth: 0,
         too_deep: false,
         negated: FxHashSet::default(),
-        marked: FxHashMap::default(),
         env,
         pending: Vec::new(),
     };

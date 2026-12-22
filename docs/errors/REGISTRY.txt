@@ -30,7 +30,7 @@ E0131 | error | syntax | map literal where a block is required | active | - | - 
 E0200 | error | syntax | missing operator between expressions | active | - | - | - | -
 E0210 | error | syntax | comparison operators cannot be chained | active | - | - | - | -
 E0220 | error | syntax | closure parameter or-pattern needs parentheses | active | - | - | - | -
-E0230 | error | syntax | call-site marker outside a call | active | - | - | - | -
+E0230 | error | syntax | call-site marker outside an argument | active | - | - | - | -
 E0240 | error | syntax | empty tuple type; use Null | active | - | - | - | -
 E0250 | error | syntax | attribute not allowed here | active | - | - | - | -
 E0252 | error | syntax | visibility not allowed on this member | active | - | - | - | -
@@ -96,10 +96,10 @@ E2026 | error | types | no conversion between error types | active | - | - | - |
 E2027 | error | types | "!" applied to a non-optional value | active | - | - | - | -
 E2028 | error | types | "??" left operand is not optional | active | - | - | - | -
 E2029 | error | types | "?." on a non-optional value | active | - | - | - | -
-E2031 | error | types | missing "var" marker on argument or receiver | active | - | - | - | -
-E2032 | error | types | unexpected "var" marker | active | - | - | - | -
-E2033 | error | types | "var" marker on an immutable or temporary place | active | - | - | - | -
-E2034 | error | types | missing "own" marker for move-only value | active | - | - | - | -
+E2031 | error | types | missing "var" marker on an argument | active | - | - | - | -
+E2032 | error | types | unexpected "var" or "own" marker | active | - | - | - | -
+E2033 | error | types | immutable place changed, or temporary "var" argument | active | - | - | - | -
+E2034 | error | types | retired | retired | - | - | - | -
 E2036 | error | types | wrong number of arguments | active | - | - | - | -
 E2037 | error | types | call of a value that is not a function | active | - | - | - | -
 E2040 | error | types | use of a possibly unassigned variable | active | - | - | - | -
@@ -539,7 +539,7 @@ W2503 | warning | types | vector operation scalarized on this target (perf) | ac
 W2504 | warning | types | feature test with identical branches | active | - | unneeded-feature-test | style | warn
 W3001 | warning | generics | bound can never be satisfied | active | - | - | - | -
 W4001 | warning | memory | write after copy of the same buffer in a loop | active | - | cow-copy-in-loop | perf | warn
-W4002 | warning | memory | "own" marker on a value that is not used again | active | - | - | - | -
+W4002 | warning | memory | retired | retired | - | - | - | -
 W4200 | warning | memory | unsafe block without SAFETY comment (undocumented-unsafe) | active | - | undocumented-unsafe | pedantic | allow
 W4201 | warning | memory | pub unsafe fn without "# Safety" (missing-safety-doc) | active | - | missing-safety-doc | style | warn
 W4202 | warning | memory | unsafe block with no unsafe operation (unused-unsafe) | active | - | unused-unsafe | suspicious | warn

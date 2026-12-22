@@ -1,8 +1,8 @@
 TITLE
-    missing "var" marker on argument or receiver
+    missing "var" marker on an argument
 
 RULE
-    A call that changes an argument or receiver says so with "var".
+    An argument that a call changes is marked "var".
 
 WHY
     A reader sees at the call which values change.
@@ -24,7 +24,7 @@ RIGHT
         }
 
 FIXES
-    1. Write "var" in front of the argument or receiver.
+    1. Write "var" in front of the argument.
 
 SEE ALSO
     E2032, E2033
