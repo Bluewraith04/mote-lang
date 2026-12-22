@@ -10,7 +10,7 @@ use support::{
 };
 
 /// Programs that start and end.
-const PROGRAMS: [&str; 20] = [
+const PROGRAMS: [&str; 21] = [
     "hello",
     "structs",
     "enums",
@@ -31,6 +31,7 @@ const PROGRAMS: [&str; 20] = [
     "operators",
     "optionals",
     "fault_unwrap_null",
+    "tuples",
 ];
 
 /// Runs `name` on all three back ends.
@@ -111,6 +112,14 @@ fn operators_give_the_same_on_the_jit_the_executable_and_wasm() {
 fn optionals_give_the_same_on_the_jit_the_executable_and_wasm() {
     let (jit, native, wasm) = on_all("optionals");
     assert_eq!(jit.stdout, "optionals ok\n", "{}", jit.stderr);
+    assert_eq!(jit, native);
+    assert_eq!(jit, wasm);
+}
+
+#[test]
+fn tuples_give_the_same_on_the_jit_the_executable_and_wasm() {
+    let (jit, native, wasm) = on_all("tuples");
+    assert_eq!(jit.stdout, "tuples ok\n", "{}", jit.stderr);
     assert_eq!(jit, native);
     assert_eq!(jit, wasm);
 }

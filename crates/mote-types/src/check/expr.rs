@@ -106,7 +106,7 @@ impl Checker<'_, '_> {
             E::BreakExpr(e) => return self.break_expr(e, span),
             E::ContinueExpr(e) => return self.continue_expr(e, span),
             E::ReturnExpr(e) => return self.return_expr(e, span),
-            E::TupleExpr(_) => "tuples",
+            E::TupleExpr(tuple) => return self.tuple(tuple, span, expected),
             E::ArrayExpr(_) | E::RepeatExpr(_) => "arrays",
             E::MapExpr(_) => "map literals",
             E::Closure(_) => "closures",
@@ -676,6 +676,38 @@ impl Checker<'_, '_> {
             (None, None) => return self.poison(span),
         };
         self.field_of(base, name, name_span, field.index().is_some(), span)
+    }
+
+    /// `(a, b)`.
+    fn tuple(&mut self, tuple: &ast::TupleExpr, span: Span, expected: Option<Ty>) -> ExprId {
+        let elements: Vec<ast::Expr> = tuple.elements().collect();
+        let Some(def) = self.map.tuple_def(elements.len()) else {
+            self.unsupported(span, "tuples of more than 64 elements");
+            return self.poison(span);
+        };
+        let wanted = match expected {
+            Some(Ty::Adt(d, args)) if d == def => args.as_slice().to_vec(),
+            _ => Vec::new(),
+        };
+        let mut types = Vec::new();
+        let mut fields = Vec::new();
+        for (at, element) in elements.iter().enumerate() {
+            let hint = wanted.get(at).copied();
+            let mut value = self.expr(element, hint);
+            if let Some(hint) = hint {
+                value = self.coerce(value, hint, Site::Plain);
+            }
+            types.push(hint.unwrap_or_else(|| self.ty_of(value)));
+            fields.push((at as u32, value));
+        }
+        let ty = Self::adt_type(def, &types);
+        let kind = ExprKind::Construct {
+            adt: def,
+            variant: 0,
+            fields,
+            base: None,
+        };
+        self.push(ty, span, kind)
     }
 
     /// `a?.name`.

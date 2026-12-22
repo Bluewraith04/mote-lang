@@ -38,7 +38,7 @@ pub(super) enum Operand<'a> {
 }
 
 /// Whether the expression is the literal `null`.
-fn is_null(expr: &ast::Expr) -> bool {
+pub(super) fn is_null(expr: &ast::Expr) -> bool {
     matches!(expr, ast::Expr::Literal(l) if l.syntax().text().to_string().trim() == "null")
 }
 
@@ -114,6 +114,10 @@ impl Checker<'_, '_> {
     }
 
     fn undefined(&mut self, op: &str, ty: Ty, span: Span, help: &str) {
+        if self.long_tuple(ty) {
+            self.tuple_arity(ty, span);
+            return;
+        }
         let name = self.name_of_ty(ty);
         if self.is_param(ty) {
             self.report(

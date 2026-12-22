@@ -396,6 +396,10 @@ impl Matrix<'_, '_> {
             Shape::Unit => name,
             Shape::Tuple => {
                 let parts: Vec<String> = fields.map(|(f, p)| self.show(p, f.ty)).collect();
+                if self.map.is_tuple(def) {
+                    let comma = if parts.len() == 1 { "," } else { "" };
+                    return format!("({}{comma})", parts.join(", "));
+                }
                 format!("{name}({})", parts.join(", "))
             }
             Shape::Named => {

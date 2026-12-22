@@ -102,17 +102,10 @@ impl Checker<'_, '_> {
                 let Some((name, name_span)) = name_of(self.file, ident) else {
                     return PatKind::Error;
                 };
-                if !var {
-                    match self.pattern_name(name) {
-                        Some((def, variant)) => {
-                            let parts = Parts::Unit;
-                            let written = Written::default();
-                            return self.variant(
-                                def, variant, written, parts, span, ty, mutable, bindings,
-                            );
-                        }
-                        None => {}
-                    }
+                if !var && let Some((def, variant)) = self.pattern_name(name) {
+                    let parts = Parts::Unit;
+                    let written = Written::default();
+                    return self.variant(def, variant, written, parts, span, ty, mutable, bindings);
                 }
                 match self.binding(name, name_span, ty, mutable || var, bindings) {
                     Some(local) => PatKind::Binding { local, sub: None },
@@ -171,9 +164,11 @@ impl Checker<'_, '_> {
                     .map(|(def, variant)| (def, variant, Written::default()));
                 self.named_pattern(target, parts, span, ty, mutable, bindings)
             }
-            P::TuplePat(_) | P::SlicePat(_) | P::RestPat(_) => {
+            P::TuplePat(tuple) => {
+                self.tuple_pattern(tuple.elements().collect(), span, ty, mutable, bindings)
+            }
+            P::SlicePat(_) | P::RestPat(_) => {
                 let what = match pattern {
-                    P::TuplePat(_) => "tuples",
                     P::SlicePat(_) => "slice patterns",
                     _ => "rest patterns here",
                 };
@@ -181,6 +176,47 @@ impl Checker<'_, '_> {
                 for inner in children::<ast::Pat>(pattern.syntax()) {
                     self.sub_pattern(&inner, Ty::Error, mutable, bindings);
                 }
+                PatKind::Error
+            }
+        }
+    }
+
+    fn tuple_pattern(
+        &mut self,
+        patterns: Vec<ast::Pat>,
+        span: Span,
+        ty: Ty,
+        mutable: bool,
+        bindings: &mut Bindings,
+    ) -> PatKind {
+        let rest = patterns.iter().any(|p| matches!(p, ast::Pat::RestPat(_)));
+        // With `..` the value says how long the tuple is.
+        let arity = match self.table.resolve(ty) {
+            Ty::Adt(def, args) if rest && self.map.is_tuple(def) => Some(args.as_slice().len()),
+            _ if rest => None,
+            _ => Some(patterns.len()),
+        };
+        let parts = Parts::Tuple(patterns);
+        match arity.and_then(|arity| self.map.tuple_def(arity)) {
+            Some(def) => self.variant(
+                def,
+                0,
+                Written::default(),
+                parts,
+                span,
+                ty,
+                mutable,
+                bindings,
+            ),
+            None => {
+                self.report(
+                    Code::E2009,
+                    span,
+                    "cannot tell how long the tuple is",
+                    "`..` needs a known tuple type.",
+                    "write the type of the value",
+                );
+                self.unknown_parts(&parts, mutable, bindings);
                 PatKind::Error
             }
         }

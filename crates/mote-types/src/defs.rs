@@ -282,6 +282,17 @@ impl DefMap {
         module >= self.std_root
     }
 
+    /// The struct of `std` that is the tuple of `arity` elements.
+    pub fn tuple_def(&self, arity: usize) -> Option<DefId> {
+        self.std_item("tuple", &format!("Tuple{arity}"))
+    }
+
+    /// Whether `def` is the struct of a tuple type.
+    pub fn is_tuple(&self, def: DefId) -> bool {
+        self.def(def)
+            .is_some_and(|d| self.is_std(d.module) && self.module_path(d.module) == "std.tuple")
+    }
+
     /// The declaration `name` of the module `module` of `std`.
     pub fn std_item(&self, module: &str, name: &str) -> Option<DefId> {
         let root = self.modules.get(self.std_root)?;

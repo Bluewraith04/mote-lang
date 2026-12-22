@@ -45,7 +45,7 @@ impl TypeScope<'_, '_> {
             }
             // `()` is reported by the parser.
             Type::TupleType(tuple) if tuple.types().next().is_none() => return Ty::Error,
-            Type::TupleType(_) => "tuples",
+            Type::TupleType(tuple) => return self.tuple(tuple),
             Type::ArrayType(_) => "arrays",
             Type::FnType(_) => "function types",
             Type::QualPathType(path) => return self.qualified(path),
@@ -55,6 +55,28 @@ impl TypeScope<'_, '_> {
         };
         self.diags.push(unsupported(span, what));
         Ty::Error
+    }
+
+    /// `(A, B)`, a struct of `std`.
+    fn tuple(&mut self, tuple: &TupleType) -> Ty {
+        let span = node_span(self.file, tuple.syntax());
+        let elements: Vec<Ty> = tuple.types().map(|t| self.lower(&t)).collect();
+        let Some(def) = self.map.tuple_def(elements.len()) else {
+            self.diags
+                .push(unsupported(span, "tuples of more than 64 elements"));
+            return Ty::Error;
+        };
+        if elements.contains(&Ty::StrSlice) {
+            self.diags.push(error(
+                Code::E2018,
+                span,
+                "a type argument cannot be a `StrSlice`",
+                "A borrow type is not a type argument.",
+                "use a `String`",
+            ));
+            return Ty::Error;
+        }
+        Ty::Adt(def, TyList::new(&elements))
     }
 
     /// `T?`, which is `Option<T>`.

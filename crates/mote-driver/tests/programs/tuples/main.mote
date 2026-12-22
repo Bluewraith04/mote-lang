@@ -1,0 +1,67 @@
+import std.sys
+
+struct Pair {
+    both: (Int, String)
+}
+
+fn swap<A, B>(pair: (A, B)) -> (B, A) {
+    let (a, b) = pair
+    (b, a)
+}
+
+fn largest<T: Ord>(a: T, b: T) -> T {
+    if a > b { a } else { b }
+}
+
+fn check(passed: Bool) {
+    if !passed {
+        let zero = 0
+        let unused = 1 / zero
+    }
+}
+
+fn main() {
+    let pair = (1, true)
+    check(pair.0 == 1)
+    check(pair.1)
+    let swapped = swap(pair)
+    check(swapped.0)
+    check(swapped.1 == 1)
+
+    let single = (7,)
+    check(single.0 == 7)
+
+    let nested = ((1, 2), 3)
+    check(nested.0.1 == 2)
+    let ((first, _), third) = nested
+    check(first + third == 4)
+
+    let (head, ..) = (4, 5, 6)
+    let (.., tail) = (4, 5, 6)
+    check(head + tail == 10)
+
+    check((1, 2) == (1, 2))
+    check((1, 2) != (1, 3))
+    check((1, 2) < (1, 3))
+    check((2, 0) > (1, 9))
+    check((1, 2, 3) <= (1, 2, 3))
+    check(largest((3, 'a'), (3, 'b')).1 == 'b')
+    check((5, 6).clone() == (5, 6))
+    let zero: (Int, Bool) = Default.default()
+    check(zero == (0, false))
+
+    var changing = (1, 2)
+    changing.0 = 9
+    check(changing == (9, 2))
+
+    let holder = Pair { both: (3, "three") }
+    match holder.both {
+        (3, name) => {
+            let _ = sys.write(1, "tuples ")
+        }
+        _ => check(false),
+    }
+    let optional: (Int, Int)? = (1, 1)
+    check(optional! == (1, 1))
+    let _ = sys.write(1, "ok\n")
+}

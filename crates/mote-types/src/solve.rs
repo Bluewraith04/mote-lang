@@ -192,9 +192,14 @@ impl<'a, 'db> Solver<'a, 'db> {
     fn built_in(&mut self, table: &mut InferTable, goal: &Predicate) -> Option<Source> {
         let lang = crate::defs::def_map(self.cx, ()).lang_of(goal.trait_)?;
         let of = table.resolve(goal.self_ty());
+        // A literal is given what every number of its class has.
+        let class = match table.kind(of) {
+            Some(VarKind::Int | VarKind::Float) => table.default_of(of),
+            _ => of,
+        };
         let rhs = goal.args.as_slice().get(1).map(|&t| table.resolve(t));
         let known = rhs.filter(|t| !matches!(t, Ty::Var(_)));
-        if !lang.built_in(of, known) {
+        if !lang.built_in(class, known) {
             return None;
         }
         // An operand whose type nothing has said has that of the other.

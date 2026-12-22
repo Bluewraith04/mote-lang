@@ -4,7 +4,7 @@ use crate::body::{BinaryOp, UnaryOp};
 use crate::ty::Ty;
 
 /// The files of `std`, by path.
-pub(crate) const SOURCES: [(&str, &str); 9] = [
+pub(crate) const SOURCES: [(&str, &str); 10] = [
     ("<std>/mod.mote", include_str!("../../../std/mod.mote")),
     ("<std>/clone.mote", include_str!("../../../std/clone.mote")),
     ("<std>/cmp.mote", include_str!("../../../std/cmp.mote")),
@@ -26,6 +26,11 @@ pub(crate) const SOURCES: [(&str, &str); 9] = [
         include_str!("../../../std/result.mote"),
     ),
     ("<std>/sys.mote", include_str!("../../../std/sys.mote")),
+    // Written by the build script of this crate.
+    (
+        "<std>/tuple.mote",
+        include_str!(concat!(env!("OUT_DIR"), "/tuple.mote")),
+    ),
 ];
 
 /// A trait of `std` that syntax or the scalar types refer to.

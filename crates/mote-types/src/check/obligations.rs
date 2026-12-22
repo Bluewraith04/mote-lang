@@ -168,6 +168,10 @@ impl Checker<'_, '_> {
             Failure::Overflow(goal) => (Code::E9011, goal),
             Failure::Ambiguous => return,
         };
+        if code == Code::E3010 && self.long_tuple(goal.self_ty()) {
+            self.tuple_arity(goal.self_ty(), span);
+            return;
+        }
         let ty = self.name_of_ty(goal.self_ty());
         let trait_ = self.name_of_predicate(&goal);
         let (message, rule, help) = match code {
@@ -188,6 +192,23 @@ impl Checker<'_, '_> {
             ),
         };
         self.report(code, span, message, rule, help);
+    }
+
+    /// Whether `ty` is a tuple too long to have the traits of `std`.
+    pub(super) fn long_tuple(&self, ty: Ty) -> bool {
+        matches!(self.table.resolve(ty), Ty::Adt(def, args)
+            if self.map.is_tuple(def) && args.as_slice().len() > 12)
+    }
+
+    pub(super) fn tuple_arity(&mut self, ty: Ty, span: Span) {
+        let name = self.name_of_ty(ty);
+        self.report(
+            Code::E3001,
+            span,
+            format!("`{name}` has no trait of `std`"),
+            "Tuples of 2 to 12 elements implement the traits of their elements.",
+            "use a struct",
+        );
     }
 
     /// `Trait<Args, Name = Type>` as a bound writes it.

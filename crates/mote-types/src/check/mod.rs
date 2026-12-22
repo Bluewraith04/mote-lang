@@ -377,6 +377,18 @@ impl Checker<'_, '_> {
                         None => "..?".into(),
                     };
                 }
+                if self.map.is_tuple(def) {
+                    let Some(depth) = depth.checked_sub(1) else {
+                        return "(..)".into();
+                    };
+                    let names: Vec<String> = args
+                        .as_slice()
+                        .iter()
+                        .map(|&t| self.name_within(t, depth))
+                        .collect();
+                    let comma = if names.len() == 1 { "," } else { "" };
+                    return format!("({}{comma})", names.join(", "));
+                }
                 let mut name = self.name_of_def(def).to_string();
                 if !args.is_empty() {
                     let inside = match depth.checked_sub(1) {

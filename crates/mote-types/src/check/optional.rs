@@ -320,7 +320,7 @@ impl Checker<'_, '_> {
             self.expr(rhs, None);
             return self.poison(span);
         };
-        let null = matches!(rhs, ast::Expr::Literal(l) if l.syntax().text().to_string() == "null");
+        let null = super::ops::is_null(rhs);
         let other = self.expr(rhs, Some(if null { ty } else { inner }));
         let other_ty = self.ty_of(other);
         let keeps = self.as_option(other_ty).is_some()
