@@ -4,10 +4,14 @@ use crate::body::{BinaryOp, UnaryOp};
 use crate::ty::Ty;
 
 /// The files of `std`, by path.
-pub(crate) const SOURCES: [(&str, &str); 8] = [
+pub(crate) const SOURCES: [(&str, &str); 9] = [
     ("<std>/mod.mote", include_str!("../../../std/mod.mote")),
     ("<std>/clone.mote", include_str!("../../../std/clone.mote")),
     ("<std>/cmp.mote", include_str!("../../../std/cmp.mote")),
+    (
+        "<std>/convert.mote",
+        include_str!("../../../std/convert.mote"),
+    ),
     ("<std>/ops.mote", include_str!("../../../std/ops.mote")),
     (
         "<std>/option.mote",
@@ -32,6 +36,7 @@ pub enum Lang {
     TotalOrd,
     Clone,
     Default,
+    From,
     Neg,
     Not,
     BitNot,
@@ -54,7 +59,8 @@ const OPERATORS: [(BinaryOp, &str, &str); 10] = [
     (BinaryOp::ShiftRight, "Shr", "shr"),
 ];
 
-const NAMED: [(Lang, &str, &str); 8] = [
+const NAMED: [(Lang, &str, &str); 9] = [
+    (Lang::From, "convert", "From"),
     (Lang::Eq, "cmp", "Eq"),
     (Lang::Ord, "cmp", "Ord"),
     (Lang::TotalOrd, "cmp", "TotalOrd"),
@@ -124,6 +130,8 @@ impl Lang {
             Lang::Eq | Lang::Ord => scalar && same,
             Lang::TotalOrd => int || matches!(of, Ty::Bool | Ty::Char),
             Lang::Clone | Lang::Default => scalar,
+            // `From<T>` of `T` is a block of `std`.
+            Lang::From => false,
             Lang::Neg => matches!(of, Ty::Float(_)) || matches!(of, Ty::Int(i) if i.signed()),
             Lang::Not => of == Ty::Bool,
             Lang::BitNot => int,

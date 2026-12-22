@@ -56,6 +56,7 @@ table!(
     FaultKind::OverflowDiv => "overflow_div", FaultKind::OverflowRem => "overflow_rem",
     FaultKind::DivideByZero => "divide_by_zero", FaultKind::RemainderByZero => "remainder_by_zero",
     FaultKind::ShiftOutOfRange => "shift_out_of_range",
+    FaultKind::UnwrapNull => "unwrap_null",
 );
 
 /// The text of a value of the table.

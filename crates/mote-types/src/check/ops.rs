@@ -30,6 +30,18 @@ impl Class {
     }
 }
 
+/// The right operand of an operator: as written, or checked already.
+#[derive(Clone, Copy)]
+pub(super) enum Operand<'a> {
+    Written(&'a ast::Expr),
+    Checked(ExprId),
+}
+
+/// Whether the expression is the literal `null`.
+fn is_null(expr: &ast::Expr) -> bool {
+    matches!(expr, ast::Expr::Literal(l) if l.syntax().text().to_string().trim() == "null")
+}
+
 /// Whether a place can be changed.
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum Place {
@@ -76,6 +88,13 @@ fn binary_op(text: &str) -> Option<BinaryOp> {
 }
 
 impl Checker<'_, '_> {
+    pub(super) fn operand(&mut self, operand: Operand<'_>, expected: Ty) -> ExprId {
+        match operand {
+            Operand::Written(expr) => self.expr(expr, Some(expected)),
+            Operand::Checked(id) => id,
+        }
+    }
+
     fn class(&self, ty: Ty) -> Class {
         match self.table.resolve(ty) {
             Ty::Int(int) if int.signed() => Class::Signed,
@@ -172,10 +191,7 @@ impl Checker<'_, '_> {
         };
         let text = token.text().to_string();
         let Some(op) = binary_op(&text) else {
-            self.expr(&lhs, None);
-            self.expr(&rhs, None);
-            self.unsupported(span, "optional values");
-            return self.poison(span);
+            return self.coalesce(&lhs, &rhs, span, expected);
         };
         if matches!(op, BinaryOp::And | BinaryOp::Or) {
             let side = |this: &mut Self, value: &ast::Expr| {
@@ -196,15 +212,56 @@ impl Checker<'_, '_> {
                 | BinaryOp::GreaterEqual
         );
         let hint = expected.filter(|_| !compares);
+        let equality = matches!(op, BinaryOp::Equal | BinaryOp::NotEqual);
+        let equal = op == BinaryOp::Equal;
+        // `null == x`.
+        if equality && is_null(&lhs) && !is_null(&rhs) {
+            let right = self.expr(&rhs, None);
+            self.select();
+            let right_ty = self.ty_of(right);
+            if self.as_option(right_ty).is_some() {
+                return self.is_null(right, equal, span);
+            }
+            if right_ty != Ty::Error {
+                self.undefined(
+                    &text,
+                    right_ty,
+                    span,
+                    "only an optional is compared with `null`",
+                );
+            }
+            return self.poison(span);
+        }
         let left = self.expr(&lhs, hint);
+        let left_ty = self.ty_of(left);
+        let optional = self.as_option(left_ty).is_some();
+        if equality && optional && is_null(&rhs) {
+            return self.is_null(left, equal, span);
+        }
+        let mut written = Operand::Written(&rhs);
+        // `==` also compares a `T` with a `T?`.
+        if equality && !optional && !is_null(&rhs) && self.class(left_ty) != Class::Unknown {
+            let right = self.expr(&rhs, Some(left_ty));
+            self.select();
+            written = Operand::Checked(right);
+            let right_ty = self.ty_of(right);
+            if self.as_option(right_ty).is_some() {
+                let left = self.coerce(left, right_ty, Site::Plain);
+                if let Some((lang, method)) = Lang::of_operator(op)
+                    && let Some(call) = self.operator_call(lang, method, left, Some(written), span)
+                {
+                    return call;
+                }
+            }
+        }
         let left_ty = self.ty_of(left);
         if self.class(left_ty) == Class::Other
             && let Some((lang, method)) = Lang::of_operator(op)
-            && let Some(call) = self.operator_call(lang, method, left, Some(&rhs), span)
+            && let Some(call) = self.operator_call(lang, method, left, Some(written), span)
         {
             return call;
         }
-        let (right, result) = self.operands(op, &text, left, left_ty, &rhs, span);
+        let (right, result) = self.operands(op, &text, left, left_ty, written, span);
         let result = if compares && result != Ty::Error {
             Ty::Bool
         } else {
@@ -226,12 +283,15 @@ impl Checker<'_, '_> {
         text: &str,
         left: ExprId,
         left_ty: Ty,
-        rhs: &ast::Expr,
+        rhs: Operand<'_>,
         span: Span,
     ) -> (ExprId, Ty) {
         use BinaryOp as B;
         if matches!(op, B::ShiftLeft | B::ShiftRight) {
-            let right = self.expr(rhs, None);
+            let right = match rhs {
+                Operand::Written(expr) => self.expr(expr, None),
+                Operand::Checked(id) => id,
+            };
             let right_ty = self.ty_of(right);
             for (ty, class) in [
                 (left_ty, self.class(left_ty)),
@@ -244,7 +304,7 @@ impl Checker<'_, '_> {
             }
             return (right, left_ty);
         }
-        let right = self.expr(rhs, Some(left_ty));
+        let right = self.operand(rhs, left_ty);
         let right_ty = self.ty_of(right);
         if right_ty != Ty::Never && !self.table.unify(left_ty, right_ty) {
             if let Some(ty) = [left_ty, right_ty]
@@ -362,6 +422,9 @@ impl Checker<'_, '_> {
             }
         }
         let text = token.text().to_string();
+        if text == "??=" {
+            return self.coalesce_assign(place, &value, span);
+        }
         let (value, op) = if text == "=" {
             let id = self.expr(&value, Some(place_ty));
             (self.coerce(id, place_ty, Site::Plain), None)
@@ -370,12 +433,20 @@ impl Checker<'_, '_> {
                 && let Some(method) = Lang::assign_method(op)
             {
                 let lang = Lang::Assign(op);
-                if let Some(call) = self.operator_call(lang, &method, place, Some(&value), span) {
+                if let Some(call) =
+                    self.operator_call(lang, &method, place, Some(Operand::Written(&value)), span)
+                {
                     return call;
                 }
                 // `a op= b` is `a = a op b` without the compound trait.
                 if let Some((lang, method)) = Lang::of_operator(op)
-                    && let Some(call) = self.operator_call(lang, method, place, Some(&value), span)
+                    && let Some(call) = self.operator_call(
+                        lang,
+                        method,
+                        place,
+                        Some(Operand::Written(&value)),
+                        span,
+                    )
                 {
                     let value = self.coerce(call, place_ty, Site::Plain);
                     let kind = ExprKind::Assign {
@@ -387,7 +458,8 @@ impl Checker<'_, '_> {
                 }
             }
             (
-                self.operands(op, &text, place, place_ty, &value, span).0,
+                self.operands(op, &text, place, place_ty, Operand::Written(&value), span)
+                    .0,
                 Some(op),
             )
         } else {

@@ -11,7 +11,7 @@ use mote_types::{Ty, adt_instance};
 use super::ops::Class;
 use super::{Diverged, LoopCtx, Lowered, Lowerer, Storage, Val};
 use crate::ir::{
-    BinOp, BlockId, FieldKind, Global, GlobalId, GlobalKind, IntPred, Op, Type, ValueId,
+    BinOp, BlockId, FaultKind, FieldKind, Global, GlobalId, GlobalKind, IntPred, Op, Type, ValueId,
 };
 
 /// A piece of storage an expression names.
@@ -150,6 +150,12 @@ impl Lowerer<'_, '_> {
                     mote_base::ice!("a continue outside its loop");
                 };
                 self.b.br(cont, &[]);
+                Err(Diverged)
+            }
+            ExprKind::UnwrappedNull => {
+                let loc = self.loc(span);
+                let block = self.fault_block(FaultKind::UnwrapNull, loc, &[]);
+                self.b.br(block, &[]);
                 Err(Diverged)
             }
             ExprKind::Return(value) => {

@@ -74,8 +74,14 @@ impl Checker<'_, '_> {
 
     fn expr_inner(&mut self, expr: &ast::Expr, span: Span, expected: Option<Ty>) -> ExprId {
         use ast::Expr as E;
+        if !self.spine.contains(expr.syntax()) {
+            let spine = super::optional::spine(expr);
+            if super::optional::has_opt_chain(&spine) {
+                return self.chain(expr, spine, span, expected);
+            }
+        }
         let what = match expr {
-            E::Literal(literal) => return self.literal(literal, span),
+            E::Literal(literal) => return self.literal(literal, span, expected),
             E::PathExpr(_) | E::FieldExpr(_) => return self.path_or_field(expr, expected),
             E::ParenExpr(paren) => {
                 return match paren.inner() {
@@ -110,9 +116,9 @@ impl Checker<'_, '_> {
             E::ComptimeExpr(_) => "`comptime`",
             E::UnsafeExpr(_) => "`unsafe`",
             E::BuiltinCall(_) => "built-in calls",
-            E::TryExpr(_) => "the `?` operator",
-            E::UnwrapExpr(_) => "the `!` operator",
-            E::OptChainExpr(_) => "optional chaining",
+            E::TryExpr(e) => return self.try_expr(e, span),
+            E::UnwrapExpr(e) => return self.unwrap(e, span, expected),
+            E::OptChainExpr(e) => return self.opt_field(e, span),
             E::IndexExpr(_) => "indexing",
             E::RangeExpr(_) => "a range outside `for`",
             // The parser reports a `let` outside a condition.
@@ -122,7 +128,7 @@ impl Checker<'_, '_> {
         self.poison(span)
     }
 
-    fn literal(&mut self, literal: &ast::Literal, span: Span) -> ExprId {
+    fn literal(&mut self, literal: &ast::Literal, span: Span, expected: Option<Ty>) -> ExprId {
         let Some(token) = first_token(literal.syntax()) else {
             return self.poison(span);
         };
@@ -192,7 +198,13 @@ impl Checker<'_, '_> {
             },
             SyntaxKind::KW_TRUE => (Ty::Bool, Literal::Bool(true)),
             SyntaxKind::KW_FALSE => (Ty::Bool, Literal::Bool(false)),
-            SyntaxKind::KW_NULL => (Ty::Null, Literal::Null),
+            SyntaxKind::KW_NULL => {
+                // Where an optional is expected, `null` is its `None`.
+                if let Some(ty) = expected.filter(|&ty| self.as_option(ty).is_some()) {
+                    return self.none(ty, span);
+                }
+                (Ty::Null, Literal::Null)
+            }
             _ => {
                 self.unsupported(span, "byte strings");
                 return self.poison(span);
@@ -663,6 +675,29 @@ impl Checker<'_, '_> {
             ),
             (None, None) => return self.poison(span),
         };
+        self.field_of(base, name, name_span, field.index().is_some(), span)
+    }
+
+    /// `a?.name`.
+    fn opt_field(&mut self, opt: &ast::OptChainExpr, span: Span) -> ExprId {
+        let Some(base) = self.chain_receiver(opt, span) else {
+            return self.poison(span);
+        };
+        let Some((name, name_span)) = opt.name().and_then(|n| name_ref(self.file, &n)) else {
+            return self.poison(span);
+        };
+        self.field_of(base, name, name_span, false, span)
+    }
+
+    /// The field `name` of `base`; `indexed` when it was written as a number.
+    fn field_of(
+        &mut self,
+        base: ExprId,
+        name: Symbol,
+        name_span: Span,
+        indexed: bool,
+        span: Span,
+    ) -> ExprId {
         self.select();
         let ty = self.ty_of(base);
         let (def, args) = match ty {
@@ -704,7 +739,7 @@ impl Checker<'_, '_> {
                 };
                 return self.push(fields[at].ty, span, kind);
             }
-            if adt.variants[0].shape == Shape::Tuple && field.index().is_some() {
+            if adt.variants[0].shape == Shape::Tuple && indexed {
                 self.report(
                     Code::E2015,
                     name_span,

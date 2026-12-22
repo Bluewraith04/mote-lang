@@ -50,11 +50,29 @@ impl TypeScope<'_, '_> {
             Type::FnType(_) => "function types",
             Type::QualPathType(path) => return self.qualified(path),
             Type::DynType(_) => "trait objects",
-            Type::OptionType(_) => "optional types",
+            Type::OptionType(optional) => return self.optional(optional),
             Type::InferType(_) => "`_` as a type",
         };
         self.diags.push(unsupported(span, what));
         Ty::Error
+    }
+
+    /// `T?`, which is `Option<T>`.
+    fn optional(&mut self, optional: &OptionType) -> Ty {
+        let inner = optional.inner().map_or(Ty::Error, |t| self.lower(&t));
+        if inner == Ty::StrSlice {
+            self.diags.push(error(
+                Code::E2018,
+                node_span(self.file, optional.syntax()),
+                "a type argument cannot be a `StrSlice`",
+                "A borrow type is not a type argument.",
+                "use a `String`",
+            ));
+            return Ty::Error;
+        }
+        self.map
+            .std_item("option", "Option")
+            .map_or(Ty::Error, |def| Ty::Adt(def, TyList::new(&[inner])))
     }
 
     fn wrong_count(&mut self, span: Span, what: &str, takes: usize, given: usize) {

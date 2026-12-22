@@ -1,0 +1,7 @@
+struct Point {
+    x: Int
+}
+
+fn wrong(point: Point) -> Int? {
+    point?.x //~ E2029
+}

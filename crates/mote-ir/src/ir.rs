@@ -431,6 +431,8 @@ pub enum FaultKind {
     DivideByZero,
     RemainderByZero,
     ShiftOutOfRange,
+    /// `!` on `null`.
+    UnwrapNull,
 }
 
 /// A branch to a block, with one operand per parameter of the block.

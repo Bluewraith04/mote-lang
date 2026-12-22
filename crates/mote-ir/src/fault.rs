@@ -28,6 +28,7 @@ pub fn fault_message(kind: FaultKind, operand: u64) -> String {
         FaultKind::ShiftOutOfRange => {
             format!("shift out of range: shift amount {operand} out of range")
         }
+        FaultKind::UnwrapNull => "unwrapped null".to_string(),
     }
 }
 
@@ -78,7 +79,8 @@ pub fn fault_record(site: &FaultSite) -> Vec<u8> {
 mod tests {
     use super::*;
 
-    const KINDS: [FaultKind; 9] = [
+    const KINDS: [FaultKind; 10] = [
+        FaultKind::UnwrapNull,
         FaultKind::OverflowAdd,
         FaultKind::OverflowSub,
         FaultKind::OverflowMul,

@@ -7,7 +7,7 @@ use mote_syntax::{SyntaxKind, SyntaxNode};
 use super::expr::Resolved;
 use super::generic::{Choice, Written};
 use super::method::Member;
-use super::ops::Place;
+use super::ops::{Operand, Place};
 use super::{Checker, Site};
 use crate::body::{Callee, ExprId, ExprKind};
 use crate::collect::name_ref;
@@ -129,6 +129,9 @@ impl Checker<'_, '_> {
             self.stray(args);
             return self.poison(span);
         };
+        if let ast::Expr::OptChainExpr(opt) = &callee {
+            return self.opt_method(opt, args, span, expected);
+        }
         match self.resolve_value(&callee) {
             Resolved::Entity(entity, at, name, written) => {
                 let target = Target {
@@ -340,6 +343,34 @@ impl Checker<'_, '_> {
         }
     }
 
+    /// `a?.name(..)`.
+    fn opt_method(
+        &mut self,
+        opt: &ast::OptChainExpr,
+        args: Vec<Argument>,
+        span: Span,
+        expected: Option<Ty>,
+    ) -> ExprId {
+        let receiver = self.chain_receiver(opt, span);
+        let name = opt.name().and_then(|n| name_ref(self.file, &n));
+        let (Some(receiver), Some((name, at))) = (receiver, name) else {
+            self.stray(args);
+            return self.poison(span);
+        };
+        let written = Written {
+            own: self.written(opt.generic_args()),
+            ..Written::default()
+        };
+        let target = Target {
+            name,
+            at,
+            written,
+            span,
+            expected,
+        };
+        self.method(receiver, target, args)
+    }
+
     fn method(&mut self, receiver: ExprId, target: Target, args: Vec<Argument>) -> ExprId {
         let Target {
             name,
@@ -378,14 +409,21 @@ impl Checker<'_, '_> {
             return self.poison(span);
         };
         // A temporary may change: it is a place of its own.
-        if convention == Convention::Var && matches!(self.place(receiver), Place::Immutable(_)) {
+        if convention == Convention::Var
+            && let Place::Immutable(local) = self.place(receiver)
+        {
             let at = self.body.expr(receiver).span;
+            let help = if self.links.iter().any(|link| link.local == local) {
+                "take the value out with `match`"
+            } else {
+                "declare the variable with `var`"
+            };
             self.report(
                 Code::E2033,
                 at,
                 format!("`{name}` changes its receiver, which cannot change"),
                 "A `var self` method is called on a value that can change.",
-                "declare the variable with `var`",
+                help,
             );
         }
         let generics = &item.generics;
@@ -414,7 +452,7 @@ impl Checker<'_, '_> {
         lang: Lang,
         method: &str,
         left: ExprId,
-        right: Option<&ast::Expr>,
+        right: Option<Operand<'_>>,
         span: Span,
     ) -> Option<ExprId> {
         let ty = self.ty_of(left);
@@ -434,7 +472,7 @@ impl Checker<'_, '_> {
         let ret = self.at_instance(&mut params, signature.ret, &type_args, None, span);
         let args = match (right, params.first()) {
             (Some(right), Some(param)) => {
-                let id = self.expr(right, Some(param.ty));
+                let id = self.operand(right, param.ty);
                 let id = self.coerce(id, param.ty, Site::Borrow);
                 self.select();
                 vec![(0, id)]

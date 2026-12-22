@@ -107,7 +107,7 @@ impl Flow<'_> {
     fn expr_inner(&mut self, id: ExprId) {
         let body = self.body;
         match &body.expr(id).kind {
-            ExprKind::Error | ExprKind::Literal(_) => {}
+            ExprKind::Error | ExprKind::Literal(_) | ExprKind::UnwrappedNull => {}
             ExprKind::Local(local) => self.read(id, *local),
             ExprKind::Construct { fields, base, .. } => {
                 for &(_, value) in fields {

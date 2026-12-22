@@ -111,10 +111,6 @@ impl Checker<'_, '_> {
                                 def, variant, written, parts, span, ty, mutable, bindings,
                             );
                         }
-                        None if name.as_str() == "None" && self.map.prelude => {
-                            self.unsupported(name_span, "optional values");
-                            return PatKind::Error;
-                        }
                         None => {}
                     }
                 }
@@ -673,6 +669,17 @@ impl Checker<'_, '_> {
             },
             SyntaxKind::KW_TRUE => (Ty::Bool, PatKind::Bool(true)),
             SyntaxKind::KW_FALSE => (Ty::Bool, PatKind::Bool(false)),
+            // `null` is the `None` of an optional.
+            SyntaxKind::KW_NULL if self.as_option(ty).is_some() => {
+                let Some((def, variant)) = self.none_variant(ty) else {
+                    return PatKind::Error;
+                };
+                return PatKind::Variant {
+                    adt: def,
+                    variant,
+                    fields: Vec::new(),
+                };
+            }
             SyntaxKind::KW_NULL => (Ty::Null, PatKind::Null),
             SyntaxKind::FLOAT => {
                 self.float_pattern(span);

@@ -10,7 +10,7 @@ use support::{
 };
 
 /// Programs that start and end.
-const PROGRAMS: [&str; 18] = [
+const PROGRAMS: [&str; 20] = [
     "hello",
     "structs",
     "enums",
@@ -29,6 +29,8 @@ const PROGRAMS: [&str; 18] = [
     "generics",
     "traits",
     "operators",
+    "optionals",
+    "fault_unwrap_null",
 ];
 
 /// Runs `name` on all three back ends.
@@ -101,6 +103,26 @@ fn traits_give_the_same_on_the_jit_the_executable_and_wasm() {
 fn operators_give_the_same_on_the_jit_the_executable_and_wasm() {
     let (jit, native, wasm) = on_all("operators");
     assert_eq!(jit.stdout, "operators ok\n", "{}", jit.stderr);
+    assert_eq!(jit, native);
+    assert_eq!(jit, wasm);
+}
+
+#[test]
+fn optionals_give_the_same_on_the_jit_the_executable_and_wasm() {
+    let (jit, native, wasm) = on_all("optionals");
+    assert_eq!(jit.stdout, "optionals ok\n", "{}", jit.stderr);
+    assert_eq!(jit, native);
+    assert_eq!(jit, wasm);
+}
+
+#[test]
+fn unwrapping_null_faults_the_same_on_the_three_back_ends() {
+    let (jit, native, wasm) = on_all("fault_unwrap_null");
+    assert!(
+        jit.stderr.contains("fault: unwrapped null"),
+        "{}",
+        jit.stderr
+    );
     assert_eq!(jit, native);
     assert_eq!(jit, wasm);
 }

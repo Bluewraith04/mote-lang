@@ -406,7 +406,12 @@ impl Lowerer<'_, '_> {
     }
 
     /// The branch to the fault block of a kind and place, with its operands.
-    fn fault_block(&mut self, kind: FaultKind, loc: LocId, operands: &[Type]) -> BlockId {
+    pub(crate) fn fault_block(
+        &mut self,
+        kind: FaultKind,
+        loc: LocId,
+        operands: &[Type],
+    ) -> BlockId {
         let key = (kind as u8, loc);
         if let Some(&block) = self.faults.get(&key) {
             return block;

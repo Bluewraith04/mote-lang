@@ -160,6 +160,8 @@ pub enum ExprKind {
         target: LoopId,
     },
     Return(Option<ExprId>),
+    /// The fault of `!` on `null`.
+    UnwrappedNull,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]

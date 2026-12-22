@@ -1,0 +1,5 @@
+fn wrong(value: Int) -> Int {
+    var other = value
+    other ??= 2 //~ E2028
+    value ?? 1 //~ E2028
+}
