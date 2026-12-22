@@ -8,7 +8,6 @@ use super::{BlockImport, Checker, Entry, Join, LoopInfo, LoopKind, Site};
 use crate::body::{Arm, Condition, ExprId, ExprKind, PatId, Stmt};
 use crate::collect::{name_of, name_ref};
 use crate::defs::{Entity, StdModule};
-use crate::lower::TypeScope;
 use crate::report::{attributes, node_span, token_span};
 use crate::ty::Ty;
 
@@ -244,18 +243,7 @@ impl Checker<'_, '_> {
     fn let_statement(&mut self, statement: &ast::LetStmt) -> (Option<Stmt>, bool) {
         let span = self.span(statement.syntax());
         self.diags.extend(attributes(self.file, statement));
-        let annotation = statement.ty().map(|written| {
-            TypeScope {
-                cx: self.cx,
-                map: self.map,
-                module: self.module,
-                file: self.file,
-                self_ty: self.owner.map(Ty::Adt),
-                used: &mut self.used,
-                diags: &mut self.diags,
-            }
-            .lower(&written)
-        });
+        let annotation = statement.ty().map(|written| self.lower_type(&written));
         let init = statement.init().map(|value| {
             let id = self.expr(&value, annotation);
             match annotation {

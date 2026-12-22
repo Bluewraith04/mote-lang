@@ -1,0 +1,8 @@
+fn first<T>(value: T) -> T {
+    value
+}
+
+fn main() {
+    let number = first<Int>(1)
+    if number > 0 {}
+}

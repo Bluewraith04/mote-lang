@@ -1,0 +1,42 @@
+TITLE
+    instantiation does not terminate
+
+RULE
+    A generic function does not call itself, directly or through others, with
+    type arguments that grow each time.
+
+WHY
+    Each new set of type arguments is compiled on its own, so the compiler
+    would never finish.
+
+WRONG
+        struct Wrap<T> {
+            value: T
+        }
+
+        fn grow<T>(value: T, left: Int) {
+            if left > 0 {
+                grow(Wrap { value: value }, left - 1)
+            }
+        }
+
+        fn main() {
+            grow(0, 3)
+        }
+
+RIGHT
+        fn grow<T>(value: T, left: Int) {
+            if left > 0 {
+                grow(value, left - 1)
+            }
+        }
+
+        fn main() {
+            grow(0, 3)
+        }
+
+FIXES
+    1. Recurse with the same type arguments.
+
+SEE ALSO
+    E9011

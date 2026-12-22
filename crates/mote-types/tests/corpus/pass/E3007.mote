@@ -1,0 +1,19 @@
+struct Holder<T> {
+    value: T
+}
+
+extend<T> Holder<T> {
+    fn get(own self) -> T {
+        self.value
+    }
+
+    fn new(own value: T) -> Self {
+        Holder { value }
+    }
+}
+
+fn main() {
+    let number = Holder<Int>.new(1).get()
+    let flag = Holder.new(number > 0).get()
+    if flag {}
+}

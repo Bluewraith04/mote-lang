@@ -1,0 +1,8 @@
+struct Holder<T> {
+    value: T
+}
+
+extend<T, U> Holder<T> { //~ E3046
+}
+
+fn main() {}

@@ -1,0 +1,163 @@
+//! The instances of functions that a package runs.
+
+use std::sync::Arc;
+
+use mote_base::{Code, Diag, Span, StableHash, StableHasher};
+use mote_db::{Cx, query};
+use mote_types::body::{Callee, ExprKind};
+use mote_types::sig::declaration_site;
+use mote_types::ty::DefKind;
+use mote_types::{DefId, DefMap, Ty, TyList, def_map, generics_of, instance_body};
+use rustc_hash::FxHashSet;
+
+use crate::lower::instance_name;
+
+/// A function and its type arguments.
+pub type Instance = (DefId, TyList);
+
+/// The most types one list of type arguments writes out.
+const MAX_ARGUMENT_SIZE: u32 = 4096;
+
+fn hash_instance((def, args): Instance, hasher: &mut StableHasher) {
+    Ty::Adt(def, args).stable_hash(hasher);
+}
+
+/// The calls of one instance, with spans relative to its function.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Callees(pub Vec<(Instance, Span)>);
+
+impl StableHash for Callees {
+    fn stable_hash(&self, hasher: &mut StableHasher) {
+        hasher.write_u64(self.0.len() as u64);
+        for (instance, span) in &self.0 {
+            hash_instance(*instance, hasher);
+            hasher.write_u64(u64::from(span.lo()));
+            hasher.write_u64(u64::from(span.hi()));
+        }
+    }
+}
+
+/// The instances reached from the functions without type parameters.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Instances(pub Vec<Instance>);
+
+impl StableHash for Instances {
+    fn stable_hash(&self, hasher: &mut StableHasher) {
+        hasher.write_u64(self.0.len() as u64);
+        for &instance in &self.0 {
+            hash_instance(instance, hasher);
+        }
+    }
+}
+
+query! {
+    /// The instances one instance calls, each once.
+    pub struct InstanceCallees as fn instance_callees(cx, key: (DefId, TyList)) -> Arc<Callees> {
+        let body = instance_body(cx, key);
+        let mut seen = FxHashSet::default();
+        let calls = body.typed.exprs.iter().filter_map(|expr| match expr.kind {
+            ExprKind::Call {
+                callee: Callee::Function(def, args),
+                ..
+            } => Some(((def, args), expr.span)),
+            _ => None,
+        });
+        Arc::new(Callees(calls.filter(|&(callee, _)| seen.insert(callee)).collect()))
+    }
+}
+
+/// One function on the way from a root, and how far its calls are walked.
+struct Frame {
+    instance: Instance,
+    callees: Arc<Callees>,
+    next: usize,
+}
+
+impl Frame {
+    fn new(cx: &Cx<'_>, instance: Instance) -> Frame {
+        Frame {
+            instance,
+            callees: instance_callees(cx, instance),
+            next: 0,
+        }
+    }
+}
+
+query! {
+    /// Every instance to compile, in the order they are first called.
+    pub struct MonoSet as fn mono_set(cx, key: ()) -> Arc<Instances> {
+        let () = key;
+        let map = def_map(cx, ());
+        let roots: Vec<Instance> = map
+            .defs
+            .iter()
+            .filter(|d| d.kind == DefKind::Function)
+            .filter(|d| generics_of(cx, d.def).params.is_empty())
+            .map(|d| (d.def, TyList::EMPTY))
+            .collect();
+        let mut seen: FxHashSet<Instance> = roots.iter().copied().collect();
+        let mut found = roots.clone();
+        for root in roots {
+            let mut stack = vec![Frame::new(cx, root)];
+            // The frames of the stack that have type arguments.
+            let mut depth = 0;
+            while let Some(frame) = stack.last_mut() {
+                cx.check_cancelled();
+                let Some(&(callee, _)) = frame.callees.0.get(frame.next) else {
+                    depth -= u32::from(!frame.instance.1.is_empty());
+                    stack.pop();
+                    continue;
+                };
+                frame.next += 1;
+                if !seen.insert(callee) {
+                    continue;
+                }
+                let generic = !callee.1.is_empty();
+                if generic
+                    && (depth >= cx.limits().instantiation_depth
+                        || callee.1.size() > MAX_ARGUMENT_SIZE)
+                {
+                    report(cx, &map, &stack, callee);
+                    return Arc::new(Instances(found));
+                }
+                depth += u32::from(generic);
+                found.push(callee);
+                stack.push(Frame::new(cx, callee));
+            }
+        }
+        Arc::new(Instances(found))
+    }
+}
+
+/// Reports a chain of instances that passes a limit, at its first call.
+fn report(cx: &Cx<'_>, map: &DefMap, stack: &[Frame], callee: Instance) {
+    // Where the call a frame is walking is written.
+    let call = |frame: &Frame| -> Span {
+        let (_, span) = frame.callees.0[frame.next - 1];
+        let Some((_, offset)) = declaration_site(cx, map, frame.instance.0) else {
+            mote_base::ice!("a function that calls has no declaration");
+        };
+        Span::new(span.file, span.lo() + offset, span.hi() + offset)
+    };
+    let Some(first) = stack.first() else {
+        mote_base::ice!("an instantiation chain without a root");
+    };
+    let grows = stack.iter().any(|frame| frame.instance.0 == callee.0);
+    let mut diag = if grows {
+        let name = map.def(callee.0).map_or("?", |d| d.name.as_str());
+        Diag::error(Code::E3021, format!("instantiating `{name}` does not end"))
+            .primary(call(first), "this call starts the chain")
+            .rule("A generic function does not call itself with growing type arguments.")
+            .help("recurse with the same type arguments")
+    } else {
+        cx.limits().instantiation_error(call(first))
+    };
+    // The calls that show how the arguments change.
+    for pair in stack.windows(2).skip(1).take(3) {
+        let called = instance_name(cx, map, pair[1].instance.0, pair[1].instance.1);
+        diag = diag.chain_step(call(&pair[0]), format!("then `{called}` is called"));
+    }
+    cx.diags(|sink| {
+        diag.emit(sink);
+    });
+}

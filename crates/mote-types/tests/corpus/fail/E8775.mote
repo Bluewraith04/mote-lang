@@ -1,6 +1,6 @@
 trait Show {} //~ E8775
 
-fn generic<T>(value: Int) {} //~ E8775
+fn generic<T: Show>(value: T) {} //~ E8775
 
 fn main() {
     let pair = (1, 2) //~ E8775

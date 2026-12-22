@@ -11,6 +11,7 @@ pub mod lower;
 pub mod mangle;
 pub mod mem2reg;
 pub mod module;
+pub mod mono;
 pub mod ownership;
 pub mod pass;
 pub mod queries;

@@ -6,6 +6,7 @@ use mote_base::{Code, Span, Symbol, intern};
 use mote_syntax::ast::{self, AstNode, HasAttrs};
 use mote_syntax::{SyntaxKind, literals};
 
+use super::generic::Written;
 use super::{Checker, Entry, Site};
 use crate::body::{ExprId, ExprKind, Literal};
 use crate::collect::name_ref;
@@ -13,11 +14,11 @@ use crate::defs::{Entity, PathError, StdModule, nearest};
 use crate::infer::VarKind;
 use crate::report::first_token;
 use crate::sig::{AdtSig, Shape, alias_type, item_signature};
-use crate::ty::{DefId, DefKind, FloatTy, IntTy, Ty};
+use crate::ty::{DefId, DefKind, FloatTy, IntTy, Ty, TyList};
 
 /// What the head of a path or call turns out to be.
 pub(super) enum Resolved {
-    Entity(Entity, Span, Symbol),
+    Entity(Entity, Span, Symbol, Written),
     /// `.Name`, a variant of the expected enum.
     Inferred(Symbol, Span),
     /// Anything that is a value.
@@ -64,6 +65,7 @@ impl Checker<'_, '_> {
             return self.poison(span);
         }
         self.depth += 1;
+        let expected = expected.map(|ty| self.table.resolve(ty));
         let id = mote_base::stack_guard(|| self.expr_inner(expr, span, expected));
         self.depth -= 1;
         id
@@ -229,14 +231,19 @@ impl Checker<'_, '_> {
                 let (Some(receiver), Some(name)) = (field.receiver(), field.name()) else {
                     return Resolved::Value;
                 };
-                let Resolved::Entity(entity, ..) = self.resolve_value(&receiver) else {
+                let Resolved::Entity(entity, _, _, written) = self.resolve_value(&receiver) else {
                     return Resolved::Value;
                 };
                 let Some((name, span)) = name_ref(self.file, &name) else {
                     return Resolved::Value;
                 };
-                let entity = self.member_of(entity, name, span);
-                Resolved::Entity(entity, self.span(expr.syntax()), name)
+                let (entity, mut written) = self.member_written(entity, written, name, span);
+                let arguments = field
+                    .syntax()
+                    .children()
+                    .find_map(ast::GenericArgList::cast);
+                written.own = self.written(arguments);
+                Resolved::Entity(entity, self.span(expr.syntax()), name, written)
             }
             ast::Expr::ParenExpr(paren) => match paren.inner() {
                 Some(inner) => self.resolve_value(&inner),
@@ -254,17 +261,33 @@ impl Checker<'_, '_> {
         let Some((name, name_span)) = segment.name().and_then(|n| name_ref(self.file, &n)) else {
             return Resolved::Value;
         };
-        if let Some(args) = segment.generic_args() {
-            let span = self.span(args.syntax());
-            self.unsupported(span, "generics");
-            return Resolved::Entity(Entity::Error, span, name);
-        }
+        let own = self.written(segment.generic_args());
         if first_token(path.syntax()).is_some_and(|t| t.kind() == SyntaxKind::DOT) {
+            if !own.is_empty() {
+                self.wrong_arguments(span, "a variant", 0, own.len());
+            }
             return Resolved::Inferred(name, span);
         }
         match self.head_entity(name, span, name_span) {
-            Some(entity) => Resolved::Entity(entity, span, name),
-            None => Resolved::Value,
+            Some(entity) => {
+                let mut written = Written {
+                    own,
+                    ..Written::default()
+                };
+                if name.as_str() == "Self"
+                    && written.own.is_empty()
+                    && let Some(Ty::Adt(_, args)) = self.generics.self_ty
+                {
+                    written.own = args.as_slice().to_vec();
+                }
+                Resolved::Entity(entity, span, name, written)
+            }
+            None => {
+                if !own.is_empty() {
+                    self.wrong_arguments(span, name.as_str(), 0, own.len());
+                }
+                Resolved::Value
+            }
         }
     }
 
@@ -280,6 +303,16 @@ impl Checker<'_, '_> {
                 Entry::Local(_) => None,
                 Entry::Entity(entity, _) => Some(entity),
             };
+        }
+        if self.generics.params.iter().any(|p| p.name == name) {
+            self.report(
+                Code::E3020,
+                name_span,
+                format!("`{name}` is a type parameter without any operations"),
+                "A type parameter offers only what its bounds promise.",
+                "pass the value in",
+            );
+            return Some(Entity::Error);
         }
         let entity = match name.as_str() {
             "self" => {
@@ -358,7 +391,7 @@ impl Checker<'_, '_> {
                 let alias = alias_type(self.cx, def);
                 self.used.extend(&alias.imports);
                 match alias.ty {
-                    Ty::Adt(adt) => Entity::Def(adt),
+                    Ty::Adt(adt, _) => Entity::Def(adt),
                     Ty::Error => Entity::Error,
                     ty => Entity::Primitive(ty),
                 }
@@ -386,6 +419,13 @@ impl Checker<'_, '_> {
                         );
                     }
                     PathError::Unsupported => self.unsupported(span, "this part of `std`"),
+                    PathError::Ambiguous => self.report(
+                        Code::E3060,
+                        span,
+                        format!("`{name}` is declared by more than one `extend` block"),
+                        "A name stands for one thing.",
+                        "name it through the type and its arguments",
+                    ),
                     PathError::Silent => {}
                     PathError::NotFound | PathError::NoMembers => self.report(
                         Code::E1001,
@@ -417,7 +457,9 @@ impl Checker<'_, '_> {
             return self.push(ty, span, ExprKind::Local(local));
         }
         match self.resolve_value(expr) {
-            Resolved::Entity(entity, span, name) => self.entity_value(entity, span, name),
+            Resolved::Entity(entity, span, name, written) => {
+                self.entity_value(entity, span, name, &written, expected)
+            }
             Resolved::Inferred(name, span) => self.inferred_unit(name, span, expected),
             Resolved::Value => match expr {
                 ast::Expr::FieldExpr(field) => self.field(field, span),
@@ -427,12 +469,19 @@ impl Checker<'_, '_> {
     }
 
     /// A struct, variant or function named where a value is needed.
-    fn entity_value(&mut self, entity: Entity, span: Span, name: Symbol) -> ExprId {
+    fn entity_value(
+        &mut self,
+        entity: Entity,
+        span: Span,
+        name: Symbol,
+        written: &Written,
+        expected: Option<Ty>,
+    ) -> ExprId {
         let kind = match entity {
             Entity::Def(def) => match self.kind_of(def) {
                 Some(DefKind::Struct) => match self.adt(def) {
                     Some(adt) if adt.variants[0].shape == Shape::Unit => {
-                        return self.construct(def, 0, span);
+                        return self.construct(def, 0, written, span, expected);
                     }
                     Some(_) => "struct",
                     None => return self.poison(span),
@@ -446,7 +495,7 @@ impl Checker<'_, '_> {
             },
             Entity::Variant(def, variant) => match self.adt(def) {
                 Some(adt) if adt.variants[variant as usize].shape == Shape::Unit => {
-                    return self.construct(def, variant, span);
+                    return self.construct(def, variant, written, span, expected);
                 }
                 Some(_) => "variant with fields",
                 None => return self.poison(span),
@@ -470,14 +519,26 @@ impl Checker<'_, '_> {
         self.poison(span)
     }
 
-    fn construct(&mut self, adt: DefId, variant: u32, span: Span) -> ExprId {
+    /// A unit struct or unit variant.
+    fn construct(
+        &mut self,
+        adt: DefId,
+        variant: u32,
+        written: &Written,
+        span: Span,
+        expected: Option<Ty>,
+    ) -> ExprId {
+        let is_variant = self.kind_of(adt) == Some(DefKind::Enum);
+        let args = self.adt_arguments(adt, is_variant, written, span);
+        let ty = Ty::Adt(adt, TyList::new(&args));
+        self.hint(ty, expected);
         let kind = ExprKind::Construct {
             adt,
             variant,
             fields: Vec::new(),
             base: None,
         };
-        self.push(Ty::Adt(adt), span, kind)
+        self.push(ty, span, kind)
     }
 
     /// The variant `.name` of the expected enum.
@@ -489,11 +550,11 @@ impl Checker<'_, '_> {
     ) -> Option<(DefId, u32)> {
         let ty = expected.map(|t| self.table.resolve(t));
         match ty {
-            Some(Ty::Adt(def)) if self.kind_of(def) == Some(DefKind::Enum) => {
+            Some(found @ Ty::Adt(def, _)) if self.kind_of(def) == Some(DefKind::Enum) => {
                 let variants = &self.map.def(def)?.variants;
                 let at = variants.iter().position(|&v| v == name);
                 if at.is_none() {
-                    let owner = self.name_of_ty(Ty::Adt(def));
+                    let owner = self.name_of_ty(found);
                     self.report(
                         Code::E1001,
                         span,
@@ -533,7 +594,14 @@ impl Checker<'_, '_> {
         let Some((def, variant)) = self.inferred_variant(name, span, expected) else {
             return self.poison(span);
         };
-        self.entity_value(Entity::Variant(def, variant), span, name)
+        let written = Written::default();
+        self.entity_value(
+            Entity::Variant(def, variant),
+            span,
+            name,
+            &written,
+            expected,
+        )
     }
 
     fn field(&mut self, field: &ast::FieldExpr, span: Span) -> ExprId {
@@ -553,9 +621,20 @@ impl Checker<'_, '_> {
             (None, None) => return self.poison(span),
         };
         let ty = self.ty_of(base);
-        let def = match ty {
-            Ty::Adt(def) => Some(def),
+        let (def, args) = match ty {
+            Ty::Adt(def, args) => (Some(def), args),
             Ty::Error | Ty::Never => return self.poison(span),
+            Ty::Param(_) => {
+                let owner = self.name_of_ty(ty);
+                self.report(
+                    Code::E3020,
+                    name_span,
+                    format!("`{owner}` has no field `{name}`"),
+                    "A type parameter offers only what its bounds promise.",
+                    "take the field as a parameter",
+                );
+                return self.poison(span);
+            }
             Ty::Var(_) if self.table.kind(ty) == Some(VarKind::Any) => {
                 self.report(
                     Code::E2009,
@@ -566,9 +645,9 @@ impl Checker<'_, '_> {
                 );
                 return self.poison(span);
             }
-            _ => None,
+            _ => (None, TyList::EMPTY),
         };
-        let adt = def.and_then(|def| Some((def, self.adt(def)?)));
+        let adt = def.and_then(|def| Some((def, self.adt_at(def, args.as_slice())?)));
         if let Some((def, adt)) = &adt
             && !adt.is_enum
         {
@@ -649,22 +728,12 @@ impl Checker<'_, '_> {
         };
         let head_span = self.span(head.syntax());
         let target = match self.resolve_value(&head) {
-            Resolved::Entity(entity, ..) => {
-                let entity = match entity {
-                    Entity::Def(def) if self.kind_of(def) == Some(DefKind::Alias) => {
-                        let alias = alias_type(self.cx, def);
-                        match alias.ty {
-                            Ty::Adt(adt) => Entity::Def(adt),
-                            _ => entity,
-                        }
-                    }
-                    other => other,
-                };
-                match entity {
+            Resolved::Entity(entity, _, _, mut written) => {
+                match self.through_alias(entity, &mut written, head_span) {
                     Entity::Def(def) if self.kind_of(def) == Some(DefKind::Struct) => {
-                        Some((def, 0))
+                        Some((def, 0, written))
                     }
-                    Entity::Variant(def, variant) => Some((def, variant)),
+                    Entity::Variant(def, variant) => Some((def, variant, written)),
                     Entity::Error | Entity::Unsupported => None,
                     _ => {
                         self.report(
@@ -678,7 +747,9 @@ impl Checker<'_, '_> {
                     }
                 }
             }
-            Resolved::Inferred(name, _) => self.inferred_variant(name, head_span, expected),
+            Resolved::Inferred(name, _) => self
+                .inferred_variant(name, head_span, expected)
+                .map(|(def, variant)| (def, variant, Written::default())),
             Resolved::Value => {
                 self.report(
                     Code::E1002,
@@ -690,9 +761,12 @@ impl Checker<'_, '_> {
                 None
             }
         };
-        let sig = target.and_then(|(def, v)| {
-            let adt = self.adt(def)?;
-            Some((def, v, adt.variants[v as usize].clone()))
+        let sig = target.and_then(|(def, v, written)| {
+            let is_variant = self.kind_of(def) == Some(DefKind::Enum);
+            let args = self.adt_arguments(def, is_variant, &written, head_span);
+            let ty = Self::adt_type(def, &args);
+            self.hint(ty, expected);
+            Some((def, v, self.variant_at(def, v, &args)?, ty))
         });
 
         let mut fields: Vec<(u32, ExprId)> = Vec::new();
@@ -704,7 +778,7 @@ impl Checker<'_, '_> {
             else {
                 continue;
             };
-            let declared = sig.as_ref().and_then(|(_, _, v)| {
+            let declared = sig.as_ref().and_then(|(_, _, v, _)| {
                 let at = v.fields.iter().position(|f| f.name == name)?;
                 Some((at as u32, v.fields[at].ty))
             });
@@ -714,8 +788,8 @@ impl Checker<'_, '_> {
                 None => self.shorthand(name, name_span),
             };
             let Some((at, ty)) = declared else {
-                if let Some((def, ..)) = &sig {
-                    let owner = self.name_of_ty(Ty::Adt(*def));
+                if let Some((.., ty)) = &sig {
+                    let owner = self.name_of_ty(*ty);
                     self.report(
                         Code::E2013,
                         name_span,
@@ -740,7 +814,7 @@ impl Checker<'_, '_> {
             fields.push((at, value));
         }
         let base = literal.base().and_then(|b| b.expr()).map(|base| {
-            let ty = sig.as_ref().map(|&(def, ..)| Ty::Adt(def));
+            let ty = sig.as_ref().map(|&(.., ty)| ty);
             let id = self.expr(&base, ty);
             match ty {
                 Some(ty) => self.coerce(id, ty, Site::Plain),
@@ -748,7 +822,7 @@ impl Checker<'_, '_> {
             }
         });
 
-        let Some((def, variant, declared)) = sig else {
+        let Some((def, variant, declared, ty)) = sig else {
             return self.poison(span);
         };
         if declared.shape != Shape::Named {
@@ -794,7 +868,7 @@ impl Checker<'_, '_> {
             fields,
             base,
         };
-        self.push(Ty::Adt(def), span, kind)
+        self.push(ty, span, kind)
     }
 
     /// E1033: building a value needs every field to be visible.

@@ -1,0 +1,6 @@
+fn keep<T>(value: T) {}
+
+fn main() {
+    keep(1)
+    keep("text")
+}

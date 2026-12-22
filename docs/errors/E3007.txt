@@ -1,0 +1,32 @@
+TITLE
+    associated type binding outside bound or dyn
+
+RULE
+    `Name = Type` is written in a bound or a `dyn` type.
+
+WHY
+    A type argument list holds types, one for each parameter.
+
+WRONG
+        fn first<T>(value: T) -> T {
+            value
+        }
+
+        fn main() {
+            first<Item = Int>(1)
+        }
+
+RIGHT
+        fn first<T>(value: T) -> T {
+            value
+        }
+
+        fn main() {
+            first<Int>(1)
+        }
+
+FIXES
+    1. Write the type alone.
+
+SEE ALSO
+    E3004

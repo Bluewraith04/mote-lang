@@ -210,6 +210,8 @@ pub struct DefMap {
     pub imports: Vec<ImportData>,
     /// The imports that other imports and `extend` blocks go through.
     pub used: Vec<u32>,
+    /// The `extend` blocks of the structs and enums, with their modules.
+    pub extends: Vec<(usize, AstId)>,
     pub index: FxHashMap<DefId, u32>,
     pub module_index: FxHashMap<DefId, usize>,
     pub prelude: bool,
@@ -235,6 +237,9 @@ impl StableHash for DefMap {
             import.name.stable_hash(hasher);
         }
         self.prelude.stable_hash(hasher);
+        for (_, ast) in &self.extends {
+            hasher.write_u32(ast.index());
+        }
     }
 }
 
@@ -247,6 +252,8 @@ pub enum PathError {
     /// The entity before the segment has no members.
     NoMembers,
     Unsupported,
+    /// Several `extend` blocks declare the name.
+    Ambiguous,
     /// The segment follows something already reported.
     Silent,
 }
@@ -335,7 +342,11 @@ impl DefMap {
                 if let Some(at) = data.variants.iter().position(|&v| v == name) {
                     return Ok(public(Entity::Variant(def, at as u32)));
                 }
-                if let Some(&(_, method)) = data.methods.iter().find(|(n, _)| *n == name) {
+                let mut named = data.methods.iter().filter(|(n, _)| *n == name);
+                if let Some(&(_, method)) = named.next() {
+                    if named.next().is_some() {
+                        return Err(PathError::Ambiguous);
+                    }
                     let method = self.def(method).ok_or(PathError::Silent)?;
                     if !self.visible(method.vis, method.module, at) {
                         return Err(PathError::Private(method.module));

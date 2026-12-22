@@ -5,38 +5,79 @@ use mote_base::{Code, FileId, Span, Symbol};
 use mote_db::syntax::ast_node;
 use mote_db::{Cx, query};
 use mote_syntax::ast::{self, AstNode};
-use rustc_hash::FxHashSet;
+use rustc_hash::{FxHashMap, FxHashSet};
 
 use crate::collect::{name_of, name_ref};
 use crate::defs::{DefMap, Entity, Vis, def_map};
+use crate::generics::{Site, generics_of, headers_unify};
 use crate::report::{error, warning};
-use crate::sig::{alias_type, item_signature, name_span};
+use crate::sig::{alias_type, emit_all, item_signature, name_span};
 use crate::ty::{DefId, DefKind, Ty};
 use crate::typecheck::typecheck_body;
 
-/// The structs and enums a value of `def` holds directly.
-fn held(cx: &Cx<'_>, def: DefId) -> Vec<DefId> {
+/// Which parameters each struct and enum holds directly in its values.
+type Holds = FxHashMap<DefId, FxHashSet<u32>>;
+
+/// Adds the structs, enums and parameters a value of `ty` holds directly.
+fn holds_of(ty: Ty, holds: &Holds, defs: &mut Vec<DefId>, params: &mut FxHashSet<u32>) {
+    match ty {
+        Ty::Param(at) => {
+            params.insert(at);
+        }
+        Ty::Adt(def, args) => {
+            defs.push(def);
+            for (at, &arg) in args.as_slice().iter().enumerate() {
+                if holds.get(&def).is_some_and(|h| h.contains(&(at as u32))) {
+                    mote_base::stack_guard(|| holds_of(arg, holds, defs, params));
+                }
+            }
+        }
+        _ => {}
+    }
+}
+
+/// The structs, enums and parameters a value of `def` holds directly.
+fn held(cx: &Cx<'_>, def: DefId, holds: &Holds) -> (Vec<DefId>, FxHashSet<u32>) {
     let signature = item_signature(cx, def);
-    let Some(adt) = signature.as_adt() else {
-        return Vec::new();
-    };
-    adt.variants
-        .iter()
-        .flat_map(|v| &v.fields)
-        .filter_map(|f| match f.ty {
-            Ty::Adt(inner) => Some(inner),
-            _ => None,
-        })
-        .collect()
+    let (mut defs, mut params) = (Vec::new(), FxHashSet::default());
+    if let Some(adt) = signature.as_adt() {
+        for field in adt.variants.iter().flat_map(|v| &v.fields) {
+            holds_of(field.ty, holds, &mut defs, &mut params);
+        }
+    }
+    (defs, params)
+}
+
+/// The parameters held by every struct and enum, grown until nothing changes.
+fn held_params(cx: &Cx<'_>, map: &DefMap) -> Holds {
+    let mut holds = Holds::default();
+    loop {
+        let mut changed = false;
+        for data in &map.defs {
+            if !matches!(data.kind, DefKind::Struct | DefKind::Enum) {
+                continue;
+            }
+            let (_, params) = held(cx, data.def, &holds);
+            let known = holds.entry(data.def).or_default();
+            if params.len() > known.len() {
+                *known = params;
+                changed = true;
+            }
+        }
+        if !changed {
+            return holds;
+        }
+    }
 }
 
 /// E2017: each cycle is reported at the first of its types.
 fn recursive_types(cx: &Cx<'_>, map: &DefMap) {
+    let holds = held_params(cx, map);
     for (at, data) in map.defs.iter().enumerate() {
         if !matches!(data.kind, DefKind::Struct | DefKind::Enum) {
             continue;
         }
-        let mut pending = held(cx, data.def);
+        let mut pending = held(cx, data.def, &holds).0;
         let mut seen = FxHashSet::default();
         let mut cycle = false;
         while let Some(next) = pending.pop() {
@@ -47,7 +88,7 @@ fn recursive_types(cx: &Cx<'_>, map: &DefMap) {
             // A cycle through an earlier type was reported there.
             let later = map.index.get(&next).is_some_and(|&i| i as usize > at);
             if later && seen.insert(next) {
-                pending.extend(held(cx, next));
+                pending.extend(held(cx, next, &holds).0);
             }
         }
         if let Some(span) = name_span(cx, map, data.def).filter(|_| cycle) {
@@ -61,6 +102,35 @@ fn recursive_types(cx: &Cx<'_>, map: &DefMap) {
             cx.diags(|sink| {
                 diag.emit(sink);
             });
+        }
+    }
+}
+
+/// E1003: functions of one name on one type extend different instances.
+fn overlapping_methods(cx: &Cx<'_>, map: &DefMap) {
+    for data in &map.defs {
+        let mut named: FxHashMap<Symbol, Vec<DefId>> = FxHashMap::default();
+        for &(name, method) in &data.methods {
+            let earlier = named.entry(name).or_default();
+            let clashes = !earlier.is_empty() && {
+                let later = generics_of(cx, method);
+                earlier
+                    .iter()
+                    .any(|&other| headers_unify(&generics_of(cx, other), &later))
+            };
+            earlier.push(method);
+            if clashes && let Some(span) = name_span(cx, map, method) {
+                let diag = error(
+                    Code::E1003,
+                    span,
+                    format!("`{name}` is declared twice for one type"),
+                    "`extend` blocks share a function name only for different instances.",
+                    "rename one of the two",
+                );
+                cx.diags(|sink| {
+                    diag.emit(sink);
+                });
+            }
         }
     }
 }
@@ -96,6 +166,28 @@ fn shared_names(cx: &Cx<'_>, map: &DefMap) {
     }
 }
 
+/// Reports what is wrong in the headers of the `extend` blocks and gives the
+/// imports their types go through.
+fn extend_headers(cx: &Cx<'_>, map: &DefMap) -> Vec<u32> {
+    let (mut imports, mut diags) = (Vec::new(), Vec::new());
+    for &(module, ast) in &map.extends {
+        let Some(item) = ast_node(cx, ast).and_then(ast::ExtendItem::cast) else {
+            continue;
+        };
+        Site {
+            cx,
+            map,
+            module,
+            file: map.modules[module].file,
+            imports: &mut imports,
+            diags: &mut diags,
+        }
+        .extend_header(&item);
+    }
+    emit_all(cx, diags);
+    imports
+}
+
 /// The span of the name that the `wanted`th leaf of an import binds, counted
 /// as the resolver counts them.
 fn leaf_span(
@@ -126,7 +218,7 @@ fn leaf_span(
 }
 
 /// W1002: a private import that no path goes through.
-fn unused_imports(cx: &Cx<'_>, map: &DefMap) {
+fn unused_imports(cx: &Cx<'_>, map: &DefMap, extends: Vec<u32>) {
     let mut used: FxHashSet<u32> = map.used.iter().copied().collect();
     for data in &map.defs {
         match data.kind {
@@ -141,6 +233,7 @@ fn unused_imports(cx: &Cx<'_>, map: &DefMap) {
             DefKind::Module => {}
         }
     }
+    used.extend(extends);
     for (at, import) in map.imports.iter().enumerate() {
         let at = at as u32;
         let module = &map.modules[import.module];
@@ -177,6 +270,8 @@ query! {
         let map = def_map(cx, ());
         recursive_types(cx, &map);
         shared_names(cx, &map);
-        unused_imports(cx, &map);
+        overlapping_methods(cx, &map);
+        let imports = extend_headers(cx, &map);
+        unused_imports(cx, &map, imports);
     }
 }

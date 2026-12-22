@@ -1,0 +1,25 @@
+struct Pair<T, U> {
+    left: T
+    right: U
+}
+
+extend<T, U> Pair<T, U> {
+    fn swapped(own self) -> Pair<U, T> {
+        match self {
+            Pair { left, right } => Pair { left: right, right: left },
+        }
+    }
+
+    fn with<V>(own self, other: V) -> Pair<T, V> {
+        match self {
+            Pair { left, right: _ } => Pair { left, right: other },
+        }
+    }
+}
+
+fn main() {
+    let pair = Pair { left: 1, right: true }.swapped().with("text")
+    match pair {
+        Pair { left, right: _ } => if left {},
+    }
+}

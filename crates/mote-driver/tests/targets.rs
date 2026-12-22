@@ -10,7 +10,7 @@ use support::{
 };
 
 /// Programs that start and end.
-const PROGRAMS: [&str; 15] = [
+const PROGRAMS: [&str; 16] = [
     "hello",
     "structs",
     "enums",
@@ -26,6 +26,7 @@ const PROGRAMS: [&str; 15] = [
     "fault_negate",
     "fault_remainder",
     "fault_min_divide",
+    "generics",
 ];
 
 /// Runs `name` on all three back ends.
@@ -74,6 +75,14 @@ fn enums_give_the_same_on_the_jit_the_executable_and_wasm() {
 fn arithmetic_gives_the_same_on_the_jit_the_executable_and_wasm() {
     let (jit, native, wasm) = on_all("arithmetic");
     assert_eq!(jit.stdout, "arithmetic ok\n");
+    assert_eq!(jit, native);
+    assert_eq!(jit, wasm);
+}
+
+#[test]
+fn generics_give_the_same_on_the_jit_the_executable_and_wasm() {
+    let (jit, native, wasm) = on_all("generics");
+    assert_eq!(jit.stdout, "generics ok\n");
     assert_eq!(jit, native);
     assert_eq!(jit, wasm);
 }

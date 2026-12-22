@@ -7,7 +7,6 @@ use mote_syntax::{SyntaxElement, SyntaxNode, SyntaxToken};
 use super::{Checker, Site};
 use crate::body::{BinaryOp, ExprId, ExprKind, Literal, UnaryOp};
 use crate::infer::VarKind;
-use crate::lower::TypeScope;
 use crate::ty::{DefKind, Ty};
 
 /// The kind of value an operator looks at.
@@ -90,12 +89,22 @@ impl Checker<'_, '_> {
                 _ => Class::Unknown,
             },
             Ty::Error | Ty::Never => Class::Unknown,
-            Ty::Null | Ty::Adt(_) => Class::Other,
+            Ty::Null | Ty::Adt(..) | Ty::Param(_) => Class::Other,
         }
     }
 
     fn undefined(&mut self, op: &str, ty: Ty, span: Span, help: &str) {
         let name = self.name_of_ty(ty);
+        if self.is_param(ty) {
+            self.report(
+                Code::E3020,
+                span,
+                format!("`{name}` does not support `{op}`"),
+                "A type parameter has only what every type has.",
+                "use a concrete type",
+            );
+            return;
+        }
         self.report(
             Code::E2005,
             span,
@@ -225,6 +234,13 @@ impl Checker<'_, '_> {
         let right = self.expr(rhs, Some(left_ty));
         let right_ty = self.ty_of(right);
         if right_ty != Ty::Never && !self.table.unify(left_ty, right_ty) {
+            if let Some(ty) = [left_ty, right_ty]
+                .into_iter()
+                .find(|&ty| self.is_param(ty))
+            {
+                self.undefined(text, ty, span, "use a concrete type");
+                return (right, Ty::Error);
+            }
             // A literal of the other class has its own message.
             let literal = [(left, right_ty), (right, left_ty)]
                 .into_iter()
@@ -264,7 +280,7 @@ impl Checker<'_, '_> {
         if fits {
             return (right, left_ty);
         }
-        let adt = matches!(self.table.resolve(left_ty), Ty::Adt(_));
+        let adt = matches!(self.table.resolve(left_ty), Ty::Adt(..));
         if class == Class::Text {
             self.unsupported(span, "operators on strings");
         } else if adt {
@@ -353,17 +369,10 @@ impl Checker<'_, '_> {
             return self.poison(span);
         };
         let operand = self.expr(&operand, None);
-        let target = TypeScope {
-            cx: self.cx,
-            map: self.map,
-            module: self.module,
-            file: self.file,
-            self_ty: self.owner.map(Ty::Adt),
-            used: &mut self.used,
-            diags: &mut self.diags,
-        }
-        .lower(&written);
+        let target = self.lower_type(&written);
+        let target = self.table.zonk(target);
         let source = self.ty_of(operand);
+        let source = self.table.zonk(source);
         let (from, to) = (self.class(source), self.class(target));
         let allowed = source == target
             || from == Class::Unknown
@@ -374,6 +383,10 @@ impl Checker<'_, '_> {
             || (self.table.resolve(source) == Ty::Int(crate::ty::IntTy::U8) && to == Class::Char)
             || (to.integer() && self.c_like(source));
         if !allowed {
+            if let Some(ty) = [source, target].into_iter().find(|&ty| self.is_param(ty)) {
+                self.undefined("as", ty, span, "use a concrete type");
+                return self.poison(span);
+            }
             let (a, b) = (self.name_of_ty(source), self.name_of_ty(target));
             self.report(
                 Code::E2006,
@@ -387,8 +400,12 @@ impl Checker<'_, '_> {
         self.push(target, span, ExprKind::Cast(operand))
     }
 
+    fn is_param(&self, ty: Ty) -> bool {
+        matches!(self.table.resolve(ty), Ty::Param(_))
+    }
+
     fn c_like(&mut self, ty: Ty) -> bool {
-        let Ty::Adt(def) = self.table.resolve(ty) else {
+        let Ty::Adt(def, _) = self.table.resolve(ty) else {
             return false;
         };
         self.kind_of(def) == Some(DefKind::Enum) && self.adt(def).is_some_and(|a| a.is_c_like())

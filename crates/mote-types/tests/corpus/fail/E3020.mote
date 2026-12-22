@@ -1,0 +1,29 @@
+struct Holder<T> {
+    value: T
+}
+
+fn sum<T>(a: T, b: T) -> T {
+    a + b //~ E3020
+}
+
+fn above<T>(a: T) -> Bool {
+    a > 0 //~ E3020
+}
+
+fn field<T>(a: T) {
+    let inner = a.value //~ E3020
+}
+
+fn call<T>(a: T) {
+    a.go() //~ E3020
+}
+
+fn cast<T>(a: T) -> Int {
+    a as Int //~ E3020
+}
+
+fn named<T>() {
+    let value = T //~ E3020
+}
+
+fn main() {}

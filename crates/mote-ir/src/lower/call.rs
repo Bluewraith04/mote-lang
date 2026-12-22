@@ -3,9 +3,9 @@
 use mote_types::body::{Callee, ExprId};
 use mote_types::defs::Builtin;
 use mote_types::sig::{Convention, SigKind};
-use mote_types::{item_signature, typecheck_body};
+use mote_types::{instance_body, item_signature};
 
-use super::{Diverged, Lowered, Lowerer, qualified_name};
+use super::{Diverged, Lowered, Lowerer, instance_name};
 use crate::ir::{Callee as IrCallee, CalleeRef, Intrinsic, Op, Type, ValueId};
 
 impl Lowerer<'_, '_> {
@@ -27,11 +27,12 @@ impl Lowerer<'_, '_> {
                 }
                 self.builtin(builtin, &values)
             }
-            Callee::Function(def) => {
+            Callee::Function(def, type_args) => {
                 let signature = item_signature(self.cx, def);
                 let SigKind::Fn(sig) = &signature.kind else {
                     mote_base::ice!("a call of something that is not a function");
                 };
+                let sig = &sig.substitute(type_args.as_slice());
                 let ir_sig = self.ir_signature(sig);
                 let count = sig.params.len();
                 let first = usize::from(sig.receiver.is_some());
@@ -50,7 +51,7 @@ impl Lowerer<'_, '_> {
                     .filter(|&p| values[first + p].is_none())
                     .collect();
                 if !missing.is_empty() {
-                    let callee_body = typecheck_body(self.cx, def);
+                    let callee_body = instance_body(self.cx, (def, type_args));
                     for p in missing {
                         let Some(&(_, default)) = callee_body
                             .typed
@@ -71,7 +72,7 @@ impl Lowerer<'_, '_> {
                 let operands: Vec<ValueId> = values.into_iter().flatten().flatten().collect();
                 let map = self.map.clone();
                 let target = IrCallee::Direct(CalleeRef {
-                    name: qualified_name(&map, def),
+                    name: instance_name(self.cx, &map, def, type_args),
                     sig: ir_sig.clone(),
                     suspends: false,
                 });

@@ -3,8 +3,11 @@
 mod call;
 mod control;
 mod expr;
+mod generic;
 mod ops;
 mod pat;
+
+use std::sync::Arc;
 
 use mote_base::{Code, Diag, FileId, Span, Symbol, intern};
 use mote_db::Cx;
@@ -12,12 +15,15 @@ use mote_syntax::SyntaxNode;
 use mote_syntax::ast::{self, AstNode};
 use rustc_hash::{FxHashMap, FxHashSet};
 
-use crate::body::{Expr, ExprId, ExprKind, Literal, LocalId, LoopId, PatId, PatKind, TypedBody};
+use crate::body::{
+    Callee, Expr, ExprId, ExprKind, Literal, LocalId, LoopId, PatId, PatKind, TypedBody,
+};
 use crate::defs::{DefMap, Entity};
+use crate::generics::{Generics, generics_of};
 use crate::infer::{InferTable, VarKind};
 use crate::report::{error, node_span, warning};
 use crate::sig::{FnSig, item_signature};
-use crate::ty::{DefId, Ty};
+use crate::ty::{DefId, Ty, TyList};
 use crate::{exhaustive, flow};
 
 /// What a name in a body's scopes stands for.
@@ -82,6 +88,35 @@ enum Site {
     Plain,
 }
 
+/// What a resolved type holds that a body cannot keep.
+#[derive(Default)]
+struct Flags {
+    variable: bool,
+    /// A struct or enum at a `StrSlice`.
+    borrow_argument: bool,
+}
+
+impl Flags {
+    fn of(ty: Ty) -> Flags {
+        let mut flags = Flags::default();
+        flags.visit(ty, &mut FxHashSet::default());
+        flags
+    }
+
+    fn visit(&mut self, ty: Ty, seen: &mut FxHashSet<TyList>) {
+        match ty {
+            Ty::Var(_) => self.variable = true,
+            Ty::Adt(_, args) if seen.insert(args) => {
+                for &arg in args.as_slice() {
+                    self.borrow_argument |= arg == Ty::StrSlice;
+                    mote_base::stack_guard(|| self.visit(arg, seen));
+                }
+            }
+            _ => {}
+        }
+    }
+}
+
 pub(crate) struct Checker<'a, 'db> {
     cx: &'a Cx<'db>,
     map: &'a DefMap,
@@ -89,6 +124,7 @@ pub(crate) struct Checker<'a, 'db> {
     file: FileId,
     /// The type of `Self`, in a function of an `extend` block.
     owner: Option<DefId>,
+    generics: Arc<Generics>,
     body: TypedBody,
     table: InferTable,
     diags: Vec<Diag>,
@@ -123,6 +159,7 @@ pub(crate) fn check_function(cx: &Cx<'_>, map: &DefMap, def: DefId, root: Syntax
         module: data.map_or(0, |d| d.module),
         file: data.map_or(FileId::from_u32(0), |d| map.modules[d.module].file),
         owner: data.and_then(|d| d.owner),
+        generics: generics_of(cx, def),
         body: TypedBody::default(),
         table: InferTable::new(cx.limits().inference_vars),
         diags: Vec::new(),
@@ -138,19 +175,15 @@ pub(crate) fn check_function(cx: &Cx<'_>, map: &DefMap, def: DefId, root: Syntax
         marked: FxHashMap::default(),
     };
     if let (Some(function), Some(signature)) = (ast::FnItem::cast(root), signature.as_fn()) {
-        // What a generic function means is unknown.
-        if function.generic_params().is_none() {
-            checker.function(&function, signature);
-            if checker.table.overflowed {
-                checker.too_many_variables(&function);
-            }
+        checker.function(&function, signature);
+        if checker.table.overflowed {
+            checker.too_many_variables(&function);
         }
     }
     checker.finish()
 }
 
 use mote_syntax::ast::HasBody;
-use mote_syntax::ast::HasGenericParams;
 use mote_syntax::ast::HasName;
 
 impl Checker<'_, '_> {
@@ -294,10 +327,23 @@ impl Checker<'_, '_> {
             Ty::Float(crate::ty::FloatTy::F64) => "Float".into(),
             Ty::String => "String".into(),
             Ty::StrSlice => "StrSlice".into(),
-            Ty::Adt(def) => self
-                .map
-                .def(def)
-                .map_or_else(|| "?".into(), |d| d.name.to_string()),
+            Ty::Adt(def, args) => {
+                let mut name = self.name_of_def(def).to_string();
+                if !args.is_empty() {
+                    let names: Vec<String> = args
+                        .as_slice()
+                        .iter()
+                        .map(|&t| mote_base::stack_guard(|| self.name_of_ty(t)))
+                        .collect();
+                    name = format!("{name}<{}>", names.join(", "));
+                }
+                name
+            }
+            Ty::Param(at) => self
+                .generics
+                .params
+                .get(at as usize)
+                .map_or_else(|| "?".into(), |p| p.name.to_string()),
             var @ Ty::Var(_) => match self.table.kind(var) {
                 Some(VarKind::Int) => "{integer}".into(),
                 Some(VarKind::Float) => "{float}".into(),
@@ -305,6 +351,10 @@ impl Checker<'_, '_> {
             },
             Ty::Error => "{unknown}".into(),
         }
+    }
+
+    fn name_of_def(&self, def: DefId) -> Symbol {
+        self.map.def(def).map_or_else(|| intern("?"), |d| d.name)
     }
 
     /// Requires the value `id` to have the type `expected`.
@@ -434,12 +484,17 @@ impl Checker<'_, '_> {
     /// Replaces every variable by its type.
     fn write_back(&mut self) {
         let mut unknown: Option<Span> = None;
+        let mut borrowed: Option<Span> = None;
         let mut settle = |table: &InferTable, ty: &mut Ty, span: Span| {
             let mut found = table.default_of(*ty);
-            if let Ty::Var(_) = found {
+            let flags = Flags::of(found);
+            if flags.variable {
                 if unknown.is_none_or(|first| span.lo() < first.lo()) {
                     unknown = Some(span);
                 }
+                found = Ty::Error;
+            } else if flags.borrow_argument {
+                borrowed.get_or_insert(span);
                 found = Ty::Error;
             }
             *ty = found;
@@ -452,6 +507,31 @@ impl Checker<'_, '_> {
         }
         for expr in &mut self.body.exprs {
             settle(&self.table, &mut expr.ty, expr.span);
+            if let ExprKind::Call {
+                callee: Callee::Function(_, args),
+                ..
+            } = &mut expr.kind
+            {
+                let types: Vec<Ty> = args
+                    .as_slice()
+                    .iter()
+                    .map(|&t| {
+                        let mut ty = t;
+                        settle(&self.table, &mut ty, expr.span);
+                        ty
+                    })
+                    .collect();
+                *args = TyList::new(&types);
+            }
+        }
+        if let Some(span) = borrowed {
+            self.report(
+                Code::E2018,
+                span,
+                "a type argument cannot be a `StrSlice`",
+                "A borrow type is not a type argument.",
+                "use a `String`",
+            );
         }
         // Another error usually explains an unknown type.
         if let Some(span) = unknown

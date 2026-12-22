@@ -4,12 +4,13 @@
 use mote_base::{LintLevels, Severity, Target};
 use mote_db::testing::TestDb;
 use mote_db::{Cx, Root};
-use mote_ir::lower::qualified_name;
+use mote_ir::lower::instance_name;
+use mote_ir::mono::{Instance, mono_set};
 use mote_ir::queries::{IrOfInstance, OwnedIr, ir_of_instance, owned_ir};
 use mote_ir::{Function, Module};
 use mote_legalize::{LegalizedIr, legalized_ir};
-use mote_types::ty::DefKind;
-use mote_types::{DefId, PackageSources, def_map, set_package};
+
+use mote_types::{PackageSources, def_map, set_package};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum At {
@@ -104,14 +105,13 @@ impl Package {
     }
 }
 
-fn functions(cx: &Cx<'_>) -> Vec<(String, DefId)> {
+fn functions(cx: &Cx<'_>) -> Vec<(String, Instance)> {
     let map = def_map(cx, ());
-    let mut found: Vec<(String, DefId)> = map
-        .defs
+    let mut found: Vec<(String, Instance)> = mono_set(cx, ())
+        .0
         .iter()
-        .filter(|d| d.kind == DefKind::Function)
-        .map(|d| (qualified_name(&map, d.def), d.def))
+        .map(|&(def, args)| (instance_name(cx, &map, def, args), (def, args)))
         .collect();
-    found.sort();
+    found.sort_by(|a, b| a.0.cmp(&b.0));
     found
 }

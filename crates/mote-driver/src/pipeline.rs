@@ -11,13 +11,14 @@ use mote_base::{
 };
 use mote_db::syntax::Sources;
 use mote_db::{Cx, Db, DbOptions, Durability, Root};
-use mote_ir::lower::qualified_name;
+use mote_ir::lower::instance_name;
+use mote_ir::mono::{MonoSet, mono_set};
 use mote_ir::queries::{ir_of_instance, owned_ir};
 use mote_ir::text::{parse_module, print_module};
 use mote_ir::{Loc, Module};
 use mote_legalize::{LegalizedIr, legalized_ir};
 use mote_types::ty::DefKind;
-use mote_types::{PackageSources, def_map, set_package};
+use mote_types::{PackageSources, TyList, def_map, generics_of, set_package};
 
 use crate::args::IrLevel;
 use crate::cache::{Cache, KeyBuilder};
@@ -241,15 +242,14 @@ fn lower(cx: &Cx<'_>, s: &Settings<'_>) -> (Rendered, Option<Module>) {
         return (render_report(&checked, &sources, s.render), None);
     }
     let map = def_map(cx, ());
-    let defs: Vec<_> = map
-        .defs
-        .iter()
-        .filter(|d| d.kind == DefKind::Function)
-        .map(|d| d.def)
-        .collect();
-    let roots: Vec<Root> = defs
-        .iter()
-        .map(|&def| Root::new::<LegalizedIr>((def, s.target)))
+    let instances = mono_set(cx, ());
+    let roots: Vec<Root> = std::iter::once(Root::new::<MonoSet>(()))
+        .chain(
+            instances
+                .0
+                .iter()
+                .map(|&instance| Root::new::<LegalizedIr>((instance, s.target))),
+        )
         .collect();
     let lowered = cx.all_diagnostics(&roots, s.lint_levels(), s.deny_warnings);
     let report = merge(checked, lowered);
@@ -257,10 +257,13 @@ fn lower(cx: &Cx<'_>, s: &Settings<'_>) -> (Rendered, Option<Module>) {
         return (render_report(&report, &sources, s.render), None);
     }
     let mut module = Module::default();
-    for &def in &defs {
-        match legalized_ir(cx, (def, s.target)).0.clone() {
+    for &instance in &instances.0 {
+        match legalized_ir(cx, (instance, s.target)).0.clone() {
             Some(function) => module.insert(function),
-            None => mote_base::ice!("`{}` has no IR and no error", qualified_name(&map, def)),
+            None => mote_base::ice!(
+                "`{}` has no IR and no error",
+                instance_name(cx, &map, instance.0, instance.1)
+            ),
         }
     }
     (render_report(&report, &sources, s.render), Some(module))
@@ -299,13 +302,12 @@ pub(crate) fn ir_text(analysis: &Analysis, s: &Settings<'_>, level: IrLevel) -> 
     let module = analysis
         .db
         .run(|cx| {
-            let map = def_map(cx, ());
             let mut module = Module::default();
-            for data in map.defs.iter().filter(|d| d.kind == DefKind::Function) {
+            for &instance in &mono_set(cx, ()).0 {
                 let function = if level == IrLevel::L0 {
-                    ir_of_instance(cx, (data.def, s.target)).0.clone()
+                    ir_of_instance(cx, (instance, s.target)).0.clone()
                 } else {
-                    owned_ir(cx, (data.def, s.target)).0.clone()
+                    owned_ir(cx, (instance, s.target)).0.clone()
                 };
                 if let Some(function) = function {
                     module.insert(function);
@@ -317,6 +319,21 @@ pub(crate) fn ir_text(analysis: &Analysis, s: &Settings<'_>, level: IrLevel) -> 
     print_module(&module)
 }
 
+/// Whether the root module has a `main` with type parameters.
+fn generic_main(analysis: &Analysis) -> bool {
+    analysis
+        .db
+        .run(|cx| {
+            let map = def_map(cx, ());
+            map.defs.iter().any(|d| {
+                d.kind == DefKind::Function
+                    && instance_name(cx, &map, d.def, TyList::EMPTY) == ENTRY
+                    && !generics_of(cx, d.def).params.is_empty()
+            })
+        })
+        .unwrap_or(false)
+}
+
 /// The program needs a `main` that takes and gives nothing.
 pub(crate) fn check_main(
     module: &Module,
@@ -324,6 +341,7 @@ pub(crate) fn check_main(
     render: RenderOptions,
 ) -> Result<(), Rendered> {
     let problem = match module.get(ENTRY) {
+        None if generic_main(analysis) => Some("`main` takes no type parameters"),
         None => Some("the program has no `main` function"),
         Some(main) if !main.sig.params.is_empty() || !main.sig.rets.is_empty() => {
             Some("`main` takes no parameters and gives no value")

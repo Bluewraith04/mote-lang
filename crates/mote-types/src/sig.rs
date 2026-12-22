@@ -10,9 +10,10 @@ use mote_syntax::{SyntaxKind, SyntaxNode, literals};
 
 use crate::collect::{name_of, visibility};
 use crate::defs::{DefData, DefMap, Vis, def_map};
+use crate::generics::{Generics, generics_of};
 use crate::lower::TypeScope;
 use crate::report::{attributes, error, first_token, node_span, unsupported};
-use crate::ty::{DefId, DefKind, IntTy, Ty};
+use crate::ty::{DefId, IntTy, Ty};
 
 /// How a parameter is passed.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -35,6 +36,21 @@ pub struct FnSig {
     pub receiver: Option<(Convention, Ty)>,
     pub params: Vec<ParamSig>,
     pub ret: Ty,
+}
+
+impl FnSig {
+    /// The signature with type parameters replaced by `args`.
+    pub fn substitute(&self, args: &[Ty]) -> FnSig {
+        let mut sig = self.clone();
+        if let Some((_, ty)) = &mut sig.receiver {
+            *ty = ty.substitute(args);
+        }
+        for param in &mut sig.params {
+            param.ty = param.ty.substitute(args);
+        }
+        sig.ret = sig.ret.substitute(args);
+        sig
+    }
 }
 
 /// How the fields of a struct or variant are written.
@@ -89,6 +105,7 @@ pub enum SigKind {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Signature {
+    pub generics: Arc<Generics>,
     pub kind: SigKind,
     /// The imports the written types went through.
     pub imports: Vec<u32>,
@@ -97,6 +114,7 @@ pub struct Signature {
 impl StableHash for Signature {
     fn stable_hash(&self, hasher: &mut StableHasher) {
         self.imports.stable_hash(hasher);
+        self.generics.stable_hash(hasher);
         match &self.kind {
             SigKind::Fn(f) => {
                 hasher.write_u8(0);
@@ -115,21 +133,27 @@ impl StableHash for Signature {
             }
             SigKind::Adt(adt) => {
                 hasher.write_u8(1);
-                adt.is_enum.stable_hash(hasher);
-                hasher.write_u64(adt.variants.len() as u64);
-                for v in &adt.variants {
-                    v.name.stable_hash(hasher);
-                    hasher.write_u8(v.shape as u8);
-                    hasher.write_u128(v.discriminant as u128);
-                    hasher.write_u64(v.fields.len() as u64);
-                    for f in &v.fields {
-                        f.name.stable_hash(hasher);
-                        f.ty.stable_hash(hasher);
-                        hasher.write_u8(f.vis as u8);
-                    }
-                }
+                adt.stable_hash(hasher);
             }
             SigKind::Missing => hasher.write_u8(2),
+        }
+    }
+}
+
+impl StableHash for AdtSig {
+    fn stable_hash(&self, hasher: &mut StableHasher) {
+        self.is_enum.stable_hash(hasher);
+        hasher.write_u64(self.variants.len() as u64);
+        for v in &self.variants {
+            v.name.stable_hash(hasher);
+            hasher.write_u8(v.shape as u8);
+            hasher.write_u128(v.discriminant as u128);
+            hasher.write_u64(v.fields.len() as u64);
+            for f in &v.fields {
+                f.name.stable_hash(hasher);
+                f.ty.stable_hash(hasher);
+                hasher.write_u8(f.vis as u8);
+            }
         }
     }
 }
@@ -184,7 +208,7 @@ pub fn name_span(cx: &Cx<'_>, map: &DefMap, def: DefId) -> Option<Span> {
     Some(node_span(file, name.syntax()))
 }
 
-fn emit_all(cx: &Cx<'_>, diags: Vec<Diag>) {
+pub(crate) fn emit_all(cx: &Cx<'_>, diags: Vec<Diag>) {
     cx.diags(|sink| {
         for diag in diags {
             if diag.code().info().severity == mote_base::Severity::Error {
@@ -241,6 +265,7 @@ query! {
                     module: data.module,
                     file,
                     self_ty: None,
+                    params: &[],
                     used: &mut imports,
                     diags: &mut diags,
                 };
@@ -261,19 +286,24 @@ query! {
         let map = def_map(cx, ());
         let mut diags = Vec::new();
         let mut imports = Vec::new();
-        let kind = lower_item(cx, &map, def, &mut imports, &mut diags);
+        let generics = generics_of(cx, def);
+        imports.extend(&generics.imports);
+        let kind = lower_item(cx, &map, def, &generics, &mut imports, &mut diags);
         emit_all(cx, diags);
         imports.sort_unstable();
         imports.dedup();
-        Arc::new(Signature { kind, imports })
+        Arc::new(Signature { generics, kind, imports })
     }
 }
 
 /// E1035: a signature names a type that its users cannot see.
 fn private_in_public(map: &DefMap, level: Vis, ty: Ty, span: Span, diags: &mut Vec<Diag>) {
-    let Ty::Adt(def) = ty else {
+    let Ty::Adt(def, args) = ty else {
         return;
     };
+    for &arg in args.as_slice() {
+        mote_base::stack_guard(|| private_in_public(map, level, arg, span, diags));
+    }
     let Some(data) = map.def(def) else {
         return;
     };
@@ -301,6 +331,7 @@ fn lower_item(
     cx: &Cx<'_>,
     map: &DefMap,
     def: DefId,
+    generics: &Generics,
     imports: &mut Vec<u32>,
     diags: &mut Vec<Diag>,
 ) -> SigKind {
@@ -312,11 +343,8 @@ fn lower_item(
         map,
         module: data.module,
         file,
-        self_ty: match (data.owner, data.kind) {
-            (Some(owner), _) => Some(Ty::Adt(owner)),
-            (None, DefKind::Struct | DefKind::Enum) => Some(Ty::Adt(def)),
-            _ => None,
-        },
+        self_ty: generics.self_ty,
+        params: &generics.params,
         used: imports,
         diags,
     };
@@ -368,18 +396,11 @@ fn stored(scope: &mut TypeScope<'_, '_>, written: Option<ast::Type>, level: Vis)
 fn function(scope: &mut TypeScope<'_, '_>, data: &DefData, f: &ast::FnItem) -> FnSig {
     let file = scope.file;
     let level = data.vis;
-    // Generic functions are reported where they are declared; their
-    // parameter types are unknown.
-    let generic = f.generic_params().is_some();
     let lower = |scope: &mut TypeScope<'_, '_>, written: Option<ast::Type>| -> Ty {
         let Some(written) = written else {
             return Ty::Error;
         };
-        let before = scope.diags.len();
         let ty = scope.lower(&written);
-        if generic {
-            scope.diags.truncate(before);
-        }
         let span = node_span(file, written.syntax());
         private_in_public(scope.map, level, ty, span, scope.diags);
         ty
@@ -504,8 +525,6 @@ fn named_fields(
 
 fn structure(scope: &mut TypeScope<'_, '_>, data: &DefData, s: &ast::StructItem) -> AdtSig {
     let file = scope.file;
-    let generic = s.generic_params().is_some();
-    let before = scope.diags.len();
     let (shape, fields) = if let Some(list) = s.fields() {
         (
             Shape::Named,
@@ -525,9 +544,6 @@ fn structure(scope: &mut TypeScope<'_, '_>, data: &DefData, s: &ast::StructItem)
     } else {
         (Shape::Unit, Vec::new())
     };
-    if generic {
-        scope.diags.truncate(before);
-    }
     AdtSig {
         is_enum: false,
         variants: vec![VariantSig {
@@ -541,8 +557,6 @@ fn structure(scope: &mut TypeScope<'_, '_>, data: &DefData, s: &ast::StructItem)
 
 fn enumeration(scope: &mut TypeScope<'_, '_>, data: &DefData, e: &ast::EnumItem) -> AdtSig {
     let file = scope.file;
-    let generic = e.generic_params().is_some();
-    let before = scope.diags.len();
     let mut variants: Vec<VariantSig> = Vec::new();
     let mut explicit: Vec<Span> = Vec::new();
     let mut next: i128 = 0;
@@ -625,9 +639,6 @@ fn enumeration(scope: &mut TypeScope<'_, '_>, data: &DefData, e: &ast::EnumItem)
                 "remove the value",
             ));
         }
-    }
-    if generic {
-        scope.diags.truncate(before);
     }
     AdtSig {
         is_enum: true,

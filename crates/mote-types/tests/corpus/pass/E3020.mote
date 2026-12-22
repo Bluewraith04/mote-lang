@@ -1,0 +1,21 @@
+struct Holder<T> {
+    value: T
+}
+
+fn pick<T>(flag: Bool, own a: T, own b: T) -> T {
+    var chosen = a
+    if flag {
+        chosen = b
+    }
+    chosen
+}
+
+fn wrap<T>(own value: T) -> Holder<T> {
+    let same = value
+    Holder { value: same }
+}
+
+fn main() {
+    let held = wrap(pick(true, 1, 2))
+    if held.value > 1 {}
+}

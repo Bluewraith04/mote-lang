@@ -1,0 +1,13 @@
+struct Wrap<T> {
+    value: T
+}
+
+fn grow<T>(own value: T, left: Int) {
+    if left > 0 {
+        grow(Wrap { value }, left - 1)
+    }
+}
+
+fn main() {
+    grow(0, 3)
+}

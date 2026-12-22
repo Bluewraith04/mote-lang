@@ -282,7 +282,7 @@ impl Lowerer<'_, '_> {
             return Ok(value);
         }
         let source = match from {
-            Ty::Adt(adt) => {
+            Ty::Adt(adt, _) => {
                 let tag = match value {
                     Some(v) => Some(self.b.emit1(Op::TagOf(v), Type::I32, None)),
                     None => None,

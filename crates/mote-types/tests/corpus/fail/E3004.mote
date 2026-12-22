@@ -1,0 +1,14 @@
+struct Holder<T> {
+    value: T
+}
+
+fn first<T>(value: T) -> T {
+    value
+}
+
+fn take(holder: Holder<Int, Bool>) {} //~ E3004
+
+fn main() {
+    let number = first<Int, Bool>(1) //~ E3004
+    if number > 0 {}
+}

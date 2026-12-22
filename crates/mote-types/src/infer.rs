@@ -1,6 +1,8 @@
 //! Type variables and unification.
 
-use crate::ty::Ty;
+use rustc_hash::FxHashMap;
+
+use crate::ty::{Ty, TyList};
 
 /// What a variable may stand for.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -28,6 +30,9 @@ impl VarKind {
         }
     }
 }
+
+/// The largest type, counted in written types, that inference builds.
+pub const MAX_TYPE_SIZE: u32 = 4096;
 
 pub struct InferTable {
     vars: Vec<(VarKind, Option<Ty>)>,
@@ -67,6 +72,33 @@ impl InferTable {
         ty
     }
 
+    /// [`Self::resolve`], also inside type arguments.
+    pub fn zonk(&self, ty: Ty) -> Ty {
+        self.zonk_with(ty, &mut FxHashMap::default())
+    }
+
+    fn zonk_with(&self, ty: Ty, done: &mut FxHashMap<TyList, TyList>) -> Ty {
+        match self.resolve(ty) {
+            Ty::Adt(def, list) if list.has_vars() => {
+                let resolved = match done.get(&list) {
+                    Some(&resolved) => resolved,
+                    None => {
+                        let types: Vec<Ty> = list
+                            .as_slice()
+                            .iter()
+                            .map(|&t| mote_base::stack_guard(|| self.zonk_with(t, done)))
+                            .collect();
+                        let resolved = TyList::new(&types);
+                        done.insert(list, resolved);
+                        resolved
+                    }
+                };
+                Ty::Adt(def, resolved)
+            }
+            other => other,
+        }
+    }
+
     pub fn kind(&self, ty: Ty) -> Option<VarKind> {
         match self.resolve(ty) {
             Ty::Var(var) => Some(self.vars[var as usize].0),
@@ -76,10 +108,33 @@ impl InferTable {
 
     /// The type a variable takes when nothing else fixes it.
     pub fn default_of(&self, ty: Ty) -> Ty {
-        match (self.resolve(ty), self.kind(ty)) {
-            (_, Some(VarKind::Int)) => Ty::INT,
-            (_, Some(VarKind::Float)) => Ty::FLOAT,
-            (resolved, _) => resolved,
+        match self.resolve(ty) {
+            Ty::Var(var) => match self.vars[var as usize].0 {
+                VarKind::Int => Ty::INT,
+                VarKind::Float => Ty::FLOAT,
+                VarKind::Any => Ty::Var(var),
+            },
+            Ty::Adt(def, list) if list.has_vars() => {
+                let types: Vec<Ty> = list
+                    .as_slice()
+                    .iter()
+                    .map(|&t| mote_base::stack_guard(|| self.default_of(t)))
+                    .collect();
+                Ty::Adt(def, TyList::new(&types))
+            }
+            other => other,
+        }
+    }
+
+    /// Whether the variable `var` is part of `ty`.
+    fn occurs(&self, var: u32, ty: Ty) -> bool {
+        match self.resolve(ty) {
+            Ty::Var(other) => other == var,
+            Ty::Adt(_, list) if list.has_vars() => list
+                .as_slice()
+                .iter()
+                .any(|&t| mote_base::stack_guard(|| self.occurs(var, t))),
+            _ => false,
         }
     }
 
@@ -99,21 +154,54 @@ impl InferTable {
                 true
             }
             (Ty::Var(var), other) | (other, Ty::Var(var)) => {
-                let accepted = self.vars[var as usize].0.accepts(other);
+                let accepted = self.vars[var as usize].0.accepts(other)
+                    && !self.occurs(var, other)
+                    && match other {
+                        Ty::Adt(_, list) => list.size() < MAX_TYPE_SIZE,
+                        _ => true,
+                    };
                 if accepted {
                     self.vars[var as usize].1 = Some(other);
                 }
                 accepted
             }
             (Ty::Error, _) | (_, Ty::Error) => true,
+            (Ty::Adt(x, xs), Ty::Adt(y, ys)) => {
+                x == y
+                    && xs.as_slice().len() == ys.as_slice().len()
+                    && xs
+                        .as_slice()
+                        .iter()
+                        .zip(ys.as_slice())
+                        .all(|(&a, &b)| mote_base::stack_guard(|| self.unify(a, b)))
+            }
             _ => false,
         }
+    }
+
+    /// Whether two types can be unified; the table is left as it is.
+    pub fn can_unify(&mut self, a: Ty, b: Ty) -> bool {
+        let before = self.vars.clone();
+        let unified = self.unify(a, b);
+        self.vars = before;
+        unified
+    }
+
+    /// Unifies two types, leaving the table as it was if they cannot be.
+    pub fn try_unify(&mut self, a: Ty, b: Ty) -> bool {
+        let before = self.vars.clone();
+        let unified = self.unify(a, b);
+        if !unified {
+            self.vars = before;
+        }
+        unified
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::ty::DefId;
 
     #[test]
     fn literal_variables_keep_their_class() {
@@ -127,5 +215,17 @@ mod tests {
         assert!(table.unify(any, Ty::Int(crate::ty::IntTy::U8)));
         assert_eq!(table.resolve(int), Ty::Int(crate::ty::IntTy::U8));
         assert_eq!(table.default_of(float), Ty::FLOAT);
+    }
+
+    #[test]
+    fn arguments_unify_and_a_type_is_not_part_of_itself() {
+        let mut table = InferTable::new(8);
+        let def = DefId::from_u32(0);
+        let var = table.fresh(VarKind::Any);
+        let open = Ty::Adt(def, TyList::new(&[var]));
+        assert!(!table.unify(var, open));
+        let closed = Ty::Adt(def, TyList::new(&[Ty::Bool]));
+        assert!(table.unify(open, closed));
+        assert_eq!(table.zonk(open), closed);
     }
 }

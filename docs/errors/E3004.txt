@@ -1,0 +1,34 @@
+TITLE
+    wrong number of generic arguments
+
+RULE
+    A generic item is given one argument for each parameter without a default,
+    and at most one for each parameter.
+
+WHY
+    Each argument stands for the parameter in the same position.
+
+WRONG
+        fn first<T>(value: T) -> T {
+            value
+        }
+
+        fn main() {
+            first<Int, Bool>(1)
+        }
+
+RIGHT
+        fn first<T>(value: T) -> T {
+            value
+        }
+
+        fn main() {
+            first<Int>(1)
+        }
+
+FIXES
+    1. Add or remove arguments.
+    2. Write `_` for an argument that is inferred.
+
+SEE ALSO
+    E2036

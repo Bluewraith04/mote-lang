@@ -1,0 +1,6 @@
+struct Pair<T = Int, U> { //~ E3003
+    left: T
+    right: U
+}
+
+fn main() {}
