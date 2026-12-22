@@ -236,6 +236,7 @@ fn a_one_line_edit_of_the_corpus_rebuilds_in_under_a_second() {
         "arithmetic",
         "control",
         "numbers",
+        "generics",
     ] {
         let folder = scratch(&format!("cache-time-{name}"));
         let cache = folder.join("cache");
