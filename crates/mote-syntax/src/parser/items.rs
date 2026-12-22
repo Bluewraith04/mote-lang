@@ -2,7 +2,7 @@
 
 use mote_base::Code;
 
-use super::{Done, Lines, Parser};
+use super::{Done, Lines, Marker, Parser};
 use crate::kind::SyntaxKind::{self, *};
 use crate::messages::diag;
 
@@ -173,7 +173,23 @@ impl Parser<'_> {
         let start = self.position();
         self.attrs();
         self.visibility();
-        let kind = match self.current() {
+        let kind = match self.item_body() {
+            Some(kind) => kind,
+            None => {
+                if self.position() == start {
+                    self.abandon(m);
+                    return None;
+                }
+                self.expected(Code::E0101, "an item");
+                ERROR
+            }
+        };
+        Some(self.done(m, kind))
+    }
+
+    /// The item after its attributes and visibility, if one starts here.
+    fn item_body(&mut self) -> Option<SyntaxKind> {
+        Some(match self.current() {
             KW_FN | KW_NOSUSPEND | KW_EXTERN => self.function(Owner::File),
             KW_UNSAFE => match self.nth(1) {
                 KW_TRAIT => self.trait_body(),
@@ -193,33 +209,28 @@ impl Parser<'_> {
                 self.constant(true);
                 STATIC_ITEM
             }
-            KW_TYPE => {
-                self.bump();
-                self.name();
-                self.generics();
-                self.expect(EQ);
-                self.ty();
-                TYPE_ITEM
-            }
+            KW_TYPE => self.type_alias(),
             KW_IMPORT => {
                 self.bump();
                 self.import_tree();
                 IMPORT_ITEM
             }
             KW_INCLUDE => self.include_body(),
-            _ => {
-                if self.position() == start {
-                    self.abandon(m);
-                    return None;
-                }
-                self.expected(Code::E0101, "an item");
-                ERROR
-            }
-        };
-        Some(self.done(m, kind))
+            _ => return None,
+        })
     }
 
-    /// Qualifiers, signature and body of a function.
+    fn type_alias(&mut self) -> SyntaxKind {
+        self.bump();
+        self.name();
+        self.generics();
+        self.expect(EQ);
+        self.ty();
+        TYPE_ITEM
+    }
+
+    /// Qualifiers, signature and body of a function. In an include block a
+    /// function without a body is a foreign member.
     fn function(&mut self, owner: Owner) -> SyntaxKind {
         let mut seen = Vec::new();
         // `nosuspend` belongs to function types; here it is dropped.
@@ -236,6 +247,13 @@ impl Parser<'_> {
             }
             if seen.contains(&kind) {
                 self.error(Code::E0253);
+            }
+            if kind == KW_EXTERN && owner == Owner::Include {
+                self.report(
+                    Code::E0101,
+                    self.span(),
+                    Some("`extern` is not written in an include block".into()),
+                );
             }
             seen.push(kind);
             self.bump();
@@ -267,18 +285,10 @@ impl Parser<'_> {
         }
         self.where_clause();
         if self.at(L_BRACE) {
-            let body = self.start();
-            let at = self.span();
-            self.abandon(body);
             self.block();
-            if owner == Owner::Include {
-                self.report(
-                    Code::E0100,
-                    at,
-                    Some("a foreign function has no body".into()),
-                );
-            }
-        } else if !matches!(owner, Owner::Trait | Owner::Include) {
+        } else if owner == Owner::Include {
+            return INCLUDE_MEMBER;
+        } else if owner != Owner::Trait {
             if self.newline() || self.eof() || self.at(R_BRACE) || self.at(SEMI) {
                 self.error(Code::E0255);
             } else {
@@ -709,18 +719,41 @@ impl Parser<'_> {
                     self.ty();
                     self.done(member, INCLUDE_MEMBER);
                 }
-                KW_FN | KW_UNSAFE | KW_NOSUSPEND => {
-                    self.function(Owner::Include);
-                    self.done(member, INCLUDE_MEMBER);
+                KW_UNSAFE if matches!(self.nth(1), KW_TRAIT | KW_EXTEND) => {
+                    self.not_a_member(member);
+                }
+                KW_FN | KW_UNSAFE | KW_NOSUSPEND | KW_EXTERN => {
+                    let kind = self.function(Owner::Include);
+                    self.done(member, kind);
+                }
+                KW_CONST => {
+                    self.constant(true);
+                    self.done(member, CONST_ITEM);
+                }
+                KW_TYPE => {
+                    let kind = self.type_alias();
+                    self.done(member, kind);
+                }
+                KW_STRUCT | KW_CLASS | KW_ENUM | KW_TRAIT | KW_EXTEND | KW_IMPORT | KW_INCLUDE => {
+                    self.not_a_member(member);
                 }
                 _ => self.abandon(member),
             }
             if self.progress() == before {
-                self.error_bump(Code::E0100, "a foreign function or static");
+                self.error_bump(Code::E0100, "a member");
             }
         }
         self.close();
         INCLUDE_ITEM
+    }
+
+    /// Reports an item that an include block does not hold and parses it.
+    fn not_a_member(&mut self, member: Marker) {
+        let at = self.span();
+        let label = "an include block holds functions, statics, constants and type aliases";
+        self.report(Code::E0101, at, Some(label.into()));
+        self.item_body();
+        self.done(member, ERROR);
     }
 
     /// A comma separated list from the current opener to `closer`.

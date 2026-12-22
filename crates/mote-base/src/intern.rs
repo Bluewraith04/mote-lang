@@ -212,7 +212,8 @@ symbols! {
     DYNAMIC = "dynamic", SYSTEM = "system", HOST = "host", PKG = "pkg",
     UNDERSCORE = "_",
 
-    AUTO = "auto", BENCH = "bench", BITFIELD = "bitfield", BITS = "bits",
+    ASSERT_ELIDED = "assert_elided", AUTO = "auto", BENCH = "bench",
+    BITFIELD = "bitfield", BITS = "bits",
     BLOCKING = "blocking", CPU_DISPATCH = "cpu_dispatch", DEFAULT_ATTR = "default",
     DEPRECATED = "deprecated", DERIVE = "derive", DISPLAY_ATTR = "display",
     DOC_HIDDEN = "doc_hidden", EXPORT_NAME = "export_name",

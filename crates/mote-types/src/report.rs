@@ -7,6 +7,7 @@ use mote_syntax::{SyntaxElement, SyntaxKind, SyntaxNode, SyntaxToken};
 /// Every attribute of the language; this compiler implements none of them.
 const ATTRIBUTES: &[&str] = &[
     "allow",
+    "assert_elided",
     "auto",
     "bench",
     "bitfield",
