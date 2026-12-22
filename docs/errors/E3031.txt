@@ -2,14 +2,17 @@ TITLE
     trait default refers to associated type cycle
 
 RULE
-    The default of a type parameter does not name an associated type.
+    The default of a type parameter does not name an associated type, such as
+    `Self.Item`, `T.Item` or `(T as Trait).Item`.
 
 WHY
-    What an associated type stands for depends on the parameters around it.
+    `type Item = Int` in a trait is only what a conformance gets when it gives
+    none. Another conformance may give `Bool`, so a default that names `Item`
+    has no one type where it is declared.
 
 WRONG
         trait Source {
-            type Item
+            type Item = Int
 
             fn count<T = Self.Item>(self) -> Int {
                 0
@@ -18,7 +21,7 @@ WRONG
 
 RIGHT
         trait Source {
-            type Item
+            type Item = Int
 
             fn count<T = Int>(self) -> Int {
                 0
@@ -26,7 +29,7 @@ RIGHT
         }
 
 FIXES
-    1. Name a type as the default.
+    1. Name the type itself as the default.
     2. Remove the default.
 
 SEE ALSO
