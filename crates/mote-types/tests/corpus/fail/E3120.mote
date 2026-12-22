@@ -1,0 +1,11 @@
+trait Source {
+    type Item
+}
+
+struct Point {
+    x: Int
+}
+
+fn take(value: (Point as Source).Item) {} //~ E3120
+
+fn main() {}

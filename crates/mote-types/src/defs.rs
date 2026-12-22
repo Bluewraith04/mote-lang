@@ -182,10 +182,13 @@ pub struct DefData {
     pub module: usize,
     pub vis: Vis,
     pub ast: AstId,
-    /// The type whose `extend` block declares this function.
+    /// The type, trait or conformance this is a member of.
     pub owner: Option<DefId>,
-    /// The functions of the `extend` blocks of a type.
+    /// The functions of a type's `extend` blocks, of a trait or of a
+    /// conformance.
     pub methods: Vec<(Symbol, DefId)>,
+    /// The associated types and constants, likewise.
+    pub assoc: Vec<(Symbol, DefId)>,
     /// The variant names of an enum.
     pub variants: Vec<Symbol>,
 }
@@ -212,6 +215,8 @@ pub struct DefMap {
     pub used: Vec<u32>,
     /// The `extend` blocks of the structs and enums, with their modules.
     pub extends: Vec<(usize, AstId)>,
+    /// The traits each module imported as `_`, with the import.
+    pub unnamed: Vec<(usize, DefId, u32)>,
     pub index: FxHashMap<DefId, u32>,
     pub module_index: FxHashMap<DefId, usize>,
     pub prelude: bool,
@@ -239,6 +244,10 @@ impl StableHash for DefMap {
         self.prelude.stable_hash(hasher);
         for (_, ast) in &self.extends {
             hasher.write_u32(ast.index());
+        }
+        for &(module, def, _) in &self.unnamed {
+            hasher.write_u64(module as u64);
+            hasher.write_u32(def.index());
         }
     }
 }
@@ -353,6 +362,9 @@ impl DefMap {
                     }
                     return Ok(public(Entity::Def(method.def)));
                 }
+                if let Some(&(_, item)) = data.assoc.iter().find(|(n, _)| *n == name) {
+                    return Ok(public(Entity::Def(item)));
+                }
                 Err(match data.kind {
                     DefKind::Function => PathError::NoMembers,
                     _ => PathError::NotFound,
@@ -399,6 +411,30 @@ impl DefMap {
             binding.import.into_iter().for_each(&mut *used);
         }
         Ok(binding)
+    }
+
+    /// The conformance blocks of the package, in module order.
+    pub fn conformances(&self) -> impl Iterator<Item = &DefData> {
+        self.defs.iter().filter(|d| d.kind == DefKind::Extend)
+    }
+
+    /// The traits whose methods a module can call with method syntax, each
+    /// with the import that brought it.
+    pub fn traits_in_scope(&self, module: usize) -> Vec<(DefId, Option<u32>)> {
+        let is_trait = |def| self.def(def).is_some_and(|d| d.kind == DefKind::Trait);
+        #[allow(clippy::disallowed_methods)] // Sorted below.
+        let names = self.modules[module].names.values();
+        let mut found: Vec<(DefId, Option<u32>)> = names
+            .filter_map(|binding| match binding.entity {
+                Entity::Def(def) if is_trait(def) => Some((def, binding.import)),
+                _ => None,
+            })
+            .collect();
+        let unnamed = self.unnamed.iter().filter(|(m, ..)| *m == module);
+        found.extend(unnamed.map(|&(_, def, import)| (def, Some(import))));
+        found.sort_unstable();
+        found.dedup_by_key(|&mut (def, _)| def);
+        found
     }
 
     /// The names that could have been meant by `name` in a module.

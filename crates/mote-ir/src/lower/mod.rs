@@ -12,10 +12,11 @@ use mote_base::{Code, Diag, Span, Target};
 use mote_db::Cx;
 use mote_types::body::{ExprId, ExprKind, LocalId, LoopId};
 use mote_types::sig::{Convention, FnSig, SigKind};
+use mote_types::traits::conformance;
 use mote_types::ty::{DefId, DefKind};
 use mote_types::{
     CheckedBody, DefMap, Ty, TyList, argument_names, def_map, generics_of, instance_body,
-    item_signature, symbol_arguments,
+    item_signature, normalize_concrete, symbol_arguments,
 };
 use rustc_hash::FxHashMap;
 
@@ -93,8 +94,66 @@ pub struct Lowering {
 
 /// The name of an instance: that of its function, with its type arguments.
 pub fn instance_name(cx: &Cx<'_>, map: &DefMap, def: DefId, args: TyList) -> String {
+    if let Some(name) = trait_method_name(cx, map, def, args) {
+        return name;
+    }
     let args = symbol_arguments(&generics_of(cx, def), args);
     qualified_name(map, def) + &argument_names(map, args)
+}
+
+/// `type|trait|method<arguments>` for a method a conformance or a trait gives,
+/// with the arguments of the type, of the trait and of the method.
+fn trait_method_name(cx: &Cx<'_>, map: &DefMap, def: DefId, args: TyList) -> Option<String> {
+    let data = map.def(def)?;
+    let owner = map.def(data.owner?)?;
+    let (trait_, self_ty, mut of, own) = match owner.kind {
+        DefKind::Extend => {
+            let header = conformance(cx, owner.def)?;
+            let count = generics_of(cx, owner.def).params.len();
+            let (of_block, own) = args.as_slice().split_at(count);
+            let concrete = |t: &Ty| normalize_concrete(cx, t.substitute(of_block));
+            let mut header_args = header.args.as_slice().iter().map(concrete);
+            let self_ty = header_args.next()?;
+            (header.trait_, self_ty, header_args.collect::<Vec<_>>(), own)
+        }
+        DefKind::Trait => {
+            let count = generics_of(cx, owner.def).params.len();
+            let (of_trait, own) = args.as_slice().split_at(count);
+            let (&self_ty, rest) = of_trait.split_first()?;
+            (owner.def, self_ty, rest.to_vec(), own)
+        }
+        _ => return None,
+    };
+    let trait_ = map.def(trait_)?;
+    let (path, mut arguments) = match self_ty {
+        Ty::Adt(adt, of_type) => {
+            let adt = map.def(adt)?;
+            let path = format!("{}.{}", map.module_path(adt.module), adt.name);
+            (path, of_type.as_slice().to_vec())
+        }
+        other => (format!("std.{}", other.builtin_name()?), Vec::new()),
+    };
+    arguments.append(&mut of);
+    arguments.extend_from_slice(own);
+    Some(format!(
+        "{path}|{}.{}|{}{}",
+        map.module_path(trait_.module),
+        trait_.name,
+        data.name,
+        argument_names(map, TyList::new(&arguments)),
+    ))
+}
+
+/// A signature with its associated types replaced.
+fn concrete(cx: &Cx<'_>, mut sig: FnSig) -> FnSig {
+    if let Some((_, ty)) = &mut sig.receiver {
+        *ty = normalize_concrete(cx, *ty);
+    }
+    for param in &mut sig.params {
+        param.ty = normalize_concrete(cx, param.ty);
+    }
+    sig.ret = normalize_concrete(cx, sig.ret);
+    sig
 }
 
 /// Lowers one instance of a function to level L0.
@@ -110,7 +169,7 @@ pub fn lower_function(cx: &Cx<'_>, def: DefId, args: TyList, target: Target) -> 
     let Some(data) = map.def(def) else {
         return empty;
     };
-    if data.kind != DefKind::Function {
+    if !data.kind.has_body() {
         return empty;
     }
     let signature = item_signature(cx, def);
@@ -151,7 +210,7 @@ pub fn lower_function(cx: &Cx<'_>, def: DefId, args: TyList, target: Target) -> 
         failed: false,
         diags: Vec::new(),
     };
-    lowerer.run(&sig.substitute(args.as_slice()));
+    lowerer.run(&concrete(cx, sig.substitute(args.as_slice())));
     let failed = lowerer.failed || lowerer.types.too_large;
     let diags = std::mem::take(&mut lowerer.diags);
     if failed {

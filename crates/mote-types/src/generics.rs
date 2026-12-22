@@ -8,19 +8,41 @@ use mote_syntax::SyntaxNode;
 use mote_syntax::ast::{self, *};
 use rustc_hash::FxHashSet;
 
-use crate::collect::{name_of, name_ref};
-use crate::defs::{DefMap, def_map};
+use crate::collect::name_of;
+use crate::defs::{DefMap, Entity, def_map};
 use crate::infer::{InferTable, VarKind};
 use crate::lower::TypeScope;
 use crate::report::{error, node_span, unsupported};
 use crate::sig::{AdtSig, SigKind, declaration, item_signature, name_span};
+use crate::traits::segment_name;
 use crate::ty::{DefId, DefKind, Ty, TyList};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct GenericParam {
     pub name: Symbol,
     /// What an omitted argument in a type stands for.
-    pub default: Option<Ty>,
+    pub default: Option<Written>,
+}
+
+/// A default of a type parameter.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Written {
+    Type(Ty),
+    /// One that names an associated type, which [`default_at`] reads once the
+    /// bounds of the item are known.
+    Associated,
+}
+
+impl StableHash for Written {
+    fn stable_hash(&self, hasher: &mut StableHasher) {
+        match self {
+            Written::Type(ty) => {
+                hasher.write_u32(0);
+                ty.stable_hash(hasher);
+            }
+            Written::Associated => hasher.write_u32(1),
+        }
+    }
 }
 
 /// The type parameters an item is declared with.
@@ -57,6 +79,8 @@ pub(crate) struct Site<'a, 'db> {
     pub file: FileId,
     pub imports: &'a mut Vec<u32>,
     pub diags: &'a mut Vec<Diag>,
+    /// Whether the list being read is that of a member of a trait.
+    pub trait_member: bool,
 }
 
 impl<'db> Site<'_, 'db> {
@@ -66,10 +90,12 @@ impl<'db> Site<'_, 'db> {
             map: self.map,
             module: self.module,
             file: self.file,
+            context: None,
             self_ty: None,
             params,
             used: self.imports,
             diags: self.diags,
+            projecting: 0,
         }
     }
 
@@ -79,15 +105,7 @@ impl<'db> Site<'_, 'db> {
     }
 
     /// Adds the parameters of one list to those in scope.
-    fn declare(
-        &mut self,
-        list: Option<ast::GenericParamList>,
-        where_clause: Option<ast::WhereClause>,
-        params: &mut Vec<GenericParam>,
-    ) {
-        if let Some(clause) = where_clause {
-            self.report_unsupported(clause.syntax(), "`where` clauses");
-        }
+    fn declare(&mut self, list: Option<ast::GenericParamList>, params: &mut Vec<GenericParam>) {
         let Some(list) = list else {
             return;
         };
@@ -108,17 +126,23 @@ impl<'db> Site<'_, 'db> {
                     "rename one of the two",
                 ));
             }
-            for bound in param.bounds().into_iter().flat_map(|b| b.bounds()) {
-                self.bound(&bound);
-            }
-            if let Some(list) = param.bounds() {
-                for callable in list.callables() {
-                    self.report_unsupported(callable.syntax(), "bounds");
-                }
-            }
             let default = param.default().map(|written| {
+                let projects = names_associated(self.file, &written, params);
+                if self.trait_member && (projects || self.names_inherent(&written)) {
+                    self.diags.push(error(
+                        Code::E3031,
+                        node_span(self.file, written.syntax()),
+                        format!("the default of `{name}` names an associated type"),
+                        "A trait member has no default that names an associated type.",
+                        "name a type or remove the default",
+                    ));
+                    return Written::Type(Ty::Error);
+                }
+                if projects {
+                    return Written::Associated;
+                }
                 let before = params.clone();
-                self.scope(&before).lower(&written)
+                Written::Type(self.scope(&before).lower(&written))
             });
             if default.is_none() && params[first..].iter().any(|p| p.default.is_some()) {
                 self.diags.push(error(
@@ -133,29 +157,19 @@ impl<'db> Site<'_, 'db> {
         }
     }
 
-    fn bound(&mut self, bound: &ast::Bound) {
-        let span = node_span(self.file, bound.syntax());
-        let question = crate::report::first_token(bound.syntax()).is_some_and(|t| t.text() == "?");
-        let name = bound
-            .syntax()
-            .children()
-            .find_map(ast::PathType::cast)
-            .and_then(|path| path.segments().last())
-            .and_then(|s| s.name())
-            .and_then(|n| name_ref(self.file, &n));
-        if !question {
-            self.diags.push(unsupported(span, "trait bounds"));
-        } else if name.is_some_and(|(name, _)| name.as_str() == "Copyable") {
-            self.diags.push(unsupported(span, "move-only types"));
-        } else {
-            self.diags.push(error(
-                Code::E3006,
-                span,
-                "unknown `?` bound",
-                "`?Copyable` is the only bound that starts with `?`.",
-                "remove the `?`",
-            ));
-        }
+    /// Whether a written type names an associated type of an inherent block.
+    fn names_inherent(&self, written: &ast::Type) -> bool {
+        paths(written).any(|path| {
+            let segments: Vec<Symbol> = path
+                .segments()
+                .filter_map(|s| segment_name(self.file, &s))
+                .collect();
+            let Ok(binding) = self.map.resolve(self.module, &segments, &mut |_| {}) else {
+                return false;
+            };
+            matches!(binding.entity, Entity::Def(def)
+                if self.map.def(def).is_some_and(|d| d.kind == DefKind::Alias && d.owner.is_some()))
+        })
     }
 
     /// The parameters of an `extend` block and the type it extends.
@@ -164,20 +178,24 @@ impl<'db> Site<'_, 'db> {
         item: &ast::ExtendItem,
     ) -> (Vec<GenericParam>, Option<Ty>) {
         let mut params = Vec::new();
-        self.declare(item.generic_params(), item.where_clause(), &mut params);
-        // Traits are reported where the block is declared.
-        if item.trait_type().is_some() {
-            return (params, None);
-        }
+        self.declare(item.generic_params(), &mut params);
         let Some(written) = item.self_type() else {
             return (params, None);
         };
         let span = node_span(self.file, written.syntax());
         let ty = self.scope(&params).lower(&written);
-        let Ty::Adt(_, args) = ty else {
+        if has_error(ty) {
             return (params, None);
-        };
-        if args.as_slice().iter().any(|&arg| has_error(arg)) {
+        }
+        // The parameters of a conformance may appear in the trait instead.
+        if item.trait_type().is_some() {
+            if ty == Ty::StrSlice {
+                self.report_unsupported(written.syntax(), "traits for `StrSlice`");
+                return (params, None);
+            }
+            return (params, Some(ty));
+        }
+        if !matches!(ty, Ty::Adt(..)) {
             return (params, None);
         }
         for (at, param) in params.iter().enumerate() {
@@ -198,26 +216,147 @@ impl<'db> Site<'_, 'db> {
     }
 }
 
-fn has_error(ty: Ty) -> bool {
-    match ty {
-        Ty::Error => true,
-        Ty::Adt(_, args) => args
-            .as_slice()
-            .iter()
-            .any(|&arg| mote_base::stack_guard(|| has_error(arg))),
-        _ => false,
+/// The paths a written type is made of.
+fn paths(written: &ast::Type) -> impl Iterator<Item = ast::PathType> {
+    written
+        .syntax()
+        .descendants()
+        .filter_map(ast::PathType::cast)
+}
+
+/// Whether a written type has `Self.Name`, `T.Name` or `(T as Trait).Name` in
+/// it.
+fn names_associated(file: FileId, written: &ast::Type, params: &[GenericParam]) -> bool {
+    let mut nodes = written.syntax().descendants();
+    nodes.any(|n| ast::QualPathType::cast(n).is_some())
+        || paths(written).any(|path| {
+            let mut segments = path.segments().filter_map(|s| segment_name(file, &s));
+            let (Some(first), Some(_)) = (segments.next(), segments.next()) else {
+                return false;
+            };
+            first.as_str() == "Self" || params.iter().any(|p| p.name == first)
+        })
+}
+
+/// A default that names an associated type, and the imports it went through.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Projected {
+    pub ty: Ty,
+    pub imports: Vec<u32>,
+}
+
+impl StableHash for Projected {
+    fn stable_hash(&self, hasher: &mut StableHasher) {
+        self.ty.stable_hash(hasher);
+        self.imports.stable_hash(hasher);
     }
 }
 
+fn projected_cycle(cx: &Cx<'_>, key: (DefId, u32), participants: &[Participant]) -> Projected {
+    // One member of the cycle reports it.
+    let first = participants
+        .iter()
+        .filter_map(|p| p.key::<ProjectedDefault>())
+        .min();
+    if first == Some(key) {
+        report_default_cycle(cx, key.0);
+    }
+    Projected {
+        ty: Ty::Error,
+        imports: Vec::new(),
+    }
+}
+
+query! {
+    /// The default of the parameter at an index, one that names an associated
+    /// type.
+    pub struct ProjectedDefault as fn projected_default(cx, key: (DefId, u32)) -> Projected,
+    recover = projected_cycle
+    {
+        compute_projected(cx, key.0, key.1 as usize)
+    }
+}
+
+fn compute_projected(cx: &Cx<'_>, def: DefId, at: usize) -> Projected {
+    let map = def_map(cx, ());
+    let generics = generics_of(cx, def);
+    let (mut imports, mut diags) = (Vec::new(), Vec::new());
+    let written = declaration(cx, &map, def).and_then(|(file, node)| {
+        // `Self` of a trait comes before the list of the trait.
+        let listed = match map.def(def)?.kind {
+            DefKind::Trait => at.checked_sub(1)?,
+            _ => at.checked_sub(generics.inherited)?,
+        };
+        let list = node.children().find_map(ast::GenericParamList::cast)?;
+        let param = list.params().nth(listed)?;
+        Some((file, param.default()?))
+    });
+    let ty = match (written, map.def(def)) {
+        (Some((file, written)), Some(data)) => TypeScope {
+            cx,
+            map: &map,
+            module: data.module,
+            file,
+            context: Some(def),
+            self_ty: generics.self_ty,
+            params: &generics.params[..at],
+            used: &mut imports,
+            diags: &mut diags,
+            projecting: 0,
+        }
+        .lower(&written),
+        _ => Ty::Error,
+    };
+    crate::sig::emit_all(cx, diags);
+    Projected { ty, imports }
+}
+
+/// The type an omitted argument of the parameter at `at` stands for, over the
+/// parameters before it.
+pub(crate) fn default_at(cx: &Cx<'_>, def: DefId, at: usize) -> Ty {
+    match generics_of(cx, def).params.get(at).and_then(|p| p.default) {
+        Some(Written::Type(ty)) => ty,
+        Some(Written::Associated) => projected_default(cx, (def, at as u32)).ty,
+        None => Ty::Error,
+    }
+}
+
+fn report_default_cycle(cx: &Cx<'_>, def: DefId) {
+    let map = def_map(cx, ());
+    if let Some(span) = name_span(cx, &map, def) {
+        crate::sig::emit_all(
+            cx,
+            vec![error(
+                Code::E2085,
+                span,
+                "this default refers to itself",
+                "A default is a type that exists without the item it belongs to.",
+                "name another type",
+            )],
+        );
+    }
+}
+
+fn has_error(ty: Ty) -> bool {
+    ty == Ty::Error
+        || ty.arguments().is_some_and(|args| {
+            args.as_slice()
+                .iter()
+                .any(|&arg| mote_base::stack_guard(|| has_error(arg)))
+        })
+}
+
 /// Whether the parameter `at` appears in `ty`.
-fn mentions(ty: Ty, at: u32) -> bool {
+pub(crate) fn mentions(ty: Ty, at: u32) -> bool {
     match ty {
         Ty::Param(param) => param == at,
-        Ty::Adt(_, args) => args
-            .as_slice()
-            .iter()
-            .any(|&arg| mote_base::stack_guard(|| mentions(arg, at))),
-        _ => false,
+        // A projection does not say what its type is.
+        Ty::Proj(..) => false,
+        _ => ty.arguments().is_some_and(|args| {
+            args.as_slice()
+                .iter()
+                .any(|&arg| mote_base::stack_guard(|| mentions(arg, at)))
+        }),
     }
 }
 
@@ -266,6 +405,19 @@ fn enclosing_extend(node: &SyntaxNode) -> Option<ast::ExtendItem> {
     std::iter::successors(node.parent(), SyntaxNode::parent).find_map(ast::ExtendItem::cast)
 }
 
+/// The trait around a member, if there is one.
+fn enclosing_trait(node: &SyntaxNode) -> Option<ast::TraitItem> {
+    std::iter::successors(node.parent(), SyntaxNode::parent).find_map(ast::TraitItem::cast)
+}
+
+/// `Self`, the first parameter of a trait.
+fn self_param() -> GenericParam {
+    GenericParam {
+        name: mote_base::intern("Self"),
+        default: None,
+    }
+}
+
 fn compute(cx: &Cx<'_>, def: DefId) -> Generics {
     let map = def_map(cx, ());
     let (Some(data), Some((file, node))) = (map.def(def), declaration(cx, &map, def)) else {
@@ -283,11 +435,15 @@ fn compute(cx: &Cx<'_>, def: DefId) -> Generics {
         file,
         imports: &mut imports,
         diags: &mut diags,
+        trait_member: data
+            .owner
+            .and_then(|o| map.def(o))
+            .is_some_and(|o| o.kind == DefKind::Trait),
     };
     if data.owner.is_some()
         && let Some(item) = enclosing_extend(&node)
     {
-        // The header is reported once for the whole package.
+        // The header is reported once, for the block or for the package.
         let mut unused = Vec::new();
         let mut header = Site {
             cx,
@@ -296,27 +452,63 @@ fn compute(cx: &Cx<'_>, def: DefId) -> Generics {
             file,
             imports: &mut *site.imports,
             diags: &mut unused,
+            trait_member: false,
         };
         (params, self_ty) = header.extend_header(&item);
         inherited = params.len();
     }
+    if data.owner.is_some()
+        && let Some(item) = enclosing_trait(&node)
+    {
+        params.push(self_param());
+        let mut unused = Vec::new();
+        let mut header = Site {
+            cx,
+            map: &map,
+            module: data.module,
+            file,
+            imports: &mut *site.imports,
+            diags: &mut unused,
+            trait_member: false,
+        };
+        header.declare(item.generic_params(), &mut params);
+        inherited = params.len();
+        self_ty = Some(Ty::Param(0));
+    }
     match data.kind {
         DefKind::Function => {
             if let Some(f) = ast::FnItem::cast(node) {
-                site.declare(f.generic_params(), f.where_clause(), &mut params);
+                site.declare(f.generic_params(), &mut params);
             }
         }
         DefKind::Struct => {
             if let Some(s) = ast::StructItem::cast(node) {
-                site.declare(s.generic_params(), s.where_clause(), &mut params);
+                site.declare(s.generic_params(), &mut params);
             }
         }
         DefKind::Enum => {
             if let Some(e) = ast::EnumItem::cast(node) {
-                site.declare(e.generic_params(), e.where_clause(), &mut params);
+                site.declare(e.generic_params(), &mut params);
             }
         }
-        DefKind::Alias | DefKind::Module => {}
+        DefKind::Trait => {
+            if let Some(t) = ast::TraitItem::cast(node) {
+                params.push(self_param());
+                site.declare(t.generic_params(), &mut params);
+                self_ty = Some(Ty::Param(0));
+            }
+        }
+        DefKind::Extend => {
+            if let Some(item) = ast::ExtendItem::cast(node) {
+                (params, self_ty) = site.extend_header(&item);
+            }
+        }
+        DefKind::Alias => {
+            if let Some(t) = ast::TypeItem::cast(node) {
+                site.declare(t.generic_params(), &mut params);
+            }
+        }
+        DefKind::Module | DefKind::AssocType | DefKind::Const => {}
     }
     if matches!(data.kind, DefKind::Struct | DefKind::Enum) {
         let args: Vec<Ty> = (0..params.len() as u32).map(Ty::Param).collect();
@@ -340,19 +532,7 @@ fn default_cycle(cx: &Cx<'_>, key: DefId, participants: &[Participant]) -> Arc<G
         .filter_map(|p| p.key::<GenericsOf>())
         .min();
     if first == Some(key) {
-        let map = def_map(cx, ());
-        if let Some(span) = name_span(cx, &map, key) {
-            crate::sig::emit_all(
-                cx,
-                vec![error(
-                    Code::E2085,
-                    span,
-                    "this default refers to itself",
-                    "A default is a type that exists without the item it belongs to.",
-                    "name another type",
-                )],
-            );
-        }
+        report_default_cycle(cx, key);
     }
     Arc::default()
 }
@@ -366,11 +546,25 @@ query! {
     }
 }
 
+/// The arguments of the block of an inherent member at which its self type is
+/// `self_ty`.
+pub(crate) fn inherent_args(cx: &Cx<'_>, member: DefId, self_ty: Ty) -> Option<Vec<Ty>> {
+    let generics = generics_of(cx, member);
+    let mut table = InferTable::new(u32::MAX);
+    let vars: Vec<Ty> = (0..generics.params.len())
+        .map(|_| table.fresh(VarKind::Any))
+        .collect();
+    let header = generics.self_ty?.substitute(&vars);
+    table
+        .unify(header, self_ty)
+        .then(|| vars.iter().map(|&v| table.zonk(v)).collect())
+}
+
 /// The fields of a struct or enum with its parameters replaced by `args`.
-fn substituted(adt: &AdtSig, args: &[Ty]) -> AdtSig {
+fn substituted(cx: &Cx<'_>, adt: &AdtSig, args: &[Ty]) -> AdtSig {
     let mut adt = adt.clone();
     for field in adt.variants.iter_mut().flat_map(|v| &mut v.fields) {
-        field.ty = field.ty.substitute(args);
+        field.ty = crate::solve::normalize_concrete(cx, field.ty.substitute(args));
     }
     adt
 }
@@ -383,7 +577,7 @@ query! {
         let SigKind::Adt(adt) = &signature.kind else {
             return None;
         };
-        Some(Arc::new(substituted(adt, args.as_slice())))
+        Some(Arc::new(substituted(cx, adt, args.as_slice())))
     }
 }
 

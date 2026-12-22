@@ -1,0 +1,26 @@
+trait Base {
+    fn base(self) -> Int
+}
+
+trait Derived: Base {}
+
+struct Point {
+    x: Int
+}
+
+extend Point: Derived {}
+
+extend Point: Base {
+    fn base(self) -> Int {
+        self.x
+    }
+}
+
+fn of<T: Derived>(value: T) -> Int {
+    value.base()
+}
+
+fn main() {
+    let x = of(Point { x: 1 })
+    if x == 1 {}
+}

@@ -1,0 +1,24 @@
+TITLE
+    trait solving cycle
+
+RULE
+    Neither a trait nor a conformance requires itself.
+
+WHY
+    There is no type for which the requirement is shown.
+
+WRONG
+        trait First: Second {}
+
+        trait Second: First {}
+
+RIGHT
+        trait First: Second {}
+
+        trait Second {}
+
+FIXES
+    1. Remove one of the requirements.
+
+SEE ALSO
+    E9011

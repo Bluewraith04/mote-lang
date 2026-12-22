@@ -603,7 +603,7 @@ impl Parser<'_> {
         }
         let m = self.start();
         self.attrs();
-        if self.at(KW_PUB) && owner != Owner::Inherent {
+        if self.at(KW_PUB) && owner == Owner::Trait {
             self.error(Code::E0252);
         }
         self.visibility();
@@ -674,7 +674,9 @@ impl Parser<'_> {
             });
             self.done(list, IMPORT_LIST);
         } else if self.eat(KW_AS) {
-            self.name();
+            if !self.eat(UNDERSCORE) {
+                self.name();
+            }
         } else if let Some(at) = keyword {
             self.report(Code::E0021, at, None);
         }

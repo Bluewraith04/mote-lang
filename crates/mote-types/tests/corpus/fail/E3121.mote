@@ -1,0 +1,7 @@
+trait Source {
+    type Item
+}
+
+fn take<T: Source>(value: (T as Source).Other) {} //~ E3121
+
+fn main() {}

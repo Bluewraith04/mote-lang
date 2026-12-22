@@ -6,10 +6,10 @@ use mote_syntax::{SyntaxElement, SyntaxKind};
 
 use super::{BlockImport, Checker, Entry, Join, LoopInfo, LoopKind, Site};
 use crate::body::{Arm, Condition, ExprId, ExprKind, PatId, Stmt};
-use crate::collect::{name_of, name_ref};
+use crate::collect::{alias_of, name_ref};
 use crate::defs::{Entity, StdModule};
 use crate::report::{attributes, node_span, token_span};
-use crate::ty::Ty;
+use crate::ty::{DefKind, Ty};
 
 /// Whether no `;` follows the last statement of a block.
 fn ends_in_value(block: &ast::Block) -> bool {
@@ -158,16 +158,12 @@ impl Checker<'_, '_> {
             }
             None => {
                 if let Some(&last) = prefix.last() {
-                    let (name, span) = name_of(self.file, tree).unwrap_or(last);
-                    if name.as_str() == "_" {
-                        self.unsupported(span, "imports of traits");
-                    } else {
-                        leaves.push(Leaf {
-                            path: prefix.clone(),
-                            name,
-                            span,
-                        });
-                    }
+                    let (name, span) = alias_of(self.file, tree).unwrap_or(last);
+                    leaves.push(Leaf {
+                        path: prefix.clone(),
+                        name,
+                        span,
+                    });
                 }
             }
         }
@@ -176,6 +172,23 @@ impl Checker<'_, '_> {
 
     fn block_import(&mut self, leaf: Leaf) {
         let entity = self.import_target(&leaf.path);
+        let is_trait =
+            |e| matches!(e, Entity::Def(def) if self.kind_of(def) == Some(DefKind::Trait));
+        let entity = if leaf.name.as_str() == "_"
+            && !is_trait(entity)
+            && !matches!(entity, Entity::Error | Entity::Unsupported)
+        {
+            self.report(
+                Code::E1002,
+                leaf.span,
+                "only a trait is imported as `_`",
+                "`as _` brings the methods of a trait into scope without its name.",
+                "give the import a name",
+            );
+            Entity::Error
+        } else {
+            entity
+        };
         let index = self.block_imports.len();
         self.block_imports.push(BlockImport {
             name: leaf.name,

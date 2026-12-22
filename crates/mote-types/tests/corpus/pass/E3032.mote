@@ -1,0 +1,11 @@
+trait Left {
+    type Item
+}
+
+trait Right {
+    type Item
+}
+
+fn both<T: Left + Right>(value: (T as Left).Item) {}
+
+fn main() {}

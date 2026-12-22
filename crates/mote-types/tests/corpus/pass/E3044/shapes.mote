@@ -1,0 +1,23 @@
+pub trait Area {
+    fn area(self) -> Int
+}
+
+pub trait Named {
+    fn id(self) -> Int
+}
+
+pub struct Point {
+    pub x: Int
+}
+
+extend Point: Area {
+    fn area(self) -> Int {
+        self.x
+    }
+}
+
+extend Point: Named {
+    fn id(self) -> Int {
+        self.x
+    }
+}

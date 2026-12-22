@@ -1,0 +1,27 @@
+TITLE
+    bound can never be satisfied
+
+RULE
+    A bound on types without parameters that does not hold is warned about.
+
+WHY
+    An item with such a bound is never used.
+
+WRONG
+        trait Show {}
+
+        fn render() where Int: Show {}
+
+RIGHT
+        trait Show {}
+
+        extend Int: Show {}
+
+        fn render() where Int: Show {}
+
+FIXES
+    1. Remove the bound.
+    2. Write the conformance.
+
+SEE ALSO
+    E3010

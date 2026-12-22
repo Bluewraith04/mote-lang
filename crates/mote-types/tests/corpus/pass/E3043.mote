@@ -1,0 +1,30 @@
+trait Ops<By> {
+    type Out
+    fn apply(var self, by: By) -> Self.Out
+    fn same(self, other: Self) -> Self
+    fn generic<T: Mark>(self, own a: T) -> T
+}
+
+trait Mark {}
+
+struct Point {
+    x: Int
+}
+
+extend Point: Ops<Bool> {
+    type Out = Int
+
+    fn apply(var self, by: Bool) -> Int {
+        self.x
+    }
+
+    fn same(self, other: Point) -> Self {
+        Point { x: other.x }
+    }
+
+    fn generic<U: Mark>(self, own a: U) -> U {
+        a
+    }
+}
+
+fn main() {}

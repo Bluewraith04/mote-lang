@@ -1,0 +1,36 @@
+trait Show {
+    fn show(self) -> Int
+}
+
+trait Source {
+    type Item: Show
+
+    fn item(self) -> Self.Item
+}
+
+struct Plain {
+    x: Int
+}
+
+struct Shown<T: Show> {
+    value: T
+}
+
+extend Plain: Source { //~ E3010
+    type Item = Int
+
+    fn item(self) -> Int {
+        self.x
+    }
+}
+
+fn shown_value<T: Show>(value: T) -> Int {
+    value.show()
+}
+
+fn wrap(value: Shown<Int>) {} //~ E3010
+
+fn main() {
+    let a = shown_value(Plain { x: 1 }) //~ E3010
+    let b = Shown { value: true } //~ E3010
+}

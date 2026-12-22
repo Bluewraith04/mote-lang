@@ -1,0 +1,17 @@
+trait Show {
+    fn show(self) -> Int
+}
+
+struct Holder<T> {
+    value: T
+}
+
+extend<T> T: Show where Holder<T>: Show {
+    fn show(self) -> Int {
+        0
+    }
+}
+
+fn main() {
+    let x = true.show() //~ E9011
+}

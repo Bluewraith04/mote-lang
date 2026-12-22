@@ -1,0 +1,37 @@
+TITLE
+    trait default refers to associated type cycle
+
+RULE
+    A trait member has no type parameter whose default names an associated
+    type, such as `Self.Item`, `T.Item` or `(T as Trait).Item`. A struct,
+    enum or type alias may have one.
+
+WHY
+    `type Item = Int` in a trait is only what a conformance gets when it gives
+    none. Another conformance may give `Bool`, so the default of a member
+    would differ from one conformance to the next.
+
+WRONG
+        trait Source {
+            type Item = Int
+
+            fn count<T = Self.Item>(self) -> Int {
+                0
+            }
+        }
+
+RIGHT
+        trait Source {
+            type Item = Int
+
+            fn count<T = Int>(self) -> Int {
+                0
+            }
+        }
+
+FIXES
+    1. Name the type itself as the default.
+    2. Remove the default.
+
+SEE ALSO
+    E2085

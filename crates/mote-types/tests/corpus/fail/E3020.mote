@@ -14,10 +14,6 @@ fn field<T>(a: T) {
     let inner = a.value //~ E3020
 }
 
-fn call<T>(a: T) {
-    a.go() //~ E3020
-}
-
 fn cast<T>(a: T) -> Int {
     a as Int //~ E3020
 }

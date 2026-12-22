@@ -2,13 +2,18 @@
 
 use mote_base::{Code, Diag, FileId, Span, Symbol};
 use mote_db::Cx;
-use mote_syntax::ast::*;
+use mote_syntax::SyntaxNode;
+use mote_syntax::ast::{self, *};
 
 use crate::collect::name_ref;
 use crate::defs::{DefMap, Entity, PathError};
-use crate::generics::{GenericParam, generics_of};
-use crate::report::{error, node_span, unsupported};
+use crate::generics::{GenericParam, default_at, generics_of, inherent_args};
+use crate::report::{error, first_token, node_span, unsupported};
 use crate::sig::alias_type;
+use crate::traits::{
+    Predicate, Subject, assoc_info, elaborate, scopes_of, segment_name, trait_member,
+    written_bounds,
+};
 use crate::ty::{DefId, DefKind, Ty, TyList};
 
 /// Where a type is written.
@@ -17,6 +22,8 @@ pub struct TypeScope<'a, 'db> {
     pub map: &'a DefMap,
     pub module: usize,
     pub file: FileId,
+    /// The definition whose bounds give associated types their meaning.
+    pub context: Option<DefId>,
     /// The type of `Self`, inside a type or an `extend` block.
     pub self_ty: Option<Ty>,
     /// The type parameters in scope.
@@ -24,6 +31,8 @@ pub struct TypeScope<'a, 'db> {
     /// The imports that paths went through.
     pub used: &'a mut Vec<u32>,
     pub diags: &'a mut Vec<Diag>,
+    /// How many associated types are being read through.
+    pub projecting: u32,
 }
 
 impl TypeScope<'_, '_> {
@@ -39,7 +48,8 @@ impl TypeScope<'_, '_> {
             Type::TupleType(_) => "tuples",
             Type::ArrayType(_) => "arrays",
             Type::FnType(_) => "function types",
-            Type::DynType(_) | Type::QualPathType(_) => "traits",
+            Type::QualPathType(path) => return self.qualified(path),
+            Type::DynType(_) => "trait objects",
             Type::OptionType(_) => "optional types",
             Type::InferType(_) => "`_` as a type",
         };
@@ -91,6 +101,20 @@ impl TypeScope<'_, '_> {
     /// The type of a struct or enum written with `written` arguments, the
     /// omitted ones taking their defaults.
     fn instance(&mut self, def: DefId, written: Vec<Ty>, name: Symbol, span: Span) -> Ty {
+        match self.arguments_of(def, written, name, span) {
+            Some(args) => Ty::Adt(def, TyList::new(&args)),
+            None => Ty::Error,
+        }
+    }
+
+    /// The written arguments of `def` with the defaults of the omitted ones.
+    fn arguments_of(
+        &mut self,
+        def: DefId,
+        written: Vec<Ty>,
+        name: Symbol,
+        span: Span,
+    ) -> Option<Vec<Ty>> {
         let generics = generics_of(self.cx, def);
         self.used.extend(&generics.imports);
         let total = generics.params.len();
@@ -106,29 +130,33 @@ impl TypeScope<'_, '_> {
                 required
             };
             self.wrong_count(span, name.as_str(), takes, written.len());
-            return Ty::Error;
+            return None;
         }
         let mut args = written;
-        for param in &generics.params[args.len()..] {
-            let default = param.default.unwrap_or(Ty::Error);
-            args.push(default.substitute(&args));
+        for at in args.len()..total {
+            args.push(default_at(self.cx, def, at).substitute(&args));
         }
-        Ty::Adt(def, TyList::new(&args))
+        Some(args)
     }
 
     fn path(&mut self, path: &PathType) -> Ty {
         let span = node_span(self.file, path.syntax());
         let mut segments: Vec<Symbol> = Vec::new();
         let mut arguments: Option<GenericArgList> = None;
+        // The arguments of the type before an associated type.
+        let mut of_owner: Option<GenericArgList> = None;
         let count = path.segments().count();
         for (at, segment) in path.segments().enumerate() {
             if let Some(args) = segment.generic_args() {
-                if at + 1 < count {
+                if at + 1 == count {
+                    arguments = Some(args);
+                } else if at + 2 == count {
+                    of_owner = Some(args);
+                } else {
                     let span = node_span(self.file, args.syntax());
                     self.wrong_count(span, "this name", 0, args.args().count());
                     return Ty::Error;
                 }
-                arguments = Some(args);
             }
             let Some((name, _)) = segment.name().and_then(|n| name_ref(self.file, &n)) else {
                 return Ty::Error;
@@ -152,25 +180,37 @@ impl TypeScope<'_, '_> {
             }
             written = list.args().map(|a| self.argument(&a)).collect();
         }
-        if let Some(at) = self.params.iter().position(|p| p.name == first) {
-            if segments.len() > 1 {
-                self.diags.push(unsupported(span, "associated types"));
-                return Ty::Error;
-            }
+        let param = self.params.iter().position(|p| p.name == first);
+        let base = param
+            .map(|at| Ty::Param(at as u32))
+            .or_else(|| self.self_ty.filter(|_| first.as_str() == "Self"));
+        if let Some(base) = base {
             if arguments.is_some() {
-                self.wrong_count(span, first.as_str(), 0, written.len());
+                self.wrong_count(
+                    span,
+                    segments[segments.len() - 1].as_str(),
+                    0,
+                    written.len(),
+                );
                 return Ty::Error;
             }
-            return Ty::Param(at as u32);
+            if let Some(args) = &of_owner {
+                let span = node_span(self.file, args.syntax());
+                self.wrong_count(span, "this name", 0, args.args().count());
+                return Ty::Error;
+            }
+            // `T.Item` is an associated type of a bound of `T`.
+            return segments[1..]
+                .iter()
+                .fold(base, |ty, &name| self.associated(ty, name, span));
         }
-        if segments.len() == 1
-            && first.as_str() == "Self"
-            && let Some(ty) = self.self_ty
-        {
-            if arguments.is_some() {
-                self.wrong_count(span, "Self", 0, written.len());
-            }
-            return ty;
+        if let Some(found) = self.inherent_path(&segments, of_owner.as_ref(), path, span) {
+            return found;
+        }
+        if let Some(args) = &of_owner {
+            let span = node_span(self.file, args.syntax());
+            self.wrong_count(span, "this name", 0, args.args().count());
+            return Ty::Error;
         }
         let used = &mut *self.used;
         let binding = self
@@ -200,10 +240,10 @@ impl TypeScope<'_, '_> {
                 Some(DefKind::Alias) => {
                     let alias = alias_type(self.cx, def);
                     self.used.extend(&alias.imports);
-                    if arguments.is_some() {
-                        self.wrong_count(span, name.as_str(), 0, written.len());
-                    }
-                    return alias.ty;
+                    let Some(args) = self.arguments_of(def, written, name, span) else {
+                        return Ty::Error;
+                    };
+                    return alias.ty.substitute(&args);
                 }
                 Some(kind) => kind.describe(),
                 None => return Ty::Error,
@@ -231,6 +271,73 @@ impl TypeScope<'_, '_> {
             "name a type",
         ));
         Ty::Error
+    }
+
+    /// The associated type an inherent block gives `owner` under `name`.
+    fn inherent(&self, owner: DefId, name: Symbol) -> Option<DefId> {
+        let members = &self.map.def(owner)?.assoc;
+        let &(_, member) = members.iter().find(|(n, _)| *n == name)?;
+        let kind = self.map.def(member)?.kind;
+        (kind == DefKind::Alias).then_some(member)
+    }
+
+    fn inherent_type(&mut self, member: DefId, self_ty: Ty, span: Span) -> Ty {
+        let alias = alias_type(self.cx, member);
+        self.used.extend(&alias.imports);
+        match inherent_args(self.cx, member, self_ty) {
+            Some(args) => alias.ty.substitute(&args),
+            None => {
+                self.diags.push(error(
+                    Code::E1001,
+                    span,
+                    "no `extend` block gives these type arguments this associated type",
+                    "A block gives its members to the types its header names.",
+                    "check the type arguments",
+                ));
+                Ty::Error
+            }
+        }
+    }
+
+    /// `Type.Name`, where `Name` is an associated type of an inherent block.
+    fn inherent_path(
+        &mut self,
+        segments: &[Symbol],
+        of_owner: Option<&GenericArgList>,
+        path: &PathType,
+        span: Span,
+    ) -> Option<Ty> {
+        let (&name, owner_path) = segments.split_last()?;
+        let owner_name = *owner_path.last()?;
+        let used = &mut *self.used;
+        let binding = self
+            .map
+            .resolve(self.module, owner_path, &mut |i| used.push(i));
+        let Entity::Def(owner) = binding.ok()?.entity else {
+            return None;
+        };
+        let written: Vec<Ty> = of_owner
+            .iter()
+            .flat_map(|list| list.args())
+            .map(|a| self.argument(&a))
+            .collect();
+        let (owner, self_ty) = match self.map.def(owner)?.kind {
+            DefKind::Struct | DefKind::Enum => (owner, None),
+            DefKind::Alias => match alias_type(self.cx, owner).ty {
+                Ty::Adt(of, args) => (of, Some(Ty::Adt(of, args))),
+                _ => return None,
+            },
+            _ => return None,
+        };
+        let member = self.inherent(owner, name)?;
+        // Resolving the whole path checks that the member is visible.
+        if let Err((at, problem)) = self.map.resolve(self.module, segments, &mut |_| {}) {
+            let diag = self.path_error(segments, at, problem, path);
+            self.diags.extend(diag);
+            return Some(Ty::Error);
+        }
+        let self_ty = self_ty.unwrap_or_else(|| self.instance(owner, written, owner_name, span));
+        Some(self.inherent_type(member, self_ty, span))
     }
 
     fn path_error(
@@ -283,5 +390,332 @@ impl TypeScope<'_, '_> {
                 }
             }
         })
+    }
+}
+/// The deepest chain of associated types a bound is read through.
+const MAX_PROJECTION: u32 = 16;
+
+/// Bounds, the traits they name and the associated types they give.
+impl TypeScope<'_, '_> {
+    /// Adds the bounds written on the parameters and `where` clause of `node`.
+    pub(crate) fn bounds(&mut self, node: &SyntaxNode, list: &mut Vec<Predicate>) {
+        let (bounds, callables) = written_bounds(self.file, node);
+        for callable in callables {
+            let span = node_span(self.file, callable.syntax());
+            self.diags.push(unsupported(span, "function bounds"));
+        }
+        for (subject, bound) in bounds {
+            let subject = match subject {
+                Subject::Param(name) => match self.params.iter().position(|p| p.name == name) {
+                    Some(at) => Ty::Param(at as u32),
+                    None => continue,
+                },
+                Subject::Written(written) => self.lower(&written),
+            };
+            self.bound(subject, &bound, list);
+        }
+    }
+
+    /// Adds the supertraits written after the name of a trait.
+    pub(crate) fn supertraits(&mut self, node: &SyntaxNode, list: &mut Vec<Predicate>) {
+        let bounds = node.children().filter_map(ast::BoundList::cast);
+        for bounds in bounds {
+            for bound in bounds.bounds() {
+                self.bound(Ty::Param(0), &bound, list);
+            }
+        }
+    }
+
+    /// Adds what one bound asks of `subject`.
+    pub(crate) fn bound(&mut self, subject: Ty, bound: &ast::Bound, list: &mut Vec<Predicate>) {
+        let span = node_span(self.file, bound.syntax());
+        let Some(path) = bound.ty() else {
+            return;
+        };
+        if first_token(bound.syntax()).is_some_and(|t| t.text() == "?") {
+            let name = path
+                .segments()
+                .last()
+                .and_then(|s| segment_name(self.file, &s));
+            self.diags
+                .push(if name.is_some_and(|n| n.as_str() == "Copyable") {
+                    unsupported(span, "move-only types")
+                } else {
+                    error(
+                        Code::E3006,
+                        span,
+                        "unknown `?` bound",
+                        "`?Copyable` is the only bound that starts with `?`.",
+                        "remove the `?`",
+                    )
+                });
+            return;
+        }
+        list.extend(self.trait_ref(subject, &path));
+    }
+
+    /// The trait a path names, asked of `subject`.
+    pub(crate) fn trait_ref(&mut self, subject: Ty, path: &PathType) -> Option<Predicate> {
+        let span = node_span(self.file, path.syntax());
+        let segments: Vec<Symbol> = path
+            .segments()
+            .filter_map(|s| segment_name(self.file, &s))
+            .collect();
+        let name = *segments.last()?;
+        let used = &mut *self.used;
+        let resolved = self
+            .map
+            .resolve(self.module, &segments, &mut |i| used.push(i));
+        let def = match resolved {
+            Ok(binding) => match binding.entity {
+                Entity::Def(def) if self.map.def(def).is_some_and(|d| d.kind == DefKind::Trait) => {
+                    def
+                }
+                // Every type is `Copyable`.
+                Entity::Unsupported if name.as_str() == "Copyable" => return None,
+                Entity::Unsupported => {
+                    self.diags.push(unsupported(
+                        span,
+                        &format!("`{name}`, which is part of `std`"),
+                    ));
+                    return None;
+                }
+                Entity::Error => return None,
+                _ => {
+                    self.diags.push(error(
+                        Code::E1002,
+                        span,
+                        format!("`{name}` is not a trait, expected a trait"),
+                        "A bound and a conformance name a trait.",
+                        "name a trait",
+                    ));
+                    return None;
+                }
+            },
+            Err((at, problem)) => {
+                if let Some(diag) = self.path_error(&segments, at, problem, path) {
+                    self.diags.push(diag);
+                }
+                return None;
+            }
+        };
+        let list = path.segments().last().and_then(|s| s.generic_args());
+        let written: Vec<Ty> = list
+            .iter()
+            .flat_map(|l| l.args())
+            .map(|a| self.argument(&a))
+            .collect();
+        let generics = generics_of(self.cx, def);
+        self.used.extend(&generics.imports);
+        let params = generics.params.get(1..).unwrap_or(&[]);
+        let required = params.iter().filter(|p| p.default.is_none()).count();
+        if written.len() < required || written.len() > params.len() {
+            let takes = if written.len() > params.len() {
+                params.len()
+            } else {
+                required
+            };
+            self.wrong_count(span, name.as_str(), takes, written.len());
+            return None;
+        }
+        let mut args = vec![subject];
+        args.extend(&written);
+        // `Self` comes before the parameters that are written.
+        for at in written.len() + 1..=params.len() {
+            args.push(default_at(self.cx, def, at).substitute(&args));
+        }
+        let mut predicate = Predicate::new(def, &args);
+        for binding in list.iter().flat_map(|l| l.bindings()) {
+            let Some((name, span)) = binding.name().and_then(|n| name_ref(self.file, &n)) else {
+                continue;
+            };
+            let ty = binding.ty().map_or(Ty::Error, |t| self.lower(&t));
+            let found = self.declared_by(&predicate, name);
+            match found.first() {
+                Some(&(assoc, _)) => predicate.bindings.push((assoc, ty)),
+                None => self.no_associated_type(def, name, span),
+            }
+        }
+        Some(predicate)
+    }
+
+    pub(crate) fn misplaced_binding(&mut self, path: &PathType) {
+        let span = node_span(self.file, path.syntax());
+        self.diags.push(error(
+            Code::E3007,
+            span,
+            "an associated type binding is not expected here",
+            "`Name = Type` is written in a bound.",
+            "write `type Name = Type` in the block",
+        ));
+    }
+
+    fn no_associated_type(&mut self, trait_: DefId, name: Symbol, span: Span) {
+        let owner = self.map.def(trait_).map(|d| d.name);
+        let owner = owner.map_or("?", |n| n.as_str());
+        self.diags.push(error(
+            Code::E3121,
+            span,
+            format!("the trait `{owner}` has no associated type `{name}`"),
+            "An associated type is one that the trait or a supertrait declares.",
+            "check the spelling",
+        ));
+    }
+
+    /// The associated types called `name` of a trait and its supertraits, each
+    /// with the arguments of its trait.
+    fn declared_by(&self, predicate: &Predicate, name: Symbol) -> Vec<(DefId, TyList)> {
+        let mut found: Vec<(DefId, TyList)> = Vec::new();
+        for above in elaborate(self.cx, std::slice::from_ref(predicate)) {
+            let member = trait_member(self.map, above.trait_, name);
+            if let Some(member) = member.filter(|m| m.kind == DefKind::AssocType)
+                && !found.contains(&(member.def, above.args))
+            {
+                found.push((member.def, above.args));
+            }
+        }
+        found
+    }
+
+    /// The bounds in scope that say what `base` implements.
+    fn bounding(&mut self, base: Ty) -> Vec<Predicate> {
+        let mut found = Vec::new();
+        if let Ty::Proj(assoc, args) = base {
+            let info = assoc_info(self.cx, assoc);
+            found.extend(info.bounds.iter().map(|p| p.substitute(args.as_slice())));
+        }
+        let Some(context) = self.context else {
+            return found;
+        };
+        for (def, node) in scopes_of(self.cx, self.map, context) {
+            if let Ty::Param(at) = base
+                && let Some(name) = self.params.get(at as usize).map(|p| p.name)
+            {
+                for (subject, bound) in written_bounds(self.file, &node).0 {
+                    let names = match subject {
+                        Subject::Param(subject) => subject == name,
+                        Subject::Written(written) => single_name(self.file, &written) == Some(name),
+                    };
+                    if names && let Some(path) = bound.ty() {
+                        found.extend(self.quiet_trait_ref(base, &path));
+                    }
+                }
+            }
+            if ast::TraitItem::cast(node.clone()).is_some() && base == Ty::Param(0) {
+                let count = generics_of(self.cx, def).params.len().max(1);
+                let inherited = self.map.def(def).is_some_and(|d| d.kind == DefKind::Trait);
+                let count = match inherited {
+                    true => count,
+                    false => generics_of(self.cx, def).inherited,
+                };
+                let args: Vec<Ty> = (0..count as u32).map(Ty::Param).collect();
+                found.push(Predicate::new(def, &args));
+            }
+            if Some(base) == self.self_ty
+                && let Some(path) = ast::ExtendItem::cast(node).and_then(|e| e.trait_type())
+            {
+                found.extend(self.quiet_trait_ref(base, &path));
+            }
+        }
+        found
+    }
+
+    /// [`Self::trait_ref`] of a bound that is reported where it is declared.
+    fn quiet_trait_ref(&mut self, subject: Ty, path: &PathType) -> Option<Predicate> {
+        let before = self.diags.len();
+        let found = self.trait_ref(subject, path);
+        self.diags.truncate(before);
+        found
+    }
+
+    /// The type that `base.name` stands for.
+    fn associated(&mut self, base: Ty, name: Symbol, span: Span) -> Ty {
+        if base == Ty::Error {
+            return Ty::Error;
+        }
+        if let Ty::Adt(owner, _) = base
+            && let Some(member) = self.inherent(owner, name)
+        {
+            return self.inherent_type(member, base, span);
+        }
+        if self.projecting >= MAX_PROJECTION {
+            self.diags.push(error(
+                Code::E3013,
+                span,
+                "these associated types go round in a circle",
+                "An associated type stands for a type that exists without it.",
+                "name a type in one of the bounds",
+            ));
+            return Ty::Error;
+        }
+        self.projecting += 1;
+        let mut found: Vec<(DefId, TyList)> = Vec::new();
+        for predicate in self.bounding(base) {
+            for one in self.declared_by(&predicate, name) {
+                if !found.contains(&one) {
+                    found.push(one);
+                }
+            }
+        }
+        self.projecting -= 1;
+        match found[..] {
+            [(assoc, args)] => Ty::Proj(assoc, args),
+            [] => {
+                self.diags.push(error(
+                    Code::E1001,
+                    span,
+                    format!("cannot find `{name}`"),
+                    "An associated type is declared by a bound of the type.",
+                    "add a bound whose trait declares it",
+                ));
+                Ty::Error
+            }
+            _ => {
+                self.diags.push(error(
+                    Code::E3032,
+                    span,
+                    format!("`{name}` is an associated type of more than one bound"),
+                    "A name stands for one thing.",
+                    format!("write `(Type as Trait).{name}`"),
+                ));
+                Ty::Error
+            }
+        }
+    }
+
+    /// `(Type as Trait).Name`.
+    fn qualified(&mut self, path: &ast::QualPathType) -> Ty {
+        let (Some(subject), Some(trait_), Some(segment)) =
+            (path.self_type(), path.trait_type(), path.segment())
+        else {
+            return Ty::Error;
+        };
+        let subject = self.lower(&subject);
+        let Some(predicate) = self.trait_ref(subject, &trait_) else {
+            return Ty::Error;
+        };
+        let Some((name, span)) = segment.name().and_then(|n| name_ref(self.file, &n)) else {
+            return Ty::Error;
+        };
+        match self.declared_by(&predicate, name)[..] {
+            [(assoc, args), ..] => Ty::Proj(assoc, args),
+            [] => {
+                self.no_associated_type(predicate.trait_, name, span);
+                Ty::Error
+            }
+        }
+    }
+}
+
+/// The name of a type written as one segment.
+fn single_name(file: FileId, ty: &Type) -> Option<Symbol> {
+    let Type::PathType(path) = ty else {
+        return None;
+    };
+    let mut segments = path.segments();
+    let first = segments.next()?;
+    match segments.next() {
+        Some(_) => None,
+        None => segment_name(file, &first),
     }
 }

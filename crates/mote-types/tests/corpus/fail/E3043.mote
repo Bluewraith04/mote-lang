@@ -1,0 +1,31 @@
+trait Ops {
+    fn receiver(self)
+    fn count(self, a: Int)
+    fn kind(self, a: Int)
+    fn name(self, a: Int)
+    fn mode(self, a: Int)
+    fn result(self) -> Int
+    fn default(self, a: Int = 1)
+    fn generic<T>(self, a: T)
+    fn bound<T: Mark>(self, a: T)
+}
+
+trait Mark {}
+
+struct Point {
+    x: Int
+}
+
+extend Point: Ops {
+    fn receiver(var self) {} //~ E3043
+    fn count(self) {} //~ E3043
+    fn kind(self, a: Bool) {} //~ E3043
+    fn name(self, b: Int) {} //~ E3043
+    fn mode(self, own a: Int) {} //~ E3043
+    fn result(self) {} //~ E3043
+    fn default(self, a: Int = 1) {} //~ E3043
+    fn generic(self, a: Int) {} //~ E3043
+    fn bound<T>(self, a: T) {} //~ E3043
+}
+
+fn main() {}

@@ -1,0 +1,22 @@
+trait Show {}
+
+trait Mark {}
+
+struct Point {
+    x: Int
+}
+
+struct Holder<T> {
+    value: T
+}
+
+extend Point: Show {}
+extend Point: Show {} //~ E3051
+
+extend<T> Holder<T>: Show {}
+extend Holder<Int>: Show {} //~ E3051
+
+extend<T: Show> T: Mark {}
+extend<T: Mark> T: Mark {} //~ E3051
+
+fn main() {}

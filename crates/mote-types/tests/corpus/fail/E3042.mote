@@ -1,0 +1,15 @@
+trait Shape {}
+
+struct Point {
+    x: Int
+}
+
+extend Point: Shape {
+    type Item = Int //~ E3042
+    const SIDES: Int = 0 //~ E3042
+    fn area(self) -> Int { //~ E3042
+        self.x
+    }
+}
+
+fn main() {}

@@ -3,7 +3,8 @@ TITLE
 
 RULE
     A call names one function. When `extend` blocks for different instances
-    share a name, the type arguments tell which is meant.
+    share a name, the type arguments tell which is meant. When two traits
+    declare the name, the call names the trait, as in `Trait.name(value)`.
 
 WHY
     The compiler does not guess.

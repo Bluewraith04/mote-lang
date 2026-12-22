@@ -89,7 +89,7 @@ impl Checker<'_, '_> {
                 _ => Class::Unknown,
             },
             Ty::Error | Ty::Never => Class::Unknown,
-            Ty::Null | Ty::Adt(..) | Ty::Param(_) => Class::Other,
+            Ty::Null | Ty::Adt(..) | Ty::Param(_) | Ty::Proj(..) => Class::Other,
         }
     }
 
@@ -401,7 +401,7 @@ impl Checker<'_, '_> {
     }
 
     fn is_param(&self, ty: Ty) -> bool {
-        matches!(self.table.resolve(ty), Ty::Param(_))
+        matches!(self.table.resolve(ty), Ty::Param(_) | Ty::Proj(..))
     }
 
     fn c_like(&mut self, ty: Ty) -> bool {

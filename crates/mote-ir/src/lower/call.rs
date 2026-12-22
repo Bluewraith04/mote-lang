@@ -3,7 +3,7 @@
 use mote_types::body::{Callee, ExprId};
 use mote_types::defs::Builtin;
 use mote_types::sig::{Convention, SigKind};
-use mote_types::{instance_body, item_signature};
+use mote_types::{defaults_of, instance_body, item_signature};
 
 use super::{Diverged, Lowered, Lowerer, instance_name};
 use crate::ir::{Callee as IrCallee, CalleeRef, Intrinsic, Op, Type, ValueId};
@@ -32,7 +32,7 @@ impl Lowerer<'_, '_> {
                 let SigKind::Fn(sig) = &signature.kind else {
                     mote_base::ice!("a call of something that is not a function");
                 };
-                let sig = &sig.substitute(type_args.as_slice());
+                let sig = &super::concrete(self.cx, sig.substitute(type_args.as_slice()));
                 let ir_sig = self.ir_signature(sig);
                 let count = sig.params.len();
                 let first = usize::from(sig.receiver.is_some());
@@ -51,7 +51,7 @@ impl Lowerer<'_, '_> {
                     .filter(|&p| values[first + p].is_none())
                     .collect();
                 if !missing.is_empty() {
-                    let callee_body = instance_body(self.cx, (def, type_args));
+                    let callee_body = instance_body(self.cx, defaults_of(self.cx, def, type_args));
                     for p in missing {
                         let Some(&(_, default)) = callee_body
                             .typed

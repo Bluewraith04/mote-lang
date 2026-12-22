@@ -31,6 +31,9 @@ impl VarKind {
     }
 }
 
+/// The bindings of the variables at one moment.
+pub struct Snapshot(Vec<(VarKind, Option<Ty>)>);
+
 /// The largest type, counted in written types, that inference builds.
 pub const MAX_TYPE_SIZE: u32 = 4096;
 
@@ -79,7 +82,7 @@ impl InferTable {
 
     fn zonk_with(&self, ty: Ty, done: &mut FxHashMap<TyList, TyList>) -> Ty {
         match self.resolve(ty) {
-            Ty::Adt(def, list) if list.has_vars() => {
+            of @ (Ty::Adt(_, list) | Ty::Proj(_, list)) if list.has_vars() => {
                 let resolved = match done.get(&list) {
                     Some(&resolved) => resolved,
                     None => {
@@ -93,7 +96,7 @@ impl InferTable {
                         resolved
                     }
                 };
-                Ty::Adt(def, resolved)
+                of.with_arguments(resolved)
             }
             other => other,
         }
@@ -114,13 +117,13 @@ impl InferTable {
                 VarKind::Float => Ty::FLOAT,
                 VarKind::Any => Ty::Var(var),
             },
-            Ty::Adt(def, list) if list.has_vars() => {
+            of @ (Ty::Adt(_, list) | Ty::Proj(_, list)) if list.has_vars() => {
                 let types: Vec<Ty> = list
                     .as_slice()
                     .iter()
                     .map(|&t| mote_base::stack_guard(|| self.default_of(t)))
                     .collect();
-                Ty::Adt(def, TyList::new(&types))
+                of.with_arguments(TyList::new(&types))
             }
             other => other,
         }
@@ -130,7 +133,7 @@ impl InferTable {
     fn occurs(&self, var: u32, ty: Ty) -> bool {
         match self.resolve(ty) {
             Ty::Var(other) => other == var,
-            Ty::Adt(_, list) if list.has_vars() => list
+            Ty::Adt(_, list) | Ty::Proj(_, list) if list.has_vars() => list
                 .as_slice()
                 .iter()
                 .any(|&t| mote_base::stack_guard(|| self.occurs(var, t))),
@@ -157,7 +160,7 @@ impl InferTable {
                 let accepted = self.vars[var as usize].0.accepts(other)
                     && !self.occurs(var, other)
                     && match other {
-                        Ty::Adt(_, list) => list.size() < MAX_TYPE_SIZE,
+                        Ty::Adt(_, list) | Ty::Proj(_, list) => list.size() < MAX_TYPE_SIZE,
                         _ => true,
                     };
                 if accepted {
@@ -166,7 +169,7 @@ impl InferTable {
                 accepted
             }
             (Ty::Error, _) | (_, Ty::Error) => true,
-            (Ty::Adt(x, xs), Ty::Adt(y, ys)) => {
+            (Ty::Adt(x, xs), Ty::Adt(y, ys)) | (Ty::Proj(x, xs), Ty::Proj(y, ys)) => {
                 x == y
                     && xs.as_slice().len() == ys.as_slice().len()
                     && xs
@@ -177,6 +180,15 @@ impl InferTable {
             }
             _ => false,
         }
+    }
+
+    /// What [`Self::rollback`] returns the table to.
+    pub fn snapshot(&self) -> Snapshot {
+        Snapshot(self.vars.clone())
+    }
+
+    pub fn rollback(&mut self, snapshot: Snapshot) {
+        self.vars = snapshot.0;
     }
 
     /// Whether two types can be unified; the table is left as it is.

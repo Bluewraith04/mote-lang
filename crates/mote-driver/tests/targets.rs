@@ -10,7 +10,7 @@ use support::{
 };
 
 /// Programs that start and end.
-const PROGRAMS: [&str; 16] = [
+const PROGRAMS: [&str; 17] = [
     "hello",
     "structs",
     "enums",
@@ -27,6 +27,7 @@ const PROGRAMS: [&str; 16] = [
     "fault_remainder",
     "fault_min_divide",
     "generics",
+    "traits",
 ];
 
 /// Runs `name` on all three back ends.
@@ -85,6 +86,35 @@ fn generics_give_the_same_on_the_jit_the_executable_and_wasm() {
     assert_eq!(jit.stdout, "generics ok\n");
     assert_eq!(jit, native);
     assert_eq!(jit, wasm);
+}
+
+#[test]
+fn traits_give_the_same_on_the_jit_the_executable_and_wasm() {
+    let (jit, native, wasm) = on_all("traits");
+    assert_eq!(jit.stdout, "traits ok\n");
+    assert_eq!(jit, native);
+    assert_eq!(jit, wasm);
+}
+
+#[test]
+fn the_number_of_threads_does_not_change_the_built_file() {
+    let folder = scratch("threads");
+    let built = ["1", "8"].map(|jobs| {
+        let output = folder.join(format!("out-{jobs}.exe"));
+        let ran = mote(
+            &[
+                "build",
+                text(&program("traits")),
+                &format!("--jobs={jobs}"),
+                "--no-object-cache",
+                &format!("--output={}", text(&output)),
+            ],
+            &folder.join(format!("cache-{jobs}")),
+        );
+        assert_eq!(ran.status, Some(0), "{}", ran.stderr);
+        std::fs::read(output).expect("the built file")
+    });
+    assert!(built[0] == built[1], "the files differ");
 }
 
 #[test]

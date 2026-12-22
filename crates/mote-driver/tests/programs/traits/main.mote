@@ -1,0 +1,261 @@
+import std.sys
+import self.shapes.Area
+import self.shapes.Named as _
+
+struct Square {
+    side: Int
+}
+
+struct Wrapper<T> {
+    value: T
+}
+
+extend Square: Area {
+    fn area(self) -> Int {
+        self.side * self.side
+    }
+}
+
+extend Square: self.shapes.Named {
+    fn id(self) -> Int {
+        4
+    }
+}
+
+trait Source {
+    type Item
+    const WEIGHT: Int = 1
+
+    fn item(self) -> Self.Item
+
+    fn weight(self) -> Int {
+        Self.WEIGHT
+    }
+}
+
+struct Constant {
+    value: Int
+}
+
+extend Constant: Source {
+    type Item = Int
+    const WEIGHT: Int = 5
+
+    fn item(self) -> Int {
+        self.value
+    }
+}
+
+extend<T: Source> Wrapper<T>: Source {
+    type Item = T.Item
+
+    fn item(self) -> T.Item {
+        self.value.item()
+    }
+}
+
+trait Zero {
+    fn zero() -> Self
+}
+
+extend Int: Zero {
+    fn zero() -> Int {
+        0
+    }
+}
+
+extend Square: Zero {
+    fn zero() -> Square {
+        Square { side: 0 }
+    }
+}
+
+trait Scale<By = Int>: Area {
+    fn scaled(self, by: By) -> Int
+
+    fn doubled(self, times: Int = 2) -> Int {
+        self.area() * times
+    }
+}
+
+extend Square: Scale {
+    fn scaled(self, by: Int) -> Int {
+        self.area() * by
+    }
+}
+
+extend Square: Scale<Bool> {
+    fn scaled(self, by: Bool) -> Int {
+        if by { self.area() } else { 0 }
+    }
+}
+
+trait Grow {
+    fn grow(var self, by: Int)
+}
+
+extend Square: Grow {
+    fn grow(var self, by: Int) {
+        self.side += by
+    }
+}
+
+trait Marked {
+    fn mark(self) -> Int {
+        7
+    }
+}
+
+extend<T: Area> T: Marked {}
+
+struct Tagged { tag: Int }
+
+trait Tag {
+    fn tag_of(self) -> Int
+}
+
+// A method of the type itself comes before one of a trait.
+extend Tagged {
+    fn tag_of(self) -> Int {
+        1
+    }
+}
+
+extend Tagged: Tag {
+    fn tag_of(self) -> Int {
+        2
+    }
+}
+
+struct Chain { source: Constant }
+
+trait Holds {
+    type Inner: Source
+    fn inner(self) -> Self.Inner
+}
+
+extend Chain: Holds {
+    type Inner = Constant
+
+    fn inner(self) -> Constant {
+        self.source
+    }
+}
+
+// An associated type of an associated type.
+fn deepest<H: Holds>(holder: H) -> H.Inner.Item {
+    holder.inner().item()
+}
+
+type Both<T> = Wrapper<Wrapper<T>>
+
+struct Kept<S: Source, T = S.Item> {
+    source: S
+    item: T
+}
+
+struct Cell<T> { value: T }
+
+extend<T: Copyable> Cell<T> {
+    type Value = T
+
+    fn read(self) -> Self.Value {
+        self.value
+    }
+}
+
+trait Squared {
+    fn squared(self) -> Int
+}
+
+extend Int: Squared {
+    fn squared(self) -> Int {
+        self * self
+    }
+}
+
+fn total<T: Area>(a: T, b: T) -> Int {
+    a.area() + b.area()
+}
+
+fn take<S: Source>(source: S) -> S.Item {
+    source.item()
+}
+
+fn number<S>(source: S) -> Int where S: Source<Item = Int> {
+    source.item() + source.weight() + S.WEIGHT
+}
+
+fn make<Z: Zero>() -> Z {
+    Z.zero()
+}
+
+fn enlarge<T: Grow>(own value: T) -> T {
+    var value.grow(3)
+    value
+}
+
+fn scaled<S: Scale>(shape: S) -> Int {
+    shape.scaled(3) + shape.doubled()
+}
+
+fn check(holds: Bool, code: Int) {
+    if !holds {
+        sys.exit(code)
+    }
+}
+
+fn main() {
+    let square = Square { side: 3 }
+    check(square.area() == 9, 1)
+    check(Area.area(square) == 9, 2)
+    check(total(square, square) == 18, 3)
+    check(square.id() == 4, 4)
+    check(square.described() == 13, 5)
+
+    let constant = Constant { value: 10 }
+    check(take(constant) == 10, 6)
+    check(number(constant) == 20, 7)
+    check(Constant.WEIGHT == 5, 8)
+
+    let wrapped = Wrapper { value: Constant { value: 2 } }
+    check(wrapped.item() == 2, 9)
+    check(wrapped.weight() == 1, 10)
+    check(take(wrapped) + 1 == 3, 11)
+
+    let zero: Int = make()
+    check(zero == 0, 12)
+    check(make<Square>().side == 0, 13)
+    check(Square.zero().area() == 0, 14)
+
+    check(square.scaled(2) == 18, 15)
+    check(square.scaled(true) == 9, 16)
+    check(Scale<Bool>.scaled(square, false) == 0, 17)
+    check(Scale<Int>.doubled(square, times: 3) == 27, 18)
+    check(scaled(square) == 45, 19)
+
+    var growing = Square { side: 1 }
+    var growing.grow(1)
+    check(growing.side == 2, 20)
+    check(enlarge(Square { side: 1 }).side == 4, 21)
+
+    check(square.mark() == 7, 22)
+
+    let tagged = Tagged { tag: 0 }
+    check(tagged.tag_of() == 1, 23)
+    check(Tag.tag_of(tagged) == 2, 24)
+    check(deepest(Chain { source: Constant { value: 6 } }) == 6, 25)
+
+    let both: Both<Constant> = Wrapper { value: Wrapper { value: Constant { value: 8 } } }
+    check(both.item() == 8, 26)
+
+    let read: Cell<Int>.Value = Cell { value: 5 }.read()
+    check(read == 5, 27)
+    check(3.squared() == 9, 28)
+
+    let kept: Kept<Constant> = Kept { source: Constant { value: 4 }, item: 4 }
+    check(kept.item == kept.source.item(), 29)
+
+    let written = sys.write(1, "traits ok\n")
+    sys.exit(0)
+}

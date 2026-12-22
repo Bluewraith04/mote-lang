@@ -1,0 +1,15 @@
+trait Loop {
+    type First
+    type Second
+}
+
+struct Knot {
+    x: Int
+}
+
+extend Knot: Loop { //~ E3013
+    type First = Self.First
+    type Second = Int
+}
+
+fn main() {}

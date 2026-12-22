@@ -1,0 +1,48 @@
+TITLE
+    bound not satisfied
+
+RULE
+    A type given for a parameter has every trait the parameter's bounds ask
+    for, through an `extend` block or a bound in scope.
+
+WHY
+    The generic body calls the methods the bounds promise.
+
+WRONG
+        trait Show {
+            fn show(self) -> Int
+        }
+
+        fn render<T: Show>(value: T) -> Int {
+            value.show()
+        }
+
+        fn main() {
+            let shown = render(true)
+        }
+
+RIGHT
+        trait Show {
+            fn show(self) -> Int
+        }
+
+        extend Bool: Show {
+            fn show(self) -> Int {
+                1
+            }
+        }
+
+        fn render<T: Show>(value: T) -> Int {
+            value.show()
+        }
+
+        fn main() {
+            let shown = render(true)
+        }
+
+FIXES
+    1. Write `extend Type: Trait` for the type.
+    2. Add the bound to the enclosing item.
+
+SEE ALSO
+    E3030

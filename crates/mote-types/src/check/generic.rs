@@ -4,8 +4,9 @@ use mote_base::{Code, Span, Symbol};
 use mote_syntax::ast::{self, AstNode};
 
 use super::Checker;
-use crate::defs::Entity;
-use crate::generics::{Generics, generics_of, headers_unify, is_specialised};
+use super::method::Member;
+use crate::defs::{Entity, PathError, nearest};
+use crate::generics::{Generics, default_at, generics_of, headers_unify, is_specialised};
 use crate::infer::VarKind;
 use crate::lower::TypeScope;
 use crate::sig::{AdtSig, VariantSig, alias_type};
@@ -26,22 +27,29 @@ pub(super) struct Written {
     pub owner: Vec<Ty>,
     /// Those of the last name.
     pub own: Vec<Ty>,
+    /// The type a member of a trait was named through.
+    pub self_ty: Option<Ty>,
 }
 
 impl Checker<'_, '_> {
     /// The type a type expression in the body stands for.
     pub(super) fn lower_type(&mut self, written: &ast::Type) -> Ty {
-        TypeScope {
+        let ty = TypeScope {
             cx: self.cx,
             map: self.map,
             module: self.module,
             file: self.file,
+            context: Some(self.def),
             self_ty: self.generics.self_ty,
             params: &self.generics.params,
             used: &mut self.used,
             diags: &mut self.diags,
+            projecting: 0,
         }
-        .lower(written)
+        .lower(written);
+        let span = self.span(written.syntax());
+        self.require_well_formed(ty, span);
+        self.normalize(ty, span)
     }
 
     /// The arguments of a list in an expression, where `_` is inferred.
@@ -64,17 +72,22 @@ impl Checker<'_, '_> {
                 if matches!(arg.ty(), Some(ast::Type::InferType(_))) {
                     return self.table.fresh(VarKind::Any);
                 }
-                TypeScope {
+                let ty = TypeScope {
                     cx: self.cx,
                     map: self.map,
                     module: self.module,
                     file: self.file,
+                    context: Some(self.def),
                     self_ty: self.generics.self_ty,
                     params: &self.generics.params,
                     used: &mut self.used,
                     diags: &mut self.diags,
+                    projecting: 0,
                 }
-                .argument(&arg)
+                .argument(&arg);
+                let span = self.span(arg.syntax());
+                self.require_well_formed(ty, span);
+                self.normalize(ty, span)
             })
             .collect()
     }
@@ -142,7 +155,71 @@ impl Checker<'_, '_> {
             &written.own
         };
         let generics = generics_of(self.cx, def);
-        self.instantiate(&generics, 0, list, span, name)
+        let args = self.instantiate(&generics, 0, list, span, name);
+        self.register(def, &args, span);
+        args
+    }
+
+    /// The type a type name in an expression stands for, to look up the
+    /// members it has through traits.
+    fn self_type_of(&mut self, entity: Entity, written: &Written) -> Option<Ty> {
+        match entity {
+            Entity::Primitive(ty) => Some(ty),
+            Entity::Def(def)
+                if matches!(self.kind_of(def), Some(DefKind::Struct | DefKind::Enum)) =>
+            {
+                let generics = generics_of(self.cx, def);
+                let args: Vec<Ty> = (0..generics.params.len())
+                    .map(|at| match written.own.get(at) {
+                        Some(&given) => given,
+                        None => self.table.fresh(VarKind::Any),
+                    })
+                    .collect();
+                Some(Checker::adt_type(def, &args))
+            }
+            _ => None,
+        }
+    }
+
+    /// The member `name` that a type has through a trait, if the type
+    /// declares none of that name itself.
+    fn through_trait(
+        &mut self,
+        entity: Entity,
+        written: &mut Written,
+        name: Symbol,
+        span: Span,
+    ) -> Option<Entity> {
+        let own = self.map.member(entity, name, self.module);
+        if !matches!(own, Err(PathError::NotFound | PathError::Unsupported)) {
+            return None;
+        }
+        let self_ty = self.self_type_of(entity, written)?;
+        match self.trait_item(self_ty, name, span) {
+            Member::Trait(member) => {
+                written.own.clear();
+                written.self_ty = Some(self_ty);
+                Some(Entity::Def(member))
+            }
+            Member::Error => Some(Entity::Error),
+            Member::Missing if matches!(self_ty, Ty::Param(_)) => {
+                let owner = self.name_of_ty(self_ty);
+                let mut diag = crate::report::error(
+                    Code::E3062,
+                    span,
+                    format!("no bound gives `{owner}` a member `{name}`"),
+                    "A type parameter has the members its bounds promise.",
+                    "add a bound that declares it",
+                );
+                let names = self.member_names(self_ty);
+                if let Some(close) = nearest(name.as_str(), names.into_iter()) {
+                    diag = diag.suggest_maybe(span, "a similar member exists", close);
+                }
+                self.diags.push(diag);
+                Some(Entity::Error)
+            }
+            Member::Missing => None,
+        }
     }
 
     /// The member `name` of what a path named so far.
@@ -161,10 +238,13 @@ impl Checker<'_, '_> {
             let member = self.associated(owner, name, &written.owner, span);
             return (member, written);
         }
+        if let Some(member) = self.through_trait(entity, &mut written, name, span) {
+            return (member, written);
+        }
         let member = self.member_of(entity, name, span);
         let of_type = matches!(entity, Entity::Def(def) if matches!(
             self.kind_of(def),
-            Some(DefKind::Struct | DefKind::Enum)
+            Some(DefKind::Struct | DefKind::Enum | DefKind::Trait)
         ));
         if of_type {
             written.owner = std::mem::take(&mut written.own);
@@ -291,13 +371,33 @@ impl Checker<'_, '_> {
         }
         let alias = alias_type(self.cx, def);
         self.used.extend(&alias.imports);
-        match alias.ty {
-            Ty::Adt(adt, args) => {
-                if !written.own.is_empty() {
-                    let name = self.name_of_def(def);
-                    self.wrong_arguments(span, name.as_str(), 0, written.own.len());
-                }
-                written.own = args.as_slice().to_vec();
+        let generics = generics_of(self.cx, def);
+        let given = written.own.len();
+        let total = generics.params.len();
+        let required = generics
+            .params
+            .iter()
+            .filter(|p| p.default.is_none())
+            .count();
+        let mut args = std::mem::take(&mut written.own);
+        if given != 0 && (given < required || given > total) {
+            let takes = if given > total { total } else { required };
+            let name = self.name_of_def(def);
+            self.wrong_arguments(span, name.as_str(), takes, given);
+            args.clear();
+        }
+        // Arguments that are not written are inferred from the value.
+        if args.is_empty() {
+            args = (0..total).map(|_| self.table.fresh(VarKind::Any)).collect();
+        }
+        for at in args.len()..total {
+            let default = default_at(self.cx, def, at).substitute(&args);
+            args.push(self.normalize(default, span));
+        }
+        self.register(def, &args, span);
+        match alias.ty.substitute(&args) {
+            Ty::Adt(adt, of) => {
+                written.own = of.as_slice().to_vec();
                 Entity::Def(adt)
             }
             Ty::Error => Entity::Error,
@@ -306,10 +406,10 @@ impl Checker<'_, '_> {
     }
 
     /// A struct or enum at the arguments of an instance.
-    pub(super) fn adt_at(&mut self, def: DefId, args: &[Ty]) -> Option<AdtSig> {
+    pub(super) fn adt_at(&mut self, def: DefId, args: &[Ty], span: Span) -> Option<AdtSig> {
         let mut adt = self.adt(def)?;
         for field in adt.variants.iter_mut().flat_map(|v| &mut v.fields) {
-            field.ty = field.ty.substitute(args);
+            field.ty = self.normalize(field.ty.substitute(args), span);
         }
         Some(adt)
     }
@@ -319,8 +419,9 @@ impl Checker<'_, '_> {
         def: DefId,
         variant: u32,
         args: &[Ty],
+        span: Span,
     ) -> Option<VariantSig> {
-        self.adt_at(def, args)
+        self.adt_at(def, args, span)
             .map(|adt| adt.variants[variant as usize].clone())
     }
 

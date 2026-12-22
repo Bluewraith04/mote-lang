@@ -1,0 +1,24 @@
+TITLE
+    orphan extend
+
+RULE
+    A conformance is written in the package that declares the trait or the
+    type.
+
+WHY
+    Two packages could give one trait to one type.
+
+WRONG
+        extend Int: Display {}
+
+RIGHT
+        trait Show {}
+
+        extend Int: Show {}
+
+FIXES
+    1. Wrap the type in a struct of this package.
+    2. Declare a trait of this package.
+
+SEE ALSO
+    E3040, E3051

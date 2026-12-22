@@ -1,0 +1,33 @@
+TITLE
+    qualified path: type does not implement the trait
+
+RULE
+    `(T as Trait).Name` is written for a `T` that has `Trait`.
+
+WHY
+    The associated type is the one a conformance gives.
+
+WRONG
+        trait Source {
+            type Item
+        }
+
+        fn take(item: (Int as Source).Item) {}
+
+RIGHT
+        trait Source {
+            type Item
+        }
+
+        extend Int: Source {
+            type Item = Int
+        }
+
+        fn take(item: (Int as Source).Item) {}
+
+FIXES
+    1. Write a conformance for the type.
+    2. Name the type itself.
+
+SEE ALSO
+    E3121

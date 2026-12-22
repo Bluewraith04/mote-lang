@@ -1,0 +1,11 @@
+trait Show {}
+
+struct Point {
+    x: Int
+}
+
+extend Int: Show {}
+
+extend Point: Show {}
+
+fn main() {}

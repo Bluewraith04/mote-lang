@@ -1,0 +1,46 @@
+TITLE
+    associated function needs a type
+
+RULE
+    `Trait.name(..)` of a function without `self` needs the type from its
+    arguments or from the type the result must have.
+
+WHY
+    The compiler does not guess, even when one type has the trait.
+
+WRONG
+        trait Count {
+            fn count() -> Int
+        }
+
+        extend Bool: Count {
+            fn count() -> Int {
+                2
+            }
+        }
+
+        fn main() {
+            let n = Count.count()
+        }
+
+RIGHT
+        trait Count {
+            fn count() -> Int
+        }
+
+        extend Bool: Count {
+            fn count() -> Int {
+                2
+            }
+        }
+
+        fn main() {
+            let n = Bool.count()
+        }
+
+FIXES
+    1. Name the type, as in `Type.name(..)`.
+    2. Write the type of the result.
+
+SEE ALSO
+    E2009

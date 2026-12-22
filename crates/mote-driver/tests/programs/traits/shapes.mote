@@ -1,0 +1,11 @@
+pub trait Area {
+    fn area(self) -> Int
+
+    fn described(self) -> Int {
+        self.area() + 4
+    }
+}
+
+pub trait Named {
+    fn id(self) -> Int
+}

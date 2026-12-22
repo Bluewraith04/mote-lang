@@ -1,0 +1,18 @@
+trait Make {
+    fn make() -> Self
+    fn count() -> Int
+}
+
+extend Int: Make {
+    fn make() -> Int {
+        0
+    }
+
+    fn count() -> Int {
+        1
+    }
+}
+
+fn main() {
+    let n = Make.count() //~ E3061
+}

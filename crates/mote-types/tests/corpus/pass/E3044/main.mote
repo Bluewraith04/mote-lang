@@ -1,0 +1,10 @@
+import self.shapes.Point
+import self.shapes.Area as _
+
+fn main() {
+    let area = Point { x: 1 }.area()
+    if area == 1 {
+        import self.shapes.Named as _
+        let id = Point { x: 2 }.id()
+    }
+}

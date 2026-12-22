@@ -1,0 +1,35 @@
+TITLE
+    member not in trait
+
+RULE
+    A conformance holds only members of its trait.
+
+WHY
+    A member outside the trait could not be called.
+
+WRONG
+        trait Area {}
+
+        extend Int: Area {
+            fn area(self) -> Int {
+                self
+            }
+        }
+
+RIGHT
+        trait Area {
+            fn area(self) -> Int
+        }
+
+        extend Int: Area {
+            fn area(self) -> Int {
+                self
+            }
+        }
+
+FIXES
+    1. Declare the member in the trait.
+    2. Move it to an `extend` block without a trait.
+
+SEE ALSO
+    E3041

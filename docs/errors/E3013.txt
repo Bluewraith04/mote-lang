@@ -1,0 +1,32 @@
+TITLE
+    cycle in associated type projections
+
+RULE
+    Following the associated types a conformance gives ends in a type.
+
+WHY
+    A type that is defined by itself names nothing.
+
+WRONG
+        trait Source {
+            type Item
+        }
+
+        extend Int: Source {
+            type Item = Self.Item
+        }
+
+RIGHT
+        trait Source {
+            type Item
+        }
+
+        extend Int: Source {
+            type Item = Int
+        }
+
+FIXES
+    1. Name a type that does not lead back to the associated type.
+
+SEE ALSO
+    E3033

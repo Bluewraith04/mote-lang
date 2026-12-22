@@ -1,0 +1,13 @@
+trait Show {}
+
+struct Point {
+    x: Int
+}
+
+extend Point: Show {}
+
+fn always() where Point: Show {}
+
+fn main() {
+    always()
+}

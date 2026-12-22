@@ -2,7 +2,7 @@
 
 use mote_base::{Code, FileId, Span, Symbol, intern};
 use mote_db::Cx;
-use mote_db::syntax::{AstId, Item, item_tree, parse_file};
+use mote_db::syntax::{AstId, Item, ast_node, item_tree, parse_file};
 use mote_syntax::ast::Item as AstItem;
 use mote_syntax::ast::*;
 use rustc_hash::FxHashMap;
@@ -22,6 +22,8 @@ struct RawImport {
     name_span: Span,
     /// Whether the name is the one the module's namespace holds.
     bound: bool,
+    /// Written `as _`, which binds no name.
+    anonymous: bool,
 }
 
 #[derive(Clone, Copy)]
@@ -67,6 +69,14 @@ pub fn name_of(file: FileId, node: &impl HasName) -> Option<(Symbol, Span)> {
     Some((intern(token.text()), node_span(file, name.syntax())))
 }
 
+/// The name an import writes after `as`, which may be `_`.
+pub fn alias_of(file: FileId, tree: &ImportTree) -> Option<(Symbol, Span)> {
+    match tree.underscore_token() {
+        Some(token) => Some((intern("_"), crate::report::token_span(file, &token))),
+        None => name_of(file, tree),
+    }
+}
+
 pub fn name_ref(file: FileId, name: &NameRef) -> Option<(Symbol, Span)> {
     Some((intern(name.ident()?.text()), node_span(file, name.syntax())))
 }
@@ -108,6 +118,7 @@ pub fn collect(cx: &Cx<'_>) -> DefMap {
         collector.resolve_import(at);
     }
     collector.check_duplicates();
+    collector.unnamed_traits();
     collector.extends();
     collector.map
 }
@@ -262,8 +273,8 @@ impl Collector<'_, '_> {
             }
             AstItem::TypeItem(t) => {
                 self.declare_def(module, file, t, DefKind::Alias, entry, &[]);
-                self.generics(file, t.generic_params().map(|g| g.syntax().clone()));
             }
+            AstItem::TraitItem(t) => self.declare_trait(module, file, t, entry),
             AstItem::ImportItem(i) => {
                 attributes(file, i).into_iter().for_each(|d| self.emit(d));
                 if let Some(tree) = i.tree() {
@@ -286,7 +297,6 @@ impl Collector<'_, '_> {
                 ast: entry.id,
             }),
             AstItem::ClassItem(c) => not_supported(self, &|| name_of(file, c), "classes"),
-            AstItem::TraitItem(t) => not_supported(self, &|| name_of(file, t), "traits"),
             AstItem::ConstItem(c) => not_supported(self, &|| name_of(file, c), "constants"),
             AstItem::StaticItem(s) => not_supported(self, &|| name_of(file, s), "statics"),
             AstItem::IncludeItem(i) => {
@@ -303,12 +313,6 @@ impl Collector<'_, '_> {
                 None => "`unsafe` functions",
             };
             self.emit(unsupported(span, what));
-        }
-    }
-
-    fn generics(&self, file: FileId, node: Option<mote_syntax::SyntaxNode>) {
-        if let Some(node) = node {
-            self.emit(unsupported(node_span(file, &node), "generics"));
         }
     }
 
@@ -338,9 +342,187 @@ impl Collector<'_, '_> {
             ast: entry.id,
             owner: None,
             methods: Vec::new(),
+            assoc: Vec::new(),
             variants: variants.to_vec(),
         });
         self.declare(module, name, span, Entity::Def(def), vis);
+    }
+
+    fn declare_trait(&mut self, module: usize, file: FileId, t: &TraitItem, entry: &Item) {
+        if let Some(token) = t.unsafe_token() {
+            let span = crate::report::token_span(file, &token);
+            self.emit(unsupported(span, "`unsafe` traits"));
+        }
+        self.declare_def(module, file, t, DefKind::Trait, entry, &[]);
+        let Some((name, _)) = name_of(file, t) else {
+            return;
+        };
+        // A second declaration of the name has no members.
+        let Some(def) = self.map.modules[module]
+            .names
+            .get(&name)
+            .and_then(|b| match b.entity {
+                Entity::Def(def) if self.spans_def(def, entry.id) => Some(def),
+                _ => None,
+            })
+        else {
+            return;
+        };
+        let vis = visibility(t);
+        if let Some(list) = t.members() {
+            self.members(module, file, def, vis, list.members(), &entry.members);
+        }
+    }
+
+    fn spans_def(&self, def: DefId, ast: AstId) -> bool {
+        self.map
+            .index
+            .get(&def)
+            .is_some_and(|&at| self.map.defs[at as usize].ast == ast)
+    }
+
+    /// Declares the members of a trait or a conformance.
+    fn members(
+        &mut self,
+        module: usize,
+        file: FileId,
+        owner: DefId,
+        vis: Vis,
+        members: impl Iterator<Item = Member>,
+        entries: &[Item],
+    ) {
+        let conformance = self
+            .map
+            .index
+            .get(&owner)
+            .is_some_and(|&at| self.map.defs[at as usize].kind == DefKind::Extend);
+        let mut listed = entries.iter();
+        for member in members {
+            let Some(entry) = listed.find(|i| i.kind == member.syntax().kind()) else {
+                continue;
+            };
+            let (kind, found, public) = match &member {
+                Member::FnItem(f) => {
+                    self.function_qualifiers(file, f);
+                    attributes(file, f).into_iter().for_each(|d| self.emit(d));
+                    (DefKind::Function, name_of(file, f), f.visibility())
+                }
+                Member::AssocConst(c) => {
+                    attributes(file, c).into_iter().for_each(|d| self.emit(d));
+                    self.literal_value(file, c);
+                    (DefKind::Const, name_of(file, c), c.visibility())
+                }
+                Member::AssocType(t) => {
+                    attributes(file, t).into_iter().for_each(|d| self.emit(d));
+                    (DefKind::AssocType, name_of(file, t), t.visibility())
+                }
+            };
+            let Some((name, span)) = found else {
+                continue;
+            };
+            if conformance && let Some(public) = public {
+                self.emit(error(
+                    Code::E3045,
+                    node_span(file, public.syntax()),
+                    "a member of a conformance takes no visibility",
+                    "Members of a conformance are as visible as the trait.",
+                    "remove `pub`",
+                ));
+            }
+            self.member(module, owner, kind, (name, span), vis, entry.id);
+        }
+    }
+
+    /// Adds one member to its owner, whose members have different names.
+    fn member(
+        &mut self,
+        module: usize,
+        owner: DefId,
+        kind: DefKind,
+        (name, span): (Symbol, Span),
+        vis: Vis,
+        ast: AstId,
+    ) {
+        let def = self.def_id(owner, kind, name);
+        let at = self.map.index[&owner] as usize;
+        let data = &self.map.defs[at];
+        let taken = data.variants.contains(&name)
+            || data.assoc.iter().any(|(n, _)| *n == name)
+            || data.methods.iter().any(|(n, _)| *n == name)
+                // Inherent blocks may share a function name.
+                && (kind != DefKind::Function || matches!(data.kind, DefKind::Trait | DefKind::Extend));
+        if taken {
+            let what = match data.kind {
+                DefKind::Trait => "trait",
+                DefKind::Extend => "conformance",
+                _ => "type",
+            };
+            self.emit(error(
+                Code::E1003,
+                span,
+                format!("`{name}` is declared twice in one {what}"),
+                "The members and variants of a type share a namespace.",
+                "rename one of the two",
+            ));
+        } else if kind == DefKind::Function {
+            self.map.defs[at].methods.push((name, def));
+        } else {
+            self.map.defs[at].assoc.push((name, def));
+        }
+        self.define(DefData {
+            def,
+            kind,
+            name,
+            module,
+            vis,
+            ast,
+            owner: Some(owner),
+            methods: Vec::new(),
+            assoc: Vec::new(),
+            variants: Vec::new(),
+        });
+    }
+
+    /// The value of an associated constant is a literal.
+    fn literal_value(&mut self, file: FileId, c: &AssocConst) {
+        let Some(value) = c.value() else {
+            return;
+        };
+        let literal = match &value {
+            Expr::Literal(_) => true,
+            Expr::PrefixExpr(negated) => matches!(negated.operand(), Some(Expr::Literal(_))),
+            _ => false,
+        };
+        if !literal {
+            let span = node_span(file, value.syntax());
+            self.emit(unsupported(span, "constants that are not literals"));
+        }
+    }
+
+    /// The traits imported as `_`.
+    fn unnamed_traits(&mut self) {
+        for at in 0..self.imports.len() {
+            let data = self.imports[at].data;
+            if !self.imports[at].anonymous {
+                continue;
+            }
+            let State::Done(entity) = self.states[at] else {
+                continue;
+            };
+            match entity {
+                Entity::Def(def) if self.map.def(def).is_some_and(|d| d.kind == DefKind::Trait) => {
+                    self.map.unnamed.push((data.module, def, at as u32));
+                }
+                Entity::Error | Entity::Unsupported => {}
+                _ => self.emit(error(
+                    Code::E1002,
+                    self.imports[at].name_span,
+                    "name is not a trait, expected a trait",
+                    "`as _` brings the methods of a trait into scope.",
+                    "give the import a name",
+                )),
+            }
+        }
     }
 
     fn import_tree(
@@ -362,23 +544,20 @@ impl Collector<'_, '_> {
                 }
             }
             None => {
-                let alias = name_of(file, tree);
+                let alias = alias_of(file, tree);
                 if let Some(&(last, last_span)) = prefix.last() {
                     let (name, name_span) = alias.unwrap_or((last, last_span));
-                    if name.as_str() == "_" {
-                        self.emit(unsupported(name_span, "imports of traits"));
-                    } else {
-                        self.imports.push(RawImport {
-                            data: ImportData {
-                                name,
-                                leaf: *leaf,
-                                ..base
-                            },
-                            path: prefix.clone(),
-                            name_span,
-                            bound: false,
-                        });
-                    }
+                    self.imports.push(RawImport {
+                        data: ImportData {
+                            name,
+                            leaf: *leaf,
+                            ..base
+                        },
+                        path: prefix.clone(),
+                        name_span,
+                        bound: false,
+                        anonymous: name.as_str() == "_",
+                    });
                     *leaf += 1;
                 }
             }
@@ -395,6 +574,9 @@ impl Collector<'_, '_> {
             let taken = self.map.modules[module].names.get(&name).copied();
             let index = self.map.imports.len() as u32;
             self.map.imports.push(self.imports[at].data);
+            if self.imports[at].anonymous {
+                continue;
+            }
             match taken {
                 None => {
                     self.imports[at].bound = true;
@@ -699,69 +881,87 @@ impl Collector<'_, '_> {
         self.emit(diag);
     }
 
-    /// The type an `extend` block names, following aliases.
+    /// The struct or enum an inherent `extend` block names, following aliases.
     fn extended(&mut self, module: usize, file: FileId, ty: &Type) -> Option<DefId> {
         let span = node_span(file, ty.syntax());
-        let Type::PathType(path) = ty else {
-            self.emit(unsupported(span, "`extend` of a built-in type"));
-            return None;
-        };
-        let segments: Vec<Symbol> = path
-            .segments()
-            .filter_map(|s| Some(name_ref(file, &s.name()?)?.0))
-            .collect();
-        let mut through = Vec::new();
-        let resolved = self
-            .map
-            .resolve(module, &segments, &mut |import| through.push(import));
-        self.map.used.append(&mut through);
-        match resolved {
-            Ok(Binding {
-                entity: Entity::Def(def),
-                ..
-            }) => {
-                let data = self.map.def(def)?;
-                match data.kind {
-                    DefKind::Struct | DefKind::Enum => Some(def),
-                    DefKind::Alias => {
-                        self.emit(unsupported(span, "`extend` through a type alias"));
-                        None
-                    }
-                    _ => {
-                        self.emit(error(
-                            Code::E1002,
-                            span,
-                            format!("name is a {}, expected a type", data.kind.describe()),
-                            "`extend` adds functions to a type.",
-                            "name a struct or an enum",
-                        ));
-                        None
-                    }
+        let (mut module, mut ty) = (module, ty.clone());
+        // Aliases that were followed, so that a cycle ends.
+        let mut seen = Vec::new();
+        loop {
+            let Type::PathType(path) = &ty else {
+                self.foreign_extend(span);
+                return None;
+            };
+            let segments: Vec<Symbol> = path
+                .segments()
+                .filter_map(|s| Some(name_ref(file, &s.name()?)?.0))
+                .collect();
+            let mut through = Vec::new();
+            let resolved = self
+                .map
+                .resolve(module, &segments, &mut |import| through.push(import));
+            self.map.used.append(&mut through);
+            let def = match resolved {
+                Ok(Binding {
+                    entity: Entity::Def(def),
+                    ..
+                }) => def,
+                Ok(Binding {
+                    entity: Entity::Primitive(_),
+                    ..
+                }) => {
+                    self.foreign_extend(span);
+                    return None;
+                }
+                Ok(Binding {
+                    entity: Entity::Error | Entity::Unsupported,
+                    ..
+                })
+                | Err((_, PathError::Silent)) => return None,
+                _ => {
+                    self.emit(error(
+                        Code::E1001,
+                        span,
+                        "cannot find this type",
+                        "`extend` adds functions to a type.",
+                        "declare the type or import it",
+                    ));
+                    return None;
+                }
+            };
+            let data = self.map.def(def)?;
+            match data.kind {
+                DefKind::Struct | DefKind::Enum => return Some(def),
+                DefKind::Alias if !seen.contains(&def) => {
+                    seen.push(def);
+                    module = data.module;
+                    let item = ast_node(self.cx, data.ast).and_then(TypeItem::cast)?;
+                    ty = item.ty()?;
+                }
+                // The cycle is reported where the alias is declared.
+                DefKind::Alias => return None,
+                kind => {
+                    self.emit(error(
+                        Code::E1002,
+                        span,
+                        format!("name is a {}, expected a type", kind.describe()),
+                        "`extend` adds functions to a type.",
+                        "name a struct or an enum",
+                    ));
+                    return None;
                 }
             }
-            Ok(Binding {
-                entity: Entity::Primitive(_),
-                ..
-            }) => {
-                self.emit(unsupported(span, "`extend` of a built-in type"));
-                None
-            }
-            Ok(Binding {
-                entity: Entity::Error | Entity::Unsupported,
-                ..
-            })
-            | Err((_, PathError::Silent)) => None,
-            _ => {
-                self.emit(error(
-                    Code::E1001,
-                    span,
-                    "cannot find this type",
-                    "`extend` adds functions to a type.",
-                    "declare the type or import it",
-                ));
-                None
-            }
         }
+    }
+
+    fn foreign_extend(&mut self, span: Span) {
+        self.emit(error(
+            Code::E3040,
+            span,
+            "only the package that declares a type adds functions to it",
+            "An `extend` block without a trait is for a type of this package.",
+            "declare a trait and implement it for the type",
+        ));
     }
 
     fn extends(&mut self) {
@@ -780,71 +980,77 @@ impl Collector<'_, '_> {
                 let span = crate::report::token_span(file, &token);
                 self.emit(unsupported(span, "`unsafe` blocks of functions"));
             }
-            if let Some(conformance) = item.trait_type() {
-                let span = node_span(file, conformance.syntax());
-                self.emit(unsupported(span, "traits"));
+            let listed = item.members().into_iter().flat_map(|l| l.members());
+            if item.trait_type().is_some() {
+                let parent = self.map.modules[module].def;
+                let name = intern("extend");
+                let def = self.def_id(parent, DefKind::Extend, name);
+                self.define(DefData {
+                    def,
+                    kind: DefKind::Extend,
+                    name,
+                    module,
+                    vis: Vis::Public,
+                    ast,
+                    owner: None,
+                    methods: Vec::new(),
+                    assoc: Vec::new(),
+                    variants: Vec::new(),
+                });
+                self.members(module, file, def, Vis::Private, listed, &members);
                 continue;
             }
             let Some(ty) = item.self_type() else {
                 continue;
             };
+            if self.names_parameter(&item, &ty) {
+                self.foreign_extend(node_span(file, ty.syntax()));
+                continue;
+            }
             let Some(owner) = self.extended(module, file, &ty) else {
                 continue;
             };
             self.map.extends.push((module, ast));
-            let Some(list) = item.members() else {
-                continue;
-            };
-            let mut listed = members.iter();
-            for member in list.members() {
-                let Some(entry) = listed.find(|i| i.kind == member.syntax().kind()) else {
+            let mut entries = members.iter();
+            for member in listed {
+                let Some(entry) = entries.find(|i| i.kind == member.syntax().kind()) else {
                     continue;
                 };
-                match member {
-                    Member::FnItem(f) => self.method(module, file, owner, &f, entry),
+                let (kind, found, vis) = match &member {
+                    Member::FnItem(f) => {
+                        self.function_qualifiers(file, f);
+                        attributes(file, f).into_iter().for_each(|d| self.emit(d));
+                        (DefKind::Function, name_of(file, f), visibility(f))
+                    }
                     Member::AssocConst(c) => {
-                        let span = node_span(file, c.syntax());
-                        self.emit(unsupported(span, "constants"));
+                        attributes(file, c).into_iter().for_each(|d| self.emit(d));
+                        self.literal_value(file, c);
+                        (DefKind::Const, name_of(file, c), visibility(c))
                     }
+                    // A type with a name of its own is an alias the type owns.
                     Member::AssocType(t) => {
-                        let span = node_span(file, t.syntax());
-                        self.emit(unsupported(span, "associated types"));
+                        attributes(file, t).into_iter().for_each(|d| self.emit(d));
+                        (DefKind::Alias, name_of(file, t), visibility(t))
                     }
+                };
+                if let Some(found) = found {
+                    self.member(module, owner, kind, found, vis, entry.id);
                 }
             }
         }
     }
 
-    fn method(&mut self, module: usize, file: FileId, owner: DefId, f: &FnItem, entry: &Item) {
-        self.function_qualifiers(file, f);
-        attributes(file, f).into_iter().for_each(|d| self.emit(d));
-        let Some((name, span)) = name_of(file, f) else {
-            return;
+    /// Whether the extended type is one of the block's own parameters.
+    fn names_parameter(&self, item: &ExtendItem, ty: &Type) -> bool {
+        let Type::PathType(path) = ty else {
+            return false;
         };
-        let def = self.def_id(owner, DefKind::Function, name);
-        let at = self.map.index[&owner] as usize;
-        let data = &self.map.defs[at];
-        if data.variants.contains(&name) {
-            self.emit(error(
-                Code::E1003,
-                span,
-                format!("`{name}` is declared twice in one type"),
-                "The functions and variants of a type share a namespace.",
-                "rename one of the two",
-            ));
-        } else {
-            self.map.defs[at].methods.push((name, def));
-        }
-        self.define(DefData {
-            def,
-            kind: DefKind::Function,
-            name,
-            module,
-            vis: visibility(f),
-            ast: entry.id,
-            owner: Some(owner),
-            methods: Vec::new(),
-            variants: Vec::new(),
-        });
+        let Some(written) = path.segments().next().and_then(|s| s.name()?.ident()) else {
+            return false;
+        };
+        let params = item.generic_params().into_iter().flat_map(|l| l.params());
+        params
+            .filter_map(|p| p.name()?.ident())
+            .any(|name| name.text() == written.text())
     }
 }

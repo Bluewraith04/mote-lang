@@ -22,7 +22,7 @@ RIGHT
         }
 
         fn main() {
-            first<Int>(1)
+            let one = first<Int>(1)
         }
 
 FIXES
