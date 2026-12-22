@@ -9,7 +9,7 @@ use mote_syntax::ast::{self, *};
 use rustc_hash::FxHashSet;
 
 use crate::collect::name_of;
-use crate::defs::{DefMap, def_map};
+use crate::defs::{DefMap, Entity, def_map};
 use crate::infer::{InferTable, VarKind};
 use crate::lower::TypeScope;
 use crate::report::{error, node_span, unsupported};
@@ -21,7 +21,28 @@ use crate::ty::{DefId, DefKind, Ty, TyList};
 pub struct GenericParam {
     pub name: Symbol,
     /// What an omitted argument in a type stands for.
-    pub default: Option<Ty>,
+    pub default: Option<Written>,
+}
+
+/// A default of a type parameter.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Written {
+    Type(Ty),
+    /// One that names an associated type, which [`default_at`] reads once the
+    /// bounds of the item are known.
+    Associated,
+}
+
+impl StableHash for Written {
+    fn stable_hash(&self, hasher: &mut StableHasher) {
+        match self {
+            Written::Type(ty) => {
+                hasher.write_u32(0);
+                ty.stable_hash(hasher);
+            }
+            Written::Associated => hasher.write_u32(1),
+        }
+    }
 }
 
 /// The type parameters an item is declared with.
@@ -58,6 +79,8 @@ pub(crate) struct Site<'a, 'db> {
     pub file: FileId,
     pub imports: &'a mut Vec<u32>,
     pub diags: &'a mut Vec<Diag>,
+    /// Whether the list being read is that of a member of a trait.
+    pub trait_member: bool,
 }
 
 impl<'db> Site<'_, 'db> {
@@ -104,18 +127,22 @@ impl<'db> Site<'_, 'db> {
                 ));
             }
             let default = param.default().map(|written| {
-                if names_associated(self.file, &written, params) {
+                let projects = names_associated(self.file, &written, params);
+                if self.trait_member && (projects || self.names_inherent(&written)) {
                     self.diags.push(error(
                         Code::E3031,
                         node_span(self.file, written.syntax()),
                         format!("the default of `{name}` names an associated type"),
-                        "A default is a type that exists without a conformance.",
+                        "A trait member has no default that names an associated type.",
                         "name a type or remove the default",
                     ));
-                    return Ty::Error;
+                    return Written::Type(Ty::Error);
+                }
+                if projects {
+                    return Written::Associated;
                 }
                 let before = params.clone();
-                self.scope(&before).lower(&written)
+                Written::Type(self.scope(&before).lower(&written))
             });
             if default.is_none() && params[first..].iter().any(|p| p.default.is_some()) {
                 self.diags.push(error(
@@ -128,6 +155,21 @@ impl<'db> Site<'_, 'db> {
             }
             params.push(GenericParam { name, default });
         }
+    }
+
+    /// Whether a written type names an associated type of an inherent block.
+    fn names_inherent(&self, written: &ast::Type) -> bool {
+        paths(written).any(|path| {
+            let segments: Vec<Symbol> = path
+                .segments()
+                .filter_map(|s| segment_name(self.file, &s))
+                .collect();
+            let Ok(binding) = self.map.resolve(self.module, &segments, &mut |_| {}) else {
+                return false;
+            };
+            matches!(binding.entity, Entity::Def(def)
+                if self.map.def(def).is_some_and(|d| d.kind == DefKind::Alias && d.owner.is_some()))
+        })
     }
 
     /// The parameters of an `extend` block and the type it extends.
@@ -174,18 +216,124 @@ impl<'db> Site<'_, 'db> {
     }
 }
 
-/// Whether a written type is `Self.Name`, `T.Name` or `(T as Trait).Name`.
+/// The paths a written type is made of.
+fn paths(written: &ast::Type) -> impl Iterator<Item = ast::PathType> {
+    written
+        .syntax()
+        .descendants()
+        .filter_map(ast::PathType::cast)
+}
+
+/// Whether a written type has `Self.Name`, `T.Name` or `(T as Trait).Name` in
+/// it.
 fn names_associated(file: FileId, written: &ast::Type, params: &[GenericParam]) -> bool {
-    match written {
-        ast::Type::QualPathType(_) => true,
-        ast::Type::PathType(path) => {
+    let mut nodes = written.syntax().descendants();
+    nodes.any(|n| ast::QualPathType::cast(n).is_some())
+        || paths(written).any(|path| {
             let mut segments = path.segments().filter_map(|s| segment_name(file, &s));
             let (Some(first), Some(_)) = (segments.next(), segments.next()) else {
                 return false;
             };
             first.as_str() == "Self" || params.iter().any(|p| p.name == first)
+        })
+}
+
+/// A default that names an associated type, and the imports it went through.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Projected {
+    pub ty: Ty,
+    pub imports: Vec<u32>,
+}
+
+impl StableHash for Projected {
+    fn stable_hash(&self, hasher: &mut StableHasher) {
+        self.ty.stable_hash(hasher);
+        self.imports.stable_hash(hasher);
+    }
+}
+
+fn projected_cycle(cx: &Cx<'_>, key: (DefId, u32), participants: &[Participant]) -> Projected {
+    // One member of the cycle reports it.
+    let first = participants
+        .iter()
+        .filter_map(|p| p.key::<ProjectedDefault>())
+        .min();
+    if first == Some(key) {
+        report_default_cycle(cx, key.0);
+    }
+    Projected {
+        ty: Ty::Error,
+        imports: Vec::new(),
+    }
+}
+
+query! {
+    /// The default of the parameter at an index, one that names an associated
+    /// type.
+    pub struct ProjectedDefault as fn projected_default(cx, key: (DefId, u32)) -> Projected,
+    recover = projected_cycle
+    {
+        compute_projected(cx, key.0, key.1 as usize)
+    }
+}
+
+fn compute_projected(cx: &Cx<'_>, def: DefId, at: usize) -> Projected {
+    let map = def_map(cx, ());
+    let generics = generics_of(cx, def);
+    let (mut imports, mut diags) = (Vec::new(), Vec::new());
+    let written = declaration(cx, &map, def).and_then(|(file, node)| {
+        // `Self` of a trait comes before the list of the trait.
+        let listed = match map.def(def)?.kind {
+            DefKind::Trait => at.checked_sub(1)?,
+            _ => at.checked_sub(generics.inherited)?,
+        };
+        let list = node.children().find_map(ast::GenericParamList::cast)?;
+        let param = list.params().nth(listed)?;
+        Some((file, param.default()?))
+    });
+    let ty = match (written, map.def(def)) {
+        (Some((file, written)), Some(data)) => TypeScope {
+            cx,
+            map: &map,
+            module: data.module,
+            file,
+            context: Some(def),
+            self_ty: generics.self_ty,
+            params: &generics.params[..at],
+            used: &mut imports,
+            diags: &mut diags,
+            projecting: 0,
         }
-        _ => false,
+        .lower(&written),
+        _ => Ty::Error,
+    };
+    crate::sig::emit_all(cx, diags);
+    Projected { ty, imports }
+}
+
+/// The type an omitted argument of the parameter at `at` stands for, over the
+/// parameters before it.
+pub(crate) fn default_at(cx: &Cx<'_>, def: DefId, at: usize) -> Ty {
+    match generics_of(cx, def).params.get(at).and_then(|p| p.default) {
+        Some(Written::Type(ty)) => ty,
+        Some(Written::Associated) => projected_default(cx, (def, at as u32)).ty,
+        None => Ty::Error,
+    }
+}
+
+fn report_default_cycle(cx: &Cx<'_>, def: DefId) {
+    let map = def_map(cx, ());
+    if let Some(span) = name_span(cx, &map, def) {
+        crate::sig::emit_all(
+            cx,
+            vec![error(
+                Code::E2085,
+                span,
+                "this default refers to itself",
+                "A default is a type that exists without the item it belongs to.",
+                "name another type",
+            )],
+        );
     }
 }
 
@@ -287,6 +435,10 @@ fn compute(cx: &Cx<'_>, def: DefId) -> Generics {
         file,
         imports: &mut imports,
         diags: &mut diags,
+        trait_member: data
+            .owner
+            .and_then(|o| map.def(o))
+            .is_some_and(|o| o.kind == DefKind::Trait),
     };
     if data.owner.is_some()
         && let Some(item) = enclosing_extend(&node)
@@ -300,6 +452,7 @@ fn compute(cx: &Cx<'_>, def: DefId) -> Generics {
             file,
             imports: &mut *site.imports,
             diags: &mut unused,
+            trait_member: false,
         };
         (params, self_ty) = header.extend_header(&item);
         inherited = params.len();
@@ -316,6 +469,7 @@ fn compute(cx: &Cx<'_>, def: DefId) -> Generics {
             file,
             imports: &mut *site.imports,
             diags: &mut unused,
+            trait_member: false,
         };
         header.declare(item.generic_params(), &mut params);
         inherited = params.len();
@@ -378,19 +532,7 @@ fn default_cycle(cx: &Cx<'_>, key: DefId, participants: &[Participant]) -> Arc<G
         .filter_map(|p| p.key::<GenericsOf>())
         .min();
     if first == Some(key) {
-        let map = def_map(cx, ());
-        if let Some(span) = name_span(cx, &map, key) {
-            crate::sig::emit_all(
-                cx,
-                vec![error(
-                    Code::E2085,
-                    span,
-                    "this default refers to itself",
-                    "A default is a type that exists without the item it belongs to.",
-                    "name another type",
-                )],
-            );
-        }
+        report_default_cycle(cx, key);
     }
     Arc::default()
 }

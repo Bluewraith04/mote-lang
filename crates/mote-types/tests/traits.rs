@@ -40,6 +40,35 @@ fn main() {}
 }
 
 #[test]
+fn a_struct_may_default_to_an_associated_type() {
+    let program = "trait Source {
+    type Item
+}
+struct Numbers {}
+extend Numbers: Source {
+    type Item = Int
+}
+struct Holder<S: Source, T = S.Item> { source: S, value: T }
+fn value(h: Holder<Numbers>) -> Int { h.value }
+fn main() {
+    let a: Holder<Numbers> = Holder { source: Numbers {}, value: true }
+}
+";
+    assert_eq!(reports(program), one(11, "E2001"));
+}
+
+#[test]
+fn a_default_that_needs_itself_is_refused() {
+    let program = "trait Source {
+    type Item
+}
+struct Loop<S: Source, T = (Loop<S> as Source).Item> { value: T }
+fn main() {}
+";
+    assert_eq!(reports(program), one(4, "E2085"));
+}
+
+#[test]
 fn a_number_without_a_type_takes_its_default_to_be_called() {
     let program = "trait Show {
     fn show(self) -> Int

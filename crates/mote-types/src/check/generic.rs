@@ -6,7 +6,7 @@ use mote_syntax::ast::{self, AstNode};
 use super::Checker;
 use super::method::Member;
 use crate::defs::{Entity, PathError, nearest};
-use crate::generics::{Generics, generics_of, headers_unify, is_specialised};
+use crate::generics::{Generics, default_at, generics_of, headers_unify, is_specialised};
 use crate::infer::VarKind;
 use crate::lower::TypeScope;
 use crate::sig::{AdtSig, VariantSig, alias_type};
@@ -390,9 +390,9 @@ impl Checker<'_, '_> {
         if args.is_empty() {
             args = (0..total).map(|_| self.table.fresh(VarKind::Any)).collect();
         }
-        for param in &generics.params[args.len()..] {
-            let default = param.default.unwrap_or(Ty::Error);
-            args.push(default.substitute(&args));
+        for at in args.len()..total {
+            let default = default_at(self.cx, def, at).substitute(&args);
+            args.push(self.normalize(default, span));
         }
         self.register(def, &args, span);
         match alias.ty.substitute(&args) {

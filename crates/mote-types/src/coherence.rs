@@ -6,7 +6,7 @@ use mote_db::Cx;
 use mote_syntax::ast::{self, AstNode, HasBody};
 
 use crate::defs::{DefData, DefMap, Entity};
-use crate::generics::{generics_of, mentions};
+use crate::generics::{default_at, generics_of, mentions};
 use crate::infer::{InferTable, VarKind};
 use crate::lower::TypeScope;
 use crate::report::{error, node_span, warning};
@@ -23,6 +23,10 @@ pub(crate) fn check(cx: &Cx<'_>, map: &DefMap) {
     let mut diags = Vec::new();
     for data in &map.defs {
         alias_bounds(cx, map, data, &mut diags);
+        // A default is checked whether or not an argument is ever omitted.
+        for at in 0..generics_of(cx, data.def).params.len() {
+            default_at(cx, data.def, at);
+        }
         match data.kind {
             DefKind::Trait => trait_item(cx, map, data, &mut diags),
             DefKind::Extend => members(cx, map, data, &mut diags),
@@ -115,11 +119,11 @@ fn alias_bounds(cx: &Cx<'_>, map: &DefMap, data: &DefData, diags: &mut Vec<Diag>
         if args.len() > params.len() {
             continue;
         }
-        for param in &params[args.len()..] {
-            let Some(default) = param.default else {
+        for (at, param) in params.iter().enumerate().skip(args.len()) {
+            if param.default.is_none() {
                 break;
-            };
-            args.push(default.substitute(&args));
+            }
+            args.push(default_at(cx, alias, at).substitute(&args));
         }
         if args.len() < params.len() {
             continue;

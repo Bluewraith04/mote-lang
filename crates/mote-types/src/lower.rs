@@ -7,7 +7,7 @@ use mote_syntax::ast::{self, *};
 
 use crate::collect::name_ref;
 use crate::defs::{DefMap, Entity, PathError};
-use crate::generics::{GenericParam, generics_of, inherent_args};
+use crate::generics::{GenericParam, default_at, generics_of, inherent_args};
 use crate::report::{error, first_token, node_span, unsupported};
 use crate::sig::alias_type;
 use crate::traits::{
@@ -133,9 +133,8 @@ impl TypeScope<'_, '_> {
             return None;
         }
         let mut args = written;
-        for param in &generics.params[args.len()..] {
-            let default = param.default.unwrap_or(Ty::Error);
-            args.push(default.substitute(&args));
+        for at in args.len()..total {
+            args.push(default_at(self.cx, def, at).substitute(&args));
         }
         Some(args)
     }
@@ -521,9 +520,9 @@ impl TypeScope<'_, '_> {
         }
         let mut args = vec![subject];
         args.extend(&written);
-        for param in &params[written.len()..] {
-            let default = param.default.unwrap_or(Ty::Error);
-            args.push(default.substitute(&args));
+        // `Self` comes before the parameters that are written.
+        for at in written.len() + 1..=params.len() {
+            args.push(default_at(self.cx, def, at).substitute(&args));
         }
         let mut predicate = Predicate::new(def, &args);
         for binding in list.iter().flat_map(|l| l.bindings()) {

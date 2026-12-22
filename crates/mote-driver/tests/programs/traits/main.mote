@@ -149,6 +149,11 @@ fn deepest<H: Holds>(holder: H) -> H.Inner.Item {
 
 type Both<T> = Wrapper<Wrapper<T>>
 
+struct Kept<S: Source, T = S.Item> {
+    source: S
+    item: T
+}
+
 struct Cell<T> { value: T }
 
 extend<T: Copyable> Cell<T> {
@@ -247,6 +252,9 @@ fn main() {
     let read: Cell<Int>.Value = Cell { value: 5 }.read()
     check(read == 5, 27)
     check(3.squared() == 9, 28)
+
+    let kept: Kept<Constant> = Kept { source: Constant { value: 4 }, item: 4 }
+    check(kept.item == kept.source.item(), 29)
 
     let written = sys.write(1, "traits ok\n")
     sys.exit(0)

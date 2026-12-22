@@ -9,7 +9,7 @@ use rustc_hash::{FxHashMap, FxHashSet};
 
 use crate::collect::{alias_of, name_ref};
 use crate::defs::{DefMap, Entity, Vis, def_map};
-use crate::generics::{Site, generics_of, headers_unify};
+use crate::generics::{Site, Written, generics_of, headers_unify, projected_default};
 use crate::report::{error, warning};
 use crate::sig::{alias_type, emit_all, item_signature, name_span};
 use crate::traits::{conformance, predicates_of};
@@ -183,6 +183,7 @@ fn extend_headers(cx: &Cx<'_>, map: &DefMap) -> Vec<u32> {
             file: map.modules[module].file,
             imports: &mut imports,
             diags: &mut diags,
+            trait_member: false,
         }
         .extend_header(&item);
     }
@@ -223,6 +224,11 @@ fn leaf_span(
 fn unused_imports(cx: &Cx<'_>, map: &DefMap, extends: Vec<u32>) {
     let mut used: FxHashSet<u32> = map.used.iter().copied().collect();
     for data in &map.defs {
+        for (at, param) in generics_of(cx, data.def).params.iter().enumerate() {
+            if param.default == Some(Written::Associated) {
+                used.extend(projected_default(cx, (data.def, at as u32)).imports);
+            }
+        }
         match data.kind {
             DefKind::Alias => used.extend(alias_type(cx, data.def).imports),
             DefKind::Struct | DefKind::Enum => {
