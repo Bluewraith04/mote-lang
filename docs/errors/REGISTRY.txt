@@ -510,9 +510,9 @@ W0001 | warning | syntax | warning promoted to error (--deny-warnings) | active 
 W0020 | warning | syntax | mixed-script identifier | active | - | - | - | -
 W0021 | warning | syntax | leading zero in decimal literal | active | - | - | - | -
 W0030 | warning | syntax | "a < b > (c)" parsed as generic call | active | - | - | - | -
-W0040 | warning | syntax | statement is a lone unary operand (dangling-operand) | active | - | - | - | -
+W0040 | warning | syntax | statement is a lone unary operand (dangling-operand) | active | - | dangling-operand | suspicious | warn
 W0050 | warning | syntax | requested message catalog not found | active | - | - | - | -
-W0310 | warning | syntax | line longer than the width (line-too-long, off by default) | active | - | - | - | -
+W0310 | warning | syntax | line longer than the width (line-too-long, off by default) | active | - | line-too-long | pedantic | allow
 W0311 | warning | syntax | unbalanced "fmt: off/on" comment | active | - | - | - | -
 W0312 | warning | syntax | duplicate import removed (--fix-imports) | active | - | - | - | -
 W1001 | warning | names | duplicate import | active | - | duplicate-import | style | warn
@@ -533,15 +533,15 @@ W2440 | warning | types | duplicate constant element in a set literal | active |
 W2500 | warning | types | unsafe operation has a safe equivalent | active | - | - | - | -
 W2502 | warning | types | manual SIMD tail loop (use the kernel) | active | - | manual-simd-tail | style | warn
 W2503 | warning | types | vector operation scalarized on this target (perf) | active | - | simd-scalarized | perf | allow
-W2504 | warning | types | feature test with identical branches | active | - | - | - | -
+W2504 | warning | types | feature test with identical branches | active | - | unneeded-feature-test | style | warn
 W3001 | warning | generics | bound can never be satisfied | active | - | - | - | -
-W4001 | warning | memory | write after copy of the same buffer in a loop | active | - | - | - | -
+W4001 | warning | memory | write after copy of the same buffer in a loop | active | - | cow-copy-in-loop | perf | warn
 W4002 | warning | memory | "own" marker on a value that is not used again | active | - | - | - | -
 W4200 | warning | memory | unsafe block without SAFETY comment (undocumented-unsafe) | active | - | undocumented-unsafe | pedantic | allow
-W4201 | warning | memory | pub unsafe fn without "# Safety" (missing-safety-doc) | active | - | - | - | -
-W4202 | warning | memory | unsafe block with no unsafe operation (unused-unsafe) | active | - | - | - | -
-W5001 | warning | effects | long loop without a yield point (long-loop-no-yield) | active | - | - | - | -
-W5002 | warning | effects | long critical section (long-critical-section) | active | - | - | - | -
+W4201 | warning | memory | pub unsafe fn without "# Safety" (missing-safety-doc) | active | - | missing-safety-doc | style | warn
+W4202 | warning | memory | unsafe block with no unsafe operation (unused-unsafe) | active | - | unused-unsafe | suspicious | warn
+W5001 | warning | effects | long loop without a yield point (long-loop-no-yield) | active | - | long-loop-no-yield | suspicious | warn
+W5002 | warning | effects | long critical section (long-critical-section) | active | - | long-critical-section | perf | warn
 W5101 | warning | effects | value of a @must_use type discarded | active | - | - | - | -
 W5102 | warning | effects | "unwrap" or "expect" in a function returning Result | active | - | unwrap-in-fallible | pedantic | allow
 W5103 | warning | effects | assert with a side effect in debug_assert | active | - | - | - | -
@@ -565,7 +565,7 @@ W8700 | warning | tooling | file too large to analyze | active | - | - | - | -
 W8701 | warning | tooling | evaluation skipped in the editor (limit) | active | - | - | - | -
 W8702 | warning | tooling | file is not part of the module tree | active | - | - | - | -
 W8703 | warning | tooling | dependencies are not available offline | active | - | - | - | -
-W8750 | warning | tooling | this operation always faults (lint always-faults) | active | - | - | - | -
+W8750 | warning | tooling | this operation always faults (lint always-faults) | active | - | always-faults | correctness | warn
 W8751 | warning | tooling | "@inline(always)" on a recursive function | active | - | - | - | -
 W8755 | warning | tooling | use of a deprecated std item | active | - | - | - | -
 W8782 | warning | tooling | documentation link does not resolve | active | - | - | - | -

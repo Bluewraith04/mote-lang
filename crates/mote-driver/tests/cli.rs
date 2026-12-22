@@ -152,6 +152,28 @@ fn a_warning_does_not_fail_check_unless_denied() {
 }
 
 #[test]
+fn a_syntax_lint_is_set_by_its_name_and_by_its_group() {
+    let file = text(&program("warning_operand")).to_string();
+    let warned = run("cli-operand", &["check", &file]);
+    assert_eq!(warned.status, Some(0), "{}", warned.stderr);
+    assert!(warned.stderr.contains("W0040"), "{}", warned.stderr);
+    for (index, lint) in ["dangling-operand", "suspicious"].iter().enumerate() {
+        let allow = format!("--allow={lint}");
+        let allowed = run(
+            &format!("cli-operand-allow-{index}"),
+            &["check", &allow, &file],
+        );
+        assert!(!allowed.stderr.contains("W0040"), "{}", allowed.stderr);
+        let deny = format!("--deny={lint}");
+        let denied = run(
+            &format!("cli-operand-deny-{index}"),
+            &["check", &deny, &file],
+        );
+        assert_eq!(denied.status, Some(1), "{}", denied.stderr);
+    }
+}
+
+#[test]
 fn quiet_hides_the_warnings() {
     let file = text(&program("warning_unused")).to_string();
     let ran = run("cli-quiet-warn", &["check", "-q", &file]);
