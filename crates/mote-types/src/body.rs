@@ -8,7 +8,7 @@ use std::sync::Arc;
 use mote_base::{Span, Symbol};
 
 use crate::defs::Builtin;
-use crate::ty::{DefId, Ty};
+use crate::ty::{DefId, Ty, TyList};
 
 /// An index into [`TypedBody::exprs`].
 pub type ExprId = u32;
@@ -73,7 +73,8 @@ pub enum BinaryOp {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Callee {
-    Function(DefId),
+    /// A function and its type arguments.
+    Function(DefId, TyList),
     Builtin(Builtin),
 }
 
@@ -256,5 +257,27 @@ impl TypedBody {
 
     pub fn local(&self, id: LocalId) -> &Local {
         &self.locals[id as usize]
+    }
+
+    /// The body with type parameters replaced by `args`.
+    pub fn substitute(&self, args: &[Ty]) -> TypedBody {
+        let mut body = self.clone();
+        for expr in &mut body.exprs {
+            expr.ty = expr.ty.substitute(args);
+            if let ExprKind::Call {
+                callee: Callee::Function(_, of),
+                ..
+            } = &mut expr.kind
+            {
+                *of = of.substitute(args);
+            }
+        }
+        for pat in &mut body.pats {
+            pat.ty = pat.ty.substitute(args);
+        }
+        for local in &mut body.locals {
+            local.ty = local.ty.substitute(args);
+        }
+        body
     }
 }

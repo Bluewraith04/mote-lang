@@ -1,0 +1,21 @@
+enum Slot<T> {
+    Full(T)
+    Empty
+}
+
+fn value_or<T>(own slot: Slot<T>, own fallback: T) -> T {
+    match slot {
+        .Full(value) => value,
+        .Empty => fallback,
+    }
+}
+
+fn main() {
+    let empty = Slot<Int>.Empty
+    let full = Slot.Full(2)
+    let a = value_or<Int>(empty, 1)
+    let b = value_or<_>(full, a)
+    let c: Slot<Bool> = .Empty
+    let d: Slot<Bool> = .Full(true)
+    if value_or(c, b > 0) && value_or(d, false) {}
+}

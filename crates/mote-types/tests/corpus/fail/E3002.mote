@@ -1,0 +1,13 @@
+struct Pair<T, T> { //~ E3002
+    left: T
+}
+
+struct Holder<T> {
+    value: T
+}
+
+extend<T> Holder<T> {
+    fn set<T>(var self, value: T) {} //~ E3002
+}
+
+fn main() {}

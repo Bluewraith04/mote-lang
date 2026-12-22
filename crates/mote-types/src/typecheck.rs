@@ -14,7 +14,7 @@ use crate::body::TypedBody;
 use crate::check::check_function;
 use crate::defs::def_map;
 use crate::sig::declaration;
-use crate::ty::DefId;
+use crate::ty::{DefId, TyList};
 
 /// The syntax of one function.
 #[derive(Clone, PartialEq)]
@@ -79,6 +79,22 @@ query! {
             typed,
             diags: sink.into_diagnostics(),
             imports,
+        })
+    }
+}
+
+query! {
+    /// The body of one instance of a function.
+    pub struct InstanceBody as fn instance_body(cx, key: (DefId, TyList)) -> Arc<CheckedBody> {
+        let (def, args) = key;
+        let checked = typecheck_body(cx, def);
+        if args.is_empty() {
+            return checked;
+        }
+        Arc::new(CheckedBody {
+            typed: checked.typed.substitute(args.as_slice()),
+            diags: checked.diags.clone(),
+            imports: checked.imports.clone(),
         })
     }
 }

@@ -4,11 +4,12 @@
 use mote_base::{LintLevels, Severity, Target};
 use mote_db::testing::TestDb;
 use mote_db::{Cx, Root};
-use mote_ir::lower::qualified_name;
+use mote_ir::lower::instance_name;
+use mote_ir::mono::{Instance, mono_set};
 use mote_ir::queries::{IrOfInstance, ir_of_instance};
 use mote_ir::{Function, Module};
-use mote_types::ty::DefKind;
-use mote_types::{DefId, PackageSources, def_map, set_package};
+
+use mote_types::{PackageSources, def_map, set_package};
 
 pub struct Package {
     pub db: TestDb,
@@ -44,8 +45,8 @@ impl Package {
         })
     }
 
-    /// The functions of the package with their IR names, in a fixed order.
-    pub fn functions(&self) -> Vec<(String, DefId)> {
+    /// The instances of the package with their IR names, in a fixed order.
+    pub fn functions(&self) -> Vec<(String, Instance)> {
         self.db.run(functions)
     }
 
@@ -87,14 +88,13 @@ impl Package {
     }
 }
 
-fn functions(cx: &Cx<'_>) -> Vec<(String, DefId)> {
+fn functions(cx: &Cx<'_>) -> Vec<(String, Instance)> {
     let map = def_map(cx, ());
-    let mut found: Vec<(String, DefId)> = map
-        .defs
+    let mut found: Vec<(String, Instance)> = mono_set(cx, ())
+        .0
         .iter()
-        .filter(|d| d.kind == DefKind::Function)
-        .map(|d| (qualified_name(&map, d.def), d.def))
+        .map(|&(def, args)| (instance_name(&map, def, args), (def, args)))
         .collect();
-    found.sort();
+    found.sort_by(|a, b| a.0.cmp(&b.0));
     found
 }

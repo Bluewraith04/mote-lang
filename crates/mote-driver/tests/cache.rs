@@ -140,6 +140,28 @@ fn a_one_line_edit_stores_only_the_changed_function() {
 }
 
 #[test]
+fn an_edit_of_a_generic_body_stores_only_its_instances() {
+    let folder = scratch("cache-edit-generic");
+    let cache = folder.join("cache");
+    let main = folder.join("main.mote");
+    let source = "fn pick<T>(own a: T, own b: T, left: Int) -> T {\n    \
+                  if left > 0 { a } else { b }\n}\n\n\
+                  fn main() {\n    let n = pick(1, 2, 0)\n    let b = pick(true, false, n)\n    \
+                  if b {}\n}\n";
+    fs::write(&main, source).expect("the file is written");
+    build(&main, &folder.join("a.exe"), &cache, &[]);
+    let before = entries(&cache, "function");
+    edit(&main, "left > 0", "left > 1");
+    build(&main, &folder.join("b.exe"), &cache, &[]);
+    let after = entries(&cache, "function");
+    assert_eq!(
+        after.len(),
+        before.len() + 2,
+        "one object for each instance"
+    );
+}
+
+#[test]
 fn a_damaged_entry_is_replaced_and_noted_with_verbose() {
     let folder = scratch("cache-damaged");
     let cache = folder.join("cache");

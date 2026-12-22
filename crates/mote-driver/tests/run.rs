@@ -41,6 +41,11 @@ fn control_flow_gives_the_expected_results() {
 }
 
 #[test]
+fn generics_give_the_expected_results() {
+    passes("generics", "generics ok\n");
+}
+
+#[test]
 fn a_128_bit_integer_passes_through_a_call() {
     passes("wide_call", "wide call ok\n");
 }
@@ -123,6 +128,16 @@ fn a_main_with_parameters_stops_the_run() {
 }
 
 #[test]
+fn a_generic_function_that_never_stops_instantiating_stops_the_run() {
+    refused("error_polymorphic", "E3021");
+}
+
+#[test]
+fn a_main_with_type_parameters_stops_the_run() {
+    refused("error_generic_main", "E5101");
+}
+
+#[test]
 fn a_missing_file_stops_the_run() {
     let ran = mote(
         &["run", "tests/programs/none/main.mote"],
@@ -134,7 +149,14 @@ fn a_missing_file_stops_the_run() {
 
 #[test]
 fn an_optimized_run_gives_the_results_of_a_debug_run() {
-    for name in ["hello", "arithmetic", "structs", "enums", "control"] {
+    for name in [
+        "hello",
+        "arithmetic",
+        "structs",
+        "enums",
+        "control",
+        "generics",
+    ] {
         let path = program(name);
         let cache = scratch("run-optimized");
         let debug: Ran = mote(&["run", text(&path), "--opt=debug"], &cache);

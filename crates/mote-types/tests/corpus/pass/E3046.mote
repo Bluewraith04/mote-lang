@@ -1,0 +1,16 @@
+struct Pair<A, B> {
+    first: A
+    second: B
+}
+
+extend<Y, X> Pair<X, Y> {
+    fn right(own self) -> Y {
+        self.second
+    }
+}
+
+fn main() {
+    let pair = Pair { first: true, second: 2 }
+    let first = pair.first
+    if first && pair.right() > 1 {}
+}

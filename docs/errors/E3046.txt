@@ -1,0 +1,37 @@
+TITLE
+    extend parameter not constrained
+
+RULE
+    Each parameter of an `extend` block appears in the type it extends.
+
+WHY
+    A call takes the parameter from the type of its receiver.
+
+WRONG
+        struct Holder<T> {
+            value: T
+        }
+
+        extend<T, U> Holder<T> {
+            fn get(own self) -> T {
+                self.value
+            }
+        }
+
+RIGHT
+        struct Holder<T> {
+            value: T
+        }
+
+        extend<T> Holder<T> {
+            fn get(own self) -> T {
+                self.value
+            }
+        }
+
+FIXES
+    1. Remove the parameter.
+    2. Declare it on the method that uses it.
+
+SEE ALSO
+    E3004

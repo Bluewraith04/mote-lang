@@ -1,0 +1,5 @@
+fn keep<T: ?Clone>(value: T) {} //~ E3006
+
+fn main() {
+    keep(1)
+}

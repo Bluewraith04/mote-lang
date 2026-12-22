@@ -13,7 +13,9 @@ use mote_db::Cx;
 use mote_types::body::{ExprId, ExprKind, LocalId, LoopId};
 use mote_types::sig::{Convention, FnSig, SigKind};
 use mote_types::ty::{DefId, DefKind};
-use mote_types::{CheckedBody, DefMap, Ty, def_map, item_signature, typecheck_body};
+use mote_types::{
+    CheckedBody, DefMap, Ty, TyList, argument_names, def_map, instance_body, item_signature,
+};
 use rustc_hash::FxHashMap;
 
 use crate::builder::{Builder, Variable};
@@ -88,11 +90,16 @@ pub struct Lowering {
     pub diags: Vec<Diag>,
 }
 
-/// Lowers the body of a function to level L0.
+/// The name of an instance: that of its function, with its type arguments.
+pub fn instance_name(map: &DefMap, def: DefId, args: TyList) -> String {
+    qualified_name(map, def) + &argument_names(map, args)
+}
+
+/// Lowers one instance of a function to level L0.
 ///
 /// Gives no function when the body has errors or uses a construct that is not
 /// lowered; those are reported in the diagnostics.
-pub fn lower_function(cx: &Cx<'_>, def: DefId, target: Target) -> Lowering {
+pub fn lower_function(cx: &Cx<'_>, def: DefId, args: TyList, target: Target) -> Lowering {
     let empty = Lowering {
         function: None,
         diags: Vec::new(),
@@ -108,7 +115,7 @@ pub fn lower_function(cx: &Cx<'_>, def: DefId, target: Target) -> Lowering {
     let SigKind::Fn(sig) = &signature.kind else {
         return empty;
     };
-    let body = typecheck_body(cx, def);
+    let body = instance_body(cx, (def, args));
     if body
         .diags
         .iter()
@@ -119,7 +126,7 @@ pub fn lower_function(cx: &Cx<'_>, def: DefId, target: Target) -> Lowering {
     let Some((file, offset)) = mote_types::sig::declaration_site(cx, &map, def) else {
         return empty;
     };
-    let name = qualified_name(&map, def);
+    let name = instance_name(&map, def, args);
     let skeleton = Function::new(
         &name,
         Level::L0,
@@ -142,7 +149,7 @@ pub fn lower_function(cx: &Cx<'_>, def: DefId, target: Target) -> Lowering {
         failed: false,
         diags: Vec::new(),
     };
-    lowerer.run(sig);
+    lowerer.run(&sig.substitute(args.as_slice()));
     let failed = lowerer.failed || lowerer.types.too_large;
     let diags = std::mem::take(&mut lowerer.diags);
     if failed {
@@ -293,7 +300,7 @@ impl Lowerer<'_, '_> {
         let mut taken = vec![false; typed.typed.locals.len()];
         for expr in &typed.typed.exprs {
             let ExprKind::Call {
-                callee: mote_types::body::Callee::Function(def),
+                callee: mote_types::body::Callee::Function(def, _),
                 receiver,
                 args,
             } = &expr.kind

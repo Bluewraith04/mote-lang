@@ -9,9 +9,9 @@ use std::sync::Arc;
 
 use mote_base::{Code, Diag, Target, TargetSpec};
 use mote_db::{Cx, query};
-use mote_types::sig::{AdtSig, SigKind, name_span};
+use mote_types::sig::{AdtSig, name_span};
 use mote_types::ty::{DefId, FloatTy, IntTy};
-use mote_types::{Ty, def_map, item_signature};
+use mote_types::{Ty, TyList, adt_instance, def_map};
 
 pub use layout::{Abi, Fields, Layout, Niche, Scalar, ScalarKind, Variant, Variants};
 
@@ -83,7 +83,7 @@ fn primitive(ty: Ty, spec: TargetSpec) -> Layout {
             let parts = [integer(IntTy::I64, spec), pointer(spec)].map(|s| Arc::new(scalar(s)));
             aggregate::structure(&parts, max_size(spec)).expect("two words fit every target")
         }
-        Ty::Adt(_) | Ty::Var(_) | Ty::Error => {
+        Ty::Adt(..) | Ty::Param(_) | Ty::Var(_) | Ty::Error => {
             mote_base::ice!("the layout of {ty:?} was asked for")
         }
     }
@@ -120,10 +120,9 @@ fn too_large(cx: &Cx<'_>, def: DefId, adt: &AdtSig, at: aggregate::Overflow, spe
     });
 }
 
-/// The layout of a struct or enum, `None` if it is too large.
-fn adt(cx: &Cx<'_>, def: DefId, target: Target) -> Option<Layout> {
-    let signature = item_signature(cx, def);
-    let SigKind::Adt(adt) = &signature.kind else {
+/// The layout of one instance of a struct or enum, `None` if it is too large.
+fn adt(cx: &Cx<'_>, def: DefId, args: TyList, target: Target) -> Option<Layout> {
+    let Some(adt) = adt_instance(cx, (def, args)) else {
         mote_base::ice!("the layout of a definition that is not a type was asked for");
     };
     let spec = target.spec();
@@ -150,7 +149,7 @@ fn adt(cx: &Cx<'_>, def: DefId, target: Target) -> Option<Layout> {
     } else {
         aggregate::structure(&variants.remove(0), max)
     };
-    layout.map_err(|at| too_large(cx, def, adt, at, spec)).ok()
+    layout.map_err(|at| too_large(cx, def, &adt, at, spec)).ok()
 }
 
 query! {
@@ -161,7 +160,7 @@ query! {
     pub struct LayoutOf as fn layout_of(cx, key: (Ty, Target)) -> Option<Arc<Layout>> {
         let (ty, target) = key;
         let layout = match ty {
-            Ty::Adt(def) => adt(cx, def, target),
+            Ty::Adt(def, args) => adt(cx, def, args, target),
             _ => Some(primitive(ty, target.spec())),
         };
         layout.map(Arc::new)

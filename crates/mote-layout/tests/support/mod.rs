@@ -26,7 +26,7 @@ fn named(cx: &Cx<'_>, name: &str) -> Ty {
         .iter()
         .find(|d| d.name == symbol && matches!(d.kind, DefKind::Struct | DefKind::Enum))
         .unwrap_or_else(|| panic!("no type `{name}`"));
-    Ty::Adt(data.def)
+    Ty::adt(data.def)
 }
 
 impl Package {

@@ -2,7 +2,8 @@
 //!
 //! A symbol is `_M1`, then `N`, a one digit base 36 count of segments, then
 //! each segment as its length in decimal followed by its identifier. An
-//! identifier that is not ASCII is Punycode encoded behind a `$`. A path whose
+//! identifier that is not ASCII is Punycode encoded behind a `$`. An instance
+//! adds `I`, each type argument behind a `T`, and `E`. A name whose
 //! symbol is longer than 240 bytes is written as `_M1H` and the first 32 hex
 //! digits of the SHA-256 of the long form. Static data
 //! adds the suffix of its kind after the path.
@@ -39,9 +40,16 @@ impl fmt::Display for MangleError {
     }
 }
 
-/// The symbol of a function named `pkg.<module path>.<type>.<name>`.
+/// The symbol of a function named `pkg.<module path>.<type>.<name>`, followed
+/// by the type arguments of an instance, as in `<Int64;pkg.Point>`.
 pub fn function_symbol(name: &str) -> Result<String, MangleError> {
-    path_symbol(name, "")
+    let (path, arguments) = split_arguments(name);
+    let mut symbol = Symbol::default();
+    symbol.path(path)?;
+    if let Some(arguments) = arguments {
+        symbol.instance(arguments)?;
+    }
+    Ok(finish(symbol.out, ""))
 }
 
 /// The symbol of a static datum of a program.
@@ -54,6 +62,25 @@ pub fn data_symbol(root: &str, symbol: &str) -> Result<String, MangleError> {
 }
 
 fn path_symbol(path: &str, suffix: &str) -> Result<String, MangleError> {
+    Ok(finish(encoded_path(path)?, suffix))
+}
+
+/// Puts the scheme in front of a mangled name, or of its hash if it is long.
+fn finish(mangled: String, suffix: &str) -> String {
+    let mut out = format!("_M{VERSION}{mangled}");
+    if out.len() > MAX_LENGTH {
+        let digest = sha256(out.as_bytes());
+        out = format!("_M{VERSION}H");
+        for byte in &digest[..16] {
+            out.push_str(&format!("{byte:02x}"));
+        }
+    }
+    out.push_str(suffix);
+    out
+}
+
+/// A dotted path as its count of segments and each segment with its length.
+fn encoded_path(path: &str) -> Result<String, MangleError> {
     let segments: Vec<&str> = path.split('.').collect();
     if segments.iter().any(|s| s.is_empty()) {
         return Err(MangleError::EmptySegment {
@@ -66,22 +93,123 @@ fn path_symbol(path: &str, suffix: &str) -> Result<String, MangleError> {
             segments: segments.len(),
         });
     }
-    let mut out = format!("_M{VERSION}N");
+    let mut out = String::from("N");
     out.push(char::from_digit(segments.len() as u32, 36).expect("at most 35 is a digit"));
     for segment in segments {
         let ident = identifier(segment);
         out.push_str(&ident.len().to_string());
         out.push_str(&ident);
     }
-    if out.len() > MAX_LENGTH {
-        let digest = sha256(out.as_bytes());
-        out = format!("_M{VERSION}H");
-        for byte in &digest[..16] {
-            out.push_str(&format!("{byte:02x}"));
+    Ok(out)
+}
+
+/// A name split into its path and the text between `<` and `>`.
+fn split_arguments(name: &str) -> (&str, Option<&str>) {
+    match name.split_once('<') {
+        Some((path, rest)) => (path, Some(rest.strip_suffix('>').unwrap_or(rest))),
+        None => (name, None),
+    }
+}
+
+/// The letter of a primitive type.
+fn primitive(name: &str) -> Option<char> {
+    Some(match name {
+        "Bool" => 'b',
+        "Char" => 'c',
+        "Int8" => 'a',
+        "Int16" => 's',
+        "Int32" => 'i',
+        "Int64" => 'l',
+        "Int128" => 'q',
+        "UInt8" => 'h',
+        "UInt16" => 't',
+        "UInt32" => 'j',
+        "UInt64" => 'm',
+        "UInt128" => 'p',
+        "ISize" => 'x',
+        "USize" => 'y',
+        "Float32" => 'f',
+        "Float64" => 'd',
+        "Null" => 'n',
+        "Never" => 'z',
+        "StrSlice" => 'e',
+        _ => return None,
+    })
+}
+
+/// A symbol being written, with the paths it has so far.
+#[derive(Default)]
+struct Symbol {
+    out: String,
+    /// Each path once, in the order of first appearance.
+    paths: Vec<String>,
+}
+
+impl Symbol {
+    /// A path; a repeated one longer than 8 bytes is written as `B<index>_`.
+    fn path(&mut self, path: &str) -> Result<(), MangleError> {
+        let encoded = encoded_path(path)?;
+        match self.paths.iter().position(|p| *p == encoded) {
+            Some(at) if encoded.len() > 8 => {
+                self.out.push('B');
+                self.out.push_str(&base36(at));
+                self.out.push('_');
+            }
+            Some(_) => self.out.push_str(&encoded),
+            None => {
+                self.out.push_str(&encoded);
+                self.paths.push(encoded);
+            }
+        }
+        Ok(())
+    }
+
+    /// The type arguments of an instance, separated by `;`.
+    fn instance(&mut self, arguments: &str) -> Result<(), MangleError> {
+        self.out.push('I');
+        let (mut depth, mut start) = (0usize, 0);
+        for (at, c) in arguments.char_indices() {
+            match c {
+                '<' => depth += 1,
+                '>' => depth = depth.saturating_sub(1),
+                ';' if depth == 0 => {
+                    self.argument(&arguments[start..at])?;
+                    start = at + 1;
+                }
+                _ => {}
+            }
+        }
+        self.argument(&arguments[start..])?;
+        self.out.push('E');
+        Ok(())
+    }
+
+    fn argument(&mut self, name: &str) -> Result<(), MangleError> {
+        self.out.push('T');
+        if let Some(letter) = primitive(name) {
+            self.out.push(letter);
+            return Ok(());
+        }
+        self.out.push('P');
+        let (path, arguments) = split_arguments(name);
+        self.path(if path == "String" { "std.String" } else { path })?;
+        match arguments {
+            Some(arguments) => mote_base::stack_guard(|| self.instance(arguments)),
+            None => Ok(()),
         }
     }
-    out.push_str(suffix);
-    Ok(out)
+}
+
+fn base36(mut value: usize) -> String {
+    let mut digits = Vec::new();
+    loop {
+        digits.push(char::from_digit((value % 36) as u32, 36).expect("a digit"));
+        value /= 36;
+        if value == 0 {
+            break;
+        }
+    }
+    digits.iter().rev().collect()
 }
 
 /// An identifier as it is written in a symbol.
@@ -240,6 +368,30 @@ fn punycode(text: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn an_instance_adds_its_type_arguments() {
+        assert_eq!(
+            function_symbol("pkg.id<Int64;StrSlice>").unwrap(),
+            "_M1N23pkg2idITlTeE"
+        );
+        assert_eq!(
+            function_symbol("pkg.id<String>").unwrap(),
+            "_M1N23pkg2idITPN23std6StringE"
+        );
+        assert_eq!(
+            function_symbol("pkg.f<pkg.Pair<Bool;Char>>").unwrap(),
+            "_M1N23pkg1fITPN23pkg4PairITbTcEE"
+        );
+    }
+
+    #[test]
+    fn a_repeated_long_path_is_a_reference() {
+        assert_eq!(
+            function_symbol("pkg.f<pkg.Point;pkg.Point>").unwrap(),
+            "_M1N23pkg1fITPN23pkg5PointTPB1_E"
+        );
+    }
 
     #[test]
     fn a_path_is_its_segments_with_lengths() {

@@ -6,8 +6,7 @@ use mote_base::StableHasher;
 use mote_types::body::{
     BinaryOp, Condition, ExprId, ExprKind, Literal, LocalId, LoopId, PatId, Stmt, UnaryOp,
 };
-use mote_types::sig::SigKind;
-use mote_types::{Ty, item_signature};
+use mote_types::{Ty, adt_instance};
 
 use super::ops::Class;
 use super::{Diverged, LoopCtx, Lowered, Lowerer, Storage, Val};
@@ -305,11 +304,10 @@ impl Lowerer<'_, '_> {
         fields: &[(u32, ExprId)],
         base: Option<ExprId>,
     ) -> Lowered {
-        let Ty::Adt(adt) = ty else {
+        let Ty::Adt(adt, args) = ty else {
             mote_base::ice!("a construction of {ty:?}");
         };
-        let signature = item_signature(self.cx, adt);
-        let SigKind::Adt(sig) = &signature.kind else {
+        let Some(sig) = adt_instance(self.cx, (adt, args)) else {
             mote_base::ice!("a construction of something that is not a struct or enum");
         };
         let count = sig.variants[variant as usize].fields.len();

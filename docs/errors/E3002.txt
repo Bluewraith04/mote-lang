@@ -1,0 +1,26 @@
+TITLE
+    generic parameter shadows an outer parameter
+
+RULE
+    A generic parameter has a name of its own, also against the parameters of
+    the enclosing `extend` block.
+
+WHY
+    A name stands for one type wherever it is written.
+
+WRONG
+        struct Pair<T, T> {
+            left: T
+        }
+
+RIGHT
+        struct Pair<T, U> {
+            left: T
+            right: U
+        }
+
+FIXES
+    1. Rename one of the parameters.
+
+SEE ALSO
+    E1003

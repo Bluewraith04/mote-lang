@@ -5,9 +5,9 @@ use std::sync::Arc;
 use mote_base::{Target, TargetSpec};
 use mote_db::Cx;
 use mote_layout::{Abi, Layout, Scalar, ScalarKind, Variants, layout_of};
-use mote_types::sig::{AdtSig, SigKind};
+use mote_types::sig::AdtSig;
 use mote_types::ty::DefId;
-use mote_types::{Ty, def_map, item_signature};
+use mote_types::{Ty, TyList, adt_instance, argument_names, def_map};
 use rustc_hash::FxHashMap;
 
 use crate::ir::{AggClass, AggField, AggId, AggLayout, AggVariant, FieldKind, Function, Tag, Type};
@@ -77,8 +77,10 @@ impl<'a, 'cx> Types<'a, 'cx> {
             return None;
         }
         Some(match ty {
-            Ty::Adt(_) | Ty::StrSlice => Type::Agg(self.agg(f, ty)?),
-            Ty::Var(_) | Ty::Error => mote_base::ice!("the type {ty:?} reached the IR"),
+            Ty::Adt(..) | Ty::StrSlice => Type::Agg(self.agg(f, ty)?),
+            Ty::Param(_) | Ty::Var(_) | Ty::Error => {
+                mote_base::ice!("the type {ty:?} reached the IR")
+            }
             _ => match self.layout(ty).abi {
                 Abi::Scalar(scalar) => scalar_type(scalar),
                 _ => mote_base::ice!("the type {ty:?} is not a scalar"),
@@ -158,22 +160,23 @@ impl<'a, 'cx> Types<'a, 'cx> {
     fn shape(&mut self, ty: Ty) -> (String, Vec<Vec<Ty>>) {
         match ty {
             Ty::StrSlice => ("StrSlice".to_string(), vec![vec![Ty::INT, Ty::String]]),
-            Ty::Adt(def) => {
-                let name = self.name_of(def);
-                let signature = item_signature(self.cx, def);
-                let SigKind::Adt(adt) = &signature.kind else {
+            Ty::Adt(def, args) => {
+                let Some(adt) = adt_instance(self.cx, (def, args)) else {
                     mote_base::ice!("the layout of a definition that is not a type was asked for");
                 };
-                (name, field_types(adt))
+                (self.name_of(def, args), field_types(&adt))
             }
             _ => mote_base::ice!("the type {ty:?} has no aggregate layout"),
         }
     }
 
-    fn name_of(&self, def: DefId) -> String {
+    fn name_of(&self, def: DefId, args: TyList) -> String {
         let map = def_map(self.cx, ());
-        map.def(def)
-            .map_or_else(|| "?".to_string(), |d| d.name.as_str().to_string())
+        let mut name = map
+            .def(def)
+            .map_or_else(|| "?".to_string(), |d| d.name.as_str().to_string());
+        name.push_str(&argument_names(&map, args));
+        name
     }
 }
 

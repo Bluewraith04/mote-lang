@@ -5,14 +5,16 @@ use mote_syntax::SyntaxNode;
 use mote_syntax::ast::{self, AstNode};
 
 use super::expr::Resolved;
+use super::generic::Written;
 use super::ops::Place;
 use super::{Checker, Site};
 use crate::body::{Callee, ExprId, ExprKind};
 use crate::collect::name_ref;
 use crate::defs::{Entity, nearest};
+use crate::generics::Generics;
 use crate::infer::VarKind;
 use crate::sig::{Convention, FnSig, Shape, item_signature};
-use crate::ty::{DefId, DefKind, Ty};
+use crate::ty::{DefId, DefKind, Ty, TyList};
 
 /// A `var` or `own` written before a call chain.
 #[derive(Clone, Copy)]
@@ -31,6 +33,15 @@ struct Param {
 struct Argument {
     name: Option<(Symbol, Span)>,
     value: ast::Expr,
+}
+
+/// What a call names and where it is.
+struct Target {
+    name: Symbol,
+    at: Span,
+    written: Written,
+    span: Span,
+    expected: Option<Ty>,
 }
 
 /// The method call a marker applies to: the first one of the chain.
@@ -133,11 +144,31 @@ impl Checker<'_, '_> {
             return self.poison(span);
         };
         match self.resolve_value(&callee) {
-            Resolved::Entity(entity, at, name) => self.call_entity(entity, at, name, args, span),
+            Resolved::Entity(entity, at, name, written) => {
+                let target = Target {
+                    name,
+                    at,
+                    written,
+                    span,
+                    expected,
+                };
+                self.call_entity(entity, target, args)
+            }
             Resolved::Inferred(name, at) => match self.inferred_variant(name, at, expected) {
                 Some((def, variant)) => {
                     let entity = Entity::Variant(def, variant);
-                    self.call_entity(entity, at, name, args, span)
+                    let written = Written {
+                        owner: self.expected_arguments(expected),
+                        own: Vec::new(),
+                    };
+                    let target = Target {
+                        name,
+                        at,
+                        written,
+                        span,
+                        expected,
+                    };
+                    self.call_entity(entity, target, args)
                 }
                 None => {
                     self.stray(args);
@@ -165,40 +196,42 @@ impl Checker<'_, '_> {
         );
     }
 
-    fn call_entity(
-        &mut self,
-        entity: Entity,
-        at: Span,
-        name: Symbol,
-        args: Vec<Argument>,
-        span: Span,
-    ) -> ExprId {
+    fn call_entity(&mut self, entity: Entity, target: Target, args: Vec<Argument>) -> ExprId {
+        let Target { name, at, span, .. } = target;
+        let written = &target.written;
+        let takes_arguments = matches!(entity, Entity::Def(_) | Entity::Variant(..));
+        if !takes_arguments && !written.own.is_empty() {
+            self.wrong_arguments(at, name.as_str(), 0, written.own.len());
+        }
         match entity {
             Entity::Def(def) => match self.kind_of(def) {
                 Some(DefKind::Function) => {
-                    let signature = item_signature(self.cx, def);
-                    let Some(signature) = signature.as_fn() else {
+                    let item = item_signature(self.cx, def);
+                    let Some(signature) = item.as_fn() else {
                         self.stray(args);
                         return self.poison(span);
                     };
+                    let type_args = self.function_arguments(&item.generics, &target);
                     // `Type.method(value, ..)` passes the receiver first.
-                    let params = params_of(signature, true);
+                    let mut params = params_of(signature, true);
+                    let expected = target.expected;
+                    let ret = self.at_instance(&mut params, signature.ret, &type_args, expected);
                     let args = self.arguments(&params, args, at, name);
                     let kind = ExprKind::Call {
-                        callee: Callee::Function(def),
+                        callee: Callee::Function(def, TyList::new(&type_args)),
                         receiver: None,
                         args,
                     };
-                    self.push(signature.ret, span, kind)
+                    self.push(ret, span, kind)
                 }
-                Some(DefKind::Struct) => self.call_tuple(def, 0, at, args, span),
+                Some(DefKind::Struct) => self.call_tuple(def, 0, false, &target, args),
                 _ => {
                     self.not_a_function(at);
                     self.stray(args);
                     self.poison(span)
                 }
             },
-            Entity::Variant(def, variant) => self.call_tuple(def, variant, at, args, span),
+            Entity::Variant(def, variant) => self.call_tuple(def, variant, true, &target, args),
             Entity::Builtin(builtin) => {
                 let params: Vec<Param> = builtin
                     .params()
@@ -235,13 +268,13 @@ impl Checker<'_, '_> {
         &mut self,
         def: DefId,
         variant: u32,
-        at: Span,
+        is_variant: bool,
+        target: &Target,
         args: Vec<Argument>,
-        span: Span,
     ) -> ExprId {
-        let declared = self
-            .adt(def)
-            .map(|adt| adt.variants[variant as usize].clone());
+        let Target { at, span, .. } = *target;
+        let type_args = self.adt_arguments(def, is_variant, &target.written, at);
+        let declared = self.variant_at(def, variant, &type_args);
         let Some(declared) = declared.filter(|v| v.shape == Shape::Tuple) else {
             self.not_a_function(at);
             self.stray(args);
@@ -258,6 +291,10 @@ impl Checker<'_, '_> {
                 has_default: false,
             })
             .collect();
+        let ty = Checker::adt_type(def, &type_args);
+        if !type_args.is_empty() {
+            self.hint(ty, target.expected);
+        }
         let fields = self.arguments(&params, args, at, declared.name);
         let kind = ExprKind::Construct {
             adt: def,
@@ -265,7 +302,7 @@ impl Checker<'_, '_> {
             fields,
             base: None,
         };
-        self.push(Ty::Adt(def), span, kind)
+        self.push(ty, span, kind)
     }
 
     pub(super) fn method_call(
@@ -281,19 +318,22 @@ impl Checker<'_, '_> {
             self.stray(args);
             return self.poison(span);
         };
-        if let Some(generics) = call.generic_args() {
-            let at = self.span(generics.syntax());
-            self.unsupported(at, "generics");
-            self.stray(args);
-            return self.poison(span);
-        }
+        let own = self.written(call.generic_args());
         match self.resolve_value(&receiver) {
-            Resolved::Entity(entity, ..) => {
+            Resolved::Entity(entity, _, _, written) => {
                 if let Some(marker) = marker {
                     self.unexpected_marker(marker);
                 }
-                let member = self.member_of(entity, name, name_span);
-                self.call_entity(member, name_span, name, args, span)
+                let (entity, mut written) = self.member_written(entity, written, name, name_span);
+                written.own = own;
+                let target = Target {
+                    name,
+                    at: name_span,
+                    written,
+                    span,
+                    expected,
+                };
+                self.call_entity(entity, target, args)
             }
             Resolved::Inferred(variant, at) => {
                 self.inferred_variant(variant, at, expected);
@@ -302,7 +342,17 @@ impl Checker<'_, '_> {
             }
             Resolved::Value => {
                 let receiver = self.expr(&receiver, None);
-                self.method(receiver, name, name_span, args, marker, span)
+                let target = Target {
+                    name,
+                    at: name_span,
+                    written: Written {
+                        owner: Vec::new(),
+                        own,
+                    },
+                    span,
+                    expected,
+                };
+                self.method(receiver, target, marker, args)
             }
         }
     }
@@ -310,15 +360,32 @@ impl Checker<'_, '_> {
     fn method(
         &mut self,
         receiver: ExprId,
-        name: Symbol,
-        name_span: Span,
-        args: Vec<Argument>,
+        target: Target,
         marker: Option<Marker>,
-        span: Span,
+        args: Vec<Argument>,
     ) -> ExprId {
+        let Target {
+            name,
+            at: name_span,
+            written,
+            span,
+            expected,
+        } = target;
         let ty = self.ty_of(receiver);
         let def = match ty {
-            Ty::Adt(def) => def,
+            Ty::Adt(def, _) => def,
+            Ty::Param(_) => {
+                let owner = self.name_of_ty(ty);
+                self.report(
+                    Code::E3020,
+                    name_span,
+                    format!("`{owner}` has no method `{name}`"),
+                    "A type parameter has only what every type has.",
+                    "use a concrete type",
+                );
+                self.stray(args);
+                return self.poison(span);
+            }
             Ty::Error | Ty::Never => {
                 self.stray(args);
                 return self.poison(span);
@@ -372,8 +439,8 @@ impl Checker<'_, '_> {
                 "make it `pub(pkg)` or `pub`",
             );
         }
-        let signature = item_signature(self.cx, method);
-        let Some(signature) = signature.as_fn() else {
+        let item = item_signature(self.cx, method);
+        let Some(signature) = item.as_fn() else {
             self.stray(args);
             return self.poison(span);
         };
@@ -399,14 +466,67 @@ impl Checker<'_, '_> {
             (_, Some(marker)) => self.unexpected_marker(marker),
             (_, None) => {}
         }
-        let params = params_of(signature, false);
+        let generics = &item.generics;
+        let from = generics.inherited;
+        let type_args = self.instantiate(generics, from, &written.own, name_span, name);
+        if let Some(self_ty) = generics.self_ty {
+            self.table.unify(self_ty.substitute(&type_args), ty);
+        }
+        let mut params = params_of(signature, false);
+        let ret = self.at_instance(&mut params, signature.ret, &type_args, expected);
         let args = self.arguments(&params, args, name_span, name);
         let kind = ExprKind::Call {
-            callee: Callee::Function(method),
+            callee: Callee::Function(method, TyList::new(&type_args)),
             receiver: Some(receiver),
             args,
         };
-        self.push(signature.ret, span, kind)
+        self.push(ret, span, kind)
+    }
+
+    /// Puts type arguments into parameters and a result, and returns the result.
+    fn at_instance(
+        &mut self,
+        params: &mut [Param],
+        ret: Ty,
+        type_args: &[Ty],
+        expected: Option<Ty>,
+    ) -> Ty {
+        if type_args.is_empty() {
+            return ret;
+        }
+        for param in params {
+            param.ty = param.ty.substitute(type_args);
+        }
+        let ret = ret.substitute(type_args);
+        self.hint(ret, expected);
+        ret
+    }
+
+    /// The type arguments of a function named by a path.
+    fn function_arguments(&mut self, generics: &Generics, target: &Target) -> Vec<Ty> {
+        let from = generics.inherited;
+        let own = &target.written.own;
+        let args = self.instantiate(generics, from, own, target.at, target.name);
+        if let Some(Ty::Adt(owner, of)) = generics.self_ty
+            && !target.written.owner.is_empty()
+        {
+            let written = Written {
+                owner: Vec::new(),
+                own: target.written.owner.clone(),
+            };
+            let given = self.adt_arguments(owner, false, &written, target.at);
+            let extended = Ty::Adt(owner, of).substitute(&args);
+            self.table.unify(extended, Checker::adt_type(owner, &given));
+        }
+        args
+    }
+
+    /// The type arguments that the expected type gives `.Name`.
+    fn expected_arguments(&mut self, expected: Option<Ty>) -> Vec<Ty> {
+        match expected.map(|ty| self.table.resolve(ty)) {
+            Some(Ty::Adt(_, args)) => args.as_slice().to_vec(),
+            _ => Vec::new(),
+        }
     }
 
     fn missing_var(&mut self, span: Span, what: &str) {

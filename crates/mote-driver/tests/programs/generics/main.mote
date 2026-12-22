@@ -1,0 +1,137 @@
+import std.sys
+
+struct Point {
+    x: Int
+    y: Int8
+}
+
+struct Pair<A, B> {
+    first: A
+    second: B
+}
+
+struct Cell<T = Int> {
+    value: T
+}
+
+enum Slot<T> {
+    Full(T)
+    Empty
+}
+
+enum Either<L, R> {
+    Left(L)
+    Right { value: R }
+}
+
+extend<A, B> Pair<A, B> {
+    fn new(own first: A, own second: B) -> Self {
+        Pair { first, second }
+    }
+
+    fn swapped(own self) -> Pair<B, A> {
+        match self {
+            Pair { first, second } => Pair { first: second, second: first },
+        }
+    }
+
+    fn with<C>(own self, own other: C) -> Pair<A, C> {
+        match self {
+            Pair { first, second: _ } => Pair { first, second: other },
+        }
+    }
+}
+
+extend<T> Slot<T> {
+    fn or(own self, own fallback: T) -> T {
+        match self {
+            .Full(value) => value,
+            .Empty => fallback,
+        }
+    }
+}
+
+fn identity<T>(own value: T) -> T {
+    value
+}
+
+fn choose<T>(flag: Bool, own a: T, own b: T) -> T {
+    if flag { a } else { b }
+}
+
+fn nth<T>(left: Int, own value: T) -> T {
+    if left == 0 {
+        value
+    } else {
+        nth(left - 1, value)
+    }
+}
+
+fn wrap<T>(own value: T) -> Slot<Cell<T>> {
+    Slot.Full(Cell { value })
+}
+
+fn check(holds: Bool, code: Int) {
+    if !holds {
+        sys.exit(code)
+    }
+}
+
+fn default_cell(cell: Cell = Cell { value: identity(40) }) -> Int {
+    cell.value + 2
+}
+
+fn main() {
+    check(identity(7) == 7, 1)
+    check(identity<Int8>(100) == 100, 2)
+    check(identity(true), 3)
+
+    let point = identity(Point { x: 3, y: 4 })
+    check(point.x == 3 && point.y == 4, 4)
+
+    let pair = Pair.new(point, 5).swapped()
+    check(pair.first == 5 && pair.second.y == 4, 5)
+
+    let other = pair.with(false)
+    check(other.first == 5 && !other.second, 6)
+
+    let narrow = Pair<Int8, Int> { first: 1, second: 2 }
+    let wide = narrow.swapped()
+    check(wide.first == 2 && wide.second == 1, 7)
+
+    check(choose(false, 1, 2) == 2, 8)
+    check(nth(5, point).x == 3, 9)
+
+    let full = Slot<Bool>.Full(true)
+    let empty: Slot<Bool> = .Empty
+    check(full.or(false) && !empty.or(false), 10)
+
+    match wrap(point) {
+        .Full(cell) => check(cell.value.x == 3, 11),
+        .Empty => sys.exit(11),
+    }
+    match wrap(wrap(9)) {
+        .Full(cell) => match cell.value {
+            .Full(inner) => check(inner.value == 9, 12),
+            .Empty => sys.exit(12),
+        },
+        .Empty => sys.exit(12),
+    }
+
+    let left: Either<Int, Point> = .Left(8)
+    let right = Either<Int, Point>.Right { value: point }
+    match left {
+        .Left(n) => check(n == 8, 13),
+        .Right { .. } => sys.exit(13),
+    }
+    match right {
+        .Left(_) => sys.exit(14),
+        .Right { value } => check(value.y == 4, 14),
+    }
+
+    check(default_cell() == 42, 15)
+
+    let text = identity("generics ok\n")
+    let written = sys.write(1, text)
+    sys.exit(0)
+}

@@ -10,7 +10,9 @@ mod collect;
 pub mod defs;
 mod exhaustive;
 mod flow;
+pub mod generics;
 mod infer;
+mod list;
 mod lower;
 pub mod modules;
 mod package;
@@ -23,10 +25,13 @@ use mote_base::{LintLevels, Report};
 use mote_db::{Cx, Root};
 
 pub use defs::{DefMap, def_map};
+pub use generics::{
+    AdtInstance, Generics, GenericsOf, adt_instance, argument_names, generics_of, type_name,
+};
 pub use modules::{PackageSources, module_tree, set_package};
 pub use sig::{AliasType, ItemSignature, alias_type, item_signature};
-pub use ty::{DefId, Ty};
-pub use typecheck::{CheckedBody, typecheck_body};
+pub use ty::{DefId, Ty, TyList};
+pub use typecheck::{CheckedBody, InstanceBody, instance_body, typecheck_body};
 
 use defs::DefMapQuery;
 use package::PackageChecks;

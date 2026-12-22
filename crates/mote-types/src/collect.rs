@@ -2,7 +2,7 @@
 
 use mote_base::{Code, FileId, Span, Symbol, intern};
 use mote_db::Cx;
-use mote_db::syntax::{Item, item_tree, parse_file};
+use mote_db::syntax::{AstId, Item, item_tree, parse_file};
 use mote_syntax::ast::Item as AstItem;
 use mote_syntax::ast::*;
 use rustc_hash::FxHashMap;
@@ -32,6 +32,7 @@ enum State {
 }
 
 struct Extend {
+    ast: AstId,
     module: usize,
     file: FileId,
     item: ExtendItem,
@@ -249,8 +250,6 @@ impl Collector<'_, '_> {
             }
             AstItem::StructItem(s) => {
                 self.declare_def(module, file, s, DefKind::Struct, entry, &[]);
-                self.generics(file, s.generic_params().map(|g| g.syntax().clone()));
-                self.generics(file, s.where_clause().map(|w| w.syntax().clone()));
             }
             AstItem::EnumItem(e) => {
                 let variants: Vec<Symbol> = e
@@ -260,8 +259,6 @@ impl Collector<'_, '_> {
                     .filter_map(|v| Some(name_of(file, &v)?.0))
                     .collect();
                 self.declare_def(module, file, e, DefKind::Enum, entry, &variants);
-                self.generics(file, e.generic_params().map(|g| g.syntax().clone()));
-                self.generics(file, e.where_clause().map(|w| w.syntax().clone()));
             }
             AstItem::TypeItem(t) => {
                 self.declare_def(module, file, t, DefKind::Alias, entry, &[]);
@@ -286,6 +283,7 @@ impl Collector<'_, '_> {
                 file,
                 item: e.clone(),
                 members: entry.members.clone(),
+                ast: entry.id,
             }),
             AstItem::ClassItem(c) => not_supported(self, &|| name_of(file, c), "classes"),
             AstItem::TraitItem(t) => not_supported(self, &|| name_of(file, t), "traits"),
@@ -298,8 +296,6 @@ impl Collector<'_, '_> {
     }
 
     fn function_qualifiers(&mut self, file: FileId, f: &FnItem) {
-        self.generics(file, f.generic_params().map(|g| g.syntax().clone()));
-        self.generics(file, f.where_clause().map(|w| w.syntax().clone()));
         if f.abi().is_some() || f.unsafe_token().is_some() {
             let span = name_of(file, f).map_or_else(|| node_span(file, f.syntax()), |(_, s)| s);
             let what = match f.abi() {
@@ -768,12 +764,11 @@ impl Collector<'_, '_> {
                 file,
                 item,
                 members,
+                ast,
             } = extend;
             attributes(file, &item)
                 .into_iter()
                 .for_each(|d| self.emit(d));
-            self.generics(file, item.generic_params().map(|g| g.syntax().clone()));
-            self.generics(file, item.where_clause().map(|w| w.syntax().clone()));
             if let Some(token) = item.unsafe_token() {
                 let span = crate::report::token_span(file, &token);
                 self.emit(unsupported(span, "`unsafe` blocks of functions"));
@@ -789,6 +784,7 @@ impl Collector<'_, '_> {
             let Some(owner) = self.extended(module, file, &ty) else {
                 continue;
             };
+            self.map.extends.push((module, ast));
             let Some(list) = item.members() else {
                 continue;
             };

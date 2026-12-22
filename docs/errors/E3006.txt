@@ -1,0 +1,21 @@
+TITLE
+    unknown "?" bound
+
+RULE
+    The only bound written with `?` is `?Copyable`.
+
+WHY
+    `?` removes a bound that every type parameter has, and `Copyable` is the
+    only one.
+
+WRONG
+        fn keep<T: ?Clone>(value: T) {}
+
+RIGHT
+        fn keep<T>(value: T) {}
+
+FIXES
+    1. Remove the bound.
+
+SEE ALSO
+    E8775

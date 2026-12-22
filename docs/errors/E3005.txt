@@ -1,0 +1,32 @@
+TITLE
+    type given for const parameter or the reverse
+
+RULE
+    A type parameter is given a type.
+
+WHY
+    A parameter stands for a type wherever it is written.
+
+WRONG
+        fn first<T>(value: T) -> T {
+            value
+        }
+
+        fn main() {
+            first<3>(1)
+        }
+
+RIGHT
+        fn first<T>(value: T) -> T {
+            value
+        }
+
+        fn main() {
+            first<Int>(1)
+        }
+
+FIXES
+    1. Write a type.
+
+SEE ALSO
+    E3004

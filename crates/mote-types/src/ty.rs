@@ -2,6 +2,8 @@
 
 use mote_base::{Id, StableHash, StableHasher, Symbol};
 
+pub use crate::list::TyList;
+
 /// What names a definition: its parent, kind, name and place among equals.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct DefKey {
@@ -133,8 +135,10 @@ pub enum Ty {
     Float(FloatTy),
     String,
     StrSlice,
-    /// A struct or enum.
-    Adt(DefId),
+    /// A struct or enum and its type arguments.
+    Adt(DefId, TyList),
+    /// A type parameter of the enclosing item, by position.
+    Param(u32),
     Var(u32),
     /// Stands for a type that was reported; it matches every type.
     Error,
@@ -143,6 +147,36 @@ pub enum Ty {
 impl Ty {
     pub const INT: Ty = Ty::Int(IntTy::I64);
     pub const FLOAT: Ty = Ty::Float(FloatTy::F64);
+
+    /// A struct or enum without type arguments.
+    pub fn adt(def: DefId) -> Ty {
+        Ty::Adt(def, TyList::EMPTY)
+    }
+
+    /// The type with each parameter replaced by its argument.
+    pub fn substitute(self, args: &[Ty]) -> Ty {
+        match self {
+            Ty::Param(at) => args.get(at as usize).copied().unwrap_or(Ty::Error),
+            Ty::Adt(def, list) => Ty::Adt(def, list.substitute(args)),
+            other => other,
+        }
+    }
+
+    /// The name of a type that names no struct, enum or parameter.
+    pub fn builtin_name(self) -> Option<&'static str> {
+        Some(match self {
+            Ty::Null => "Null",
+            Ty::Never => "Never",
+            Ty::Bool => "Bool",
+            Ty::Char => "Char",
+            Ty::Int(int) => int.name(),
+            Ty::Float(FloatTy::F32) => "Float32",
+            Ty::Float(FloatTy::F64) => "Float64",
+            Ty::String => "String",
+            Ty::StrSlice => "StrSlice",
+            Ty::Adt(..) | Ty::Param(_) | Ty::Var(_) | Ty::Error => return None,
+        })
+    }
 
     /// The type a built-in name stands for.
     pub fn primitive(name: &str) -> Option<Ty> {
@@ -164,6 +198,12 @@ impl Ty {
 
 impl StableHash for Ty {
     fn stable_hash(&self, hasher: &mut StableHasher) {
+        if let Ty::Adt(def, args) = *self {
+            hasher.write_u8(8);
+            hasher.write_u32(def.index());
+            args.stable_hash(hasher);
+            return;
+        }
         let (tag, extra) = match *self {
             Ty::Null => (0, 0),
             Ty::Never => (1, 0),
@@ -173,9 +213,10 @@ impl StableHash for Ty {
             Ty::Float(float) => (5, float as u32),
             Ty::String => (6, 0),
             Ty::StrSlice => (7, 0),
-            Ty::Adt(def) => (8, def.index()),
+            Ty::Adt(def, _) => (8, def.index()),
             Ty::Var(var) => (9, var),
             Ty::Error => (10, 0),
+            Ty::Param(at) => (11, at),
         };
         hasher.write_u8(tag);
         hasher.write_u32(extra);

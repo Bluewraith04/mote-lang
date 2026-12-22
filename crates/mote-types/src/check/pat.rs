@@ -7,12 +7,13 @@ use mote_syntax::ast::{self, AstNode};
 use mote_syntax::{SyntaxElement, SyntaxKind, SyntaxNode, literals};
 
 use super::Checker;
+use super::generic::Written;
 use crate::body::{Bound, LocalId, PatId, PatKind};
 use crate::collect::{name_of, name_ref};
 use crate::defs::Entity;
 use crate::infer::VarKind;
 use crate::report::{first_token, token_span};
-use crate::sig::{Shape, VariantSig, alias_type};
+use crate::sig::{Shape, VariantSig};
 use crate::ty::{DefId, DefKind, IntTy, Ty};
 
 /// The names a pattern binds.
@@ -105,7 +106,10 @@ impl Checker<'_, '_> {
                     match self.pattern_name(name) {
                         Some((def, variant)) => {
                             let parts = Parts::Unit;
-                            return self.variant(def, variant, parts, span, ty, mutable, bindings);
+                            let written = Written::default();
+                            return self.variant(
+                                def, variant, written, parts, span, ty, mutable, bindings,
+                            );
                         }
                         None if name.as_str() == "None" && self.map.prelude => {
                             self.unsupported(name_span, "optional values");
@@ -167,7 +171,8 @@ impl Checker<'_, '_> {
                 let target = inferred
                     .name()
                     .and_then(|n| name_ref(self.file, &n))
-                    .and_then(|(name, at)| self.inferred_variant(name, at, Some(ty)));
+                    .and_then(|(name, at)| self.inferred_variant(name, at, Some(ty)))
+                    .map(|(def, variant)| (def, variant, Written::default()));
                 self.named_pattern(target, parts, span, ty, mutable, bindings)
             }
             P::TuplePat(_) | P::SlicePat(_) | P::RestPat(_) => {
@@ -207,39 +212,42 @@ impl Checker<'_, '_> {
     }
 
     /// The struct or variant a path names.
-    fn pattern_path(&mut self, path: &ast::PathType) -> Option<(DefId, u32)> {
+    fn pattern_path(&mut self, path: &ast::PathType) -> Option<(DefId, u32, Written)> {
         let span = self.span(path.syntax());
         let mut entity: Option<Entity> = None;
+        let mut written = Written::default();
         for segment in path.segments() {
-            if let Some(args) = segment.generic_args() {
-                let span = self.span(args.syntax());
-                self.unsupported(span, "generics");
-                return None;
-            }
+            let given = self.written(segment.generic_args());
             let (name, name_span) = segment.name().and_then(|n| name_ref(self.file, &n))?;
             entity = Some(match entity {
-                Some(owner) => self.member_of(owner, name, name_span),
+                Some(owner) => {
+                    let before = std::mem::take(&mut written);
+                    let (member, after) = self.member_written(owner, before, name, name_span);
+                    written = after;
+                    member
+                }
                 None => match self.head_entity(name, name_span, name_span) {
                     Some(entity) => entity,
                     None => break,
                 },
             });
+            written.own = given;
+            if name.as_str() == "Self"
+                && written.own.is_empty()
+                && let Some(Ty::Adt(_, args)) = self.generics.self_ty
+            {
+                written.own = args.as_slice().to_vec();
+            }
             if entity == Some(Entity::Error) {
                 return None;
             }
         }
-        let entity = match entity {
-            Some(Entity::Def(def)) if self.kind_of(def) == Some(DefKind::Alias) => {
-                match alias_type(self.cx, def).ty {
-                    Ty::Adt(adt) => Some(Entity::Def(adt)),
-                    _ => entity,
-                }
-            }
-            other => other,
-        };
+        let entity = entity.map(|entity| self.through_alias(entity, &mut written, span));
         match entity {
-            Some(Entity::Def(def)) if self.kind_of(def) == Some(DefKind::Struct) => Some((def, 0)),
-            Some(Entity::Variant(def, variant)) => Some((def, variant)),
+            Some(Entity::Def(def)) if self.kind_of(def) == Some(DefKind::Struct) => {
+                Some((def, 0, written))
+            }
+            Some(Entity::Variant(def, variant)) => Some((def, variant, written)),
             Some(Entity::Error | Entity::Unsupported) => None,
             _ => {
                 self.report(
@@ -256,7 +264,7 @@ impl Checker<'_, '_> {
 
     fn named_pattern(
         &mut self,
-        target: Option<(DefId, u32)>,
+        target: Option<(DefId, u32, Written)>,
         parts: Parts,
         span: Span,
         ty: Ty,
@@ -264,7 +272,9 @@ impl Checker<'_, '_> {
         bindings: &mut Bindings,
     ) -> PatKind {
         match target {
-            Some((def, variant)) => self.variant(def, variant, parts, span, ty, mutable, bindings),
+            Some((def, variant, written)) => {
+                self.variant(def, variant, written, parts, span, ty, mutable, bindings)
+            }
             None => {
                 self.unknown_parts(&parts, mutable, bindings);
                 PatKind::Error
@@ -320,23 +330,25 @@ impl Checker<'_, '_> {
         &mut self,
         def: DefId,
         variant: u32,
+        written: Written,
         parts: Parts,
         span: Span,
         ty: Ty,
         mutable: bool,
         bindings: &mut Bindings,
     ) -> PatKind {
-        let declared = self
-            .adt(def)
-            .map(|adt| adt.variants[variant as usize].clone());
-        let Some(declared) = declared else {
-            self.unknown_parts(&parts, mutable, bindings);
-            return PatKind::Error;
-        };
-        if !self.pattern_type(ty, Ty::Adt(def), span) {
+        let is_variant = self.kind_of(def) == Some(DefKind::Enum);
+        let args = self.adt_arguments(def, is_variant, &written, span);
+        let found = Checker::adt_type(def, &args);
+        if !self.pattern_type(ty, found, span) {
             self.unknown_parts(&parts, mutable, bindings);
             return PatKind::Error;
         }
+        let args: Vec<Ty> = args.iter().map(|&arg| self.table.zonk(arg)).collect();
+        let Some(declared) = self.variant_at(def, variant, &args) else {
+            self.unknown_parts(&parts, mutable, bindings);
+            return PatKind::Error;
+        };
         let fields = match (&parts, declared.shape) {
             (Parts::Unit, Shape::Unit) => Some(Vec::new()),
             (Parts::Tuple(patterns), Shape::Tuple) => {
@@ -456,7 +468,7 @@ impl Checker<'_, '_> {
                 continue;
             };
             let Some(index) = declared.fields.iter().position(|f| f.name == name) else {
-                let owner = self.name_of_ty(Ty::Adt(def));
+                let owner = self.name_of_def(def);
                 self.report(
                     Code::E2013,
                     name_span,

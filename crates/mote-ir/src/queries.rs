@@ -9,6 +9,7 @@ use mote_types::{DefId, def_map};
 
 use crate::ir::Function;
 use crate::lower::lower_function;
+use crate::mono::Instance;
 use crate::ownership::InsertOwnership;
 use crate::pass::{PassError, check, run_pipeline};
 
@@ -24,9 +25,9 @@ impl StableHash for InstanceIr {
 
 query! {
     /// A function at level L0, checked by the verifier.
-    pub struct IrOfInstance as fn ir_of_instance(cx, key: (DefId, Target)) -> Arc<InstanceIr> {
-        let (def, target) = key;
-        let lowering = lower_function(cx, def, target);
+    pub struct IrOfInstance as fn ir_of_instance(cx, key: (Instance, Target)) -> Arc<InstanceIr> {
+        let ((def, args), target) = key;
+        let lowering = lower_function(cx, def, args, target);
         let mut function = lowering.function;
         let map = def_map(cx, ());
         let at = name_span(cx, &map, def).unwrap_or(mote_base::DUMMY_SPAN);
@@ -49,7 +50,7 @@ query! {
 query! {
     /// A function at level L1: the one the lowering gave, with ownership
     /// explicit.
-    pub struct OwnedIr as fn owned_ir(cx, key: (DefId, Target)) -> Arc<InstanceIr> {
+    pub struct OwnedIr as fn owned_ir(cx, key: (Instance, Target)) -> Arc<InstanceIr> {
         let l0 = ir_of_instance(cx, key);
         let Some(function) = &l0.0 else {
             return Arc::new(InstanceIr(None));
@@ -59,7 +60,7 @@ query! {
         match result {
             Ok(()) => Arc::new(InstanceIr(Some(function))),
             Err(error) => {
-                report_internal(cx, key.0, &error);
+                report_internal(cx, key.0.0, &error);
                 Arc::new(InstanceIr(None))
             }
         }

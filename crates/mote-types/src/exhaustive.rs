@@ -8,9 +8,10 @@ use mote_db::Cx;
 
 use crate::body::{Bound, Condition, ExprId, ExprKind, PatId, PatKind, Stmt, TypedBody};
 use crate::defs::DefMap;
+use crate::generics::adt_instance;
 use crate::report::{error, warning};
 use crate::sig::{Shape, item_signature};
-use crate::ty::{DefId, IntTy, Ty};
+use crate::ty::{DefId, IntTy, Ty, TyList};
 
 /// Most missing values one diagnostic shows.
 const WITNESSES: usize = 3;
@@ -153,12 +154,11 @@ impl Matrix<'_, '_> {
 
     /// The types of the parts of a value built by `ctor`.
     fn parts(&self, ctor: &Ctor, ty: Ty) -> Vec<Ty> {
-        let (Ctor::Variant(variant), Ty::Adt(def)) = (ctor, ty) else {
+        let (Ctor::Variant(variant), Ty::Adt(def, args)) = (ctor, ty) else {
             return Vec::new();
         };
-        let signature = item_signature(self.cx, def);
-        signature
-            .as_adt()
+        let adt = adt_instance(self.cx, (def, args));
+        adt.as_ref()
             .and_then(|adt| adt.variants.get(*variant as usize))
             .map_or_else(Vec::new, |v| v.fields.iter().map(|f| f.ty).collect())
     }
@@ -193,7 +193,7 @@ impl Matrix<'_, '_> {
             Ty::Bool => Some(vec![Ctor::Bool(false), Ctor::Bool(true)]),
             Ty::Null => Some(vec![Ctor::Null]),
             Ty::Never => Some(Vec::new()),
-            Ty::Adt(def) => {
+            Ty::Adt(def, _) => {
                 let signature = item_signature(self.cx, def);
                 let count = signature.as_adt()?.variants.len() as u32;
                 Some((0..count).map(Ctor::Variant).collect())
@@ -372,15 +372,15 @@ impl Matrix<'_, '_> {
                 }
             }
             Pat::Ctor(Ctor::Variant(variant), parts) => match ty {
-                Ty::Adt(def) => self.show_variant(def, *variant, parts),
+                Ty::Adt(def, args) => self.show_variant(def, args, *variant, parts),
                 _ => "_".into(),
             },
         }
     }
 
-    fn show_variant(&self, def: DefId, variant: u32, parts: &[Pat]) -> String {
-        let signature = item_signature(self.cx, def);
-        let (Some(data), Some(adt)) = (self.map.def(def), signature.as_adt()) else {
+    fn show_variant(&self, def: DefId, args: TyList, variant: u32, parts: &[Pat]) -> String {
+        let instance = adt_instance(self.cx, (def, args));
+        let (Some(data), Some(adt)) = (self.map.def(def), instance.as_deref()) else {
             return "_".into();
         };
         let Some(declared) = adt.variants.get(variant as usize) else {

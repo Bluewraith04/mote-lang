@@ -1,0 +1,26 @@
+TITLE
+    operation not allowed by the bounds of T
+
+RULE
+    A value of a type parameter is moved, passed and stored. It has no
+    operators, fields or methods.
+
+WHY
+    The body is checked once, for every type the parameter can stand for.
+
+WRONG
+        fn double<T>(value: T) -> T {
+            value + value
+        }
+
+RIGHT
+        fn double(value: Int) -> Int {
+            value + value
+        }
+
+FIXES
+    1. Use a concrete type.
+    2. Pass the value on without looking inside it.
+
+SEE ALSO
+    E2005

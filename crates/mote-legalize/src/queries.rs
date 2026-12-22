@@ -5,10 +5,10 @@ use std::sync::Arc;
 use mote_base::Target;
 use mote_db::query;
 use mote_ir::mem2reg::Mem2Reg;
+use mote_ir::mono::Instance;
 use mote_ir::pass::{Pass, PassError, run_pipeline};
 use mote_ir::queries::{InstanceIr, owned_ir, report_internal};
 use mote_ir::{Function, Level};
-use mote_types::DefId;
 
 use crate::{Finalize, LowerAbi, LowerAggregates};
 
@@ -24,7 +24,7 @@ pub fn legalize(
 
 query! {
     /// A function at level L2.
-    pub struct LegalizedIr as fn legalized_ir(cx, key: (DefId, Target)) -> Arc<InstanceIr> {
+    pub struct LegalizedIr as fn legalized_ir(cx, key: (Instance, Target)) -> Arc<InstanceIr> {
         let owned = owned_ir(cx, key);
         let Some(function) = &owned.0 else {
             return Arc::new(InstanceIr(None));
@@ -33,7 +33,7 @@ query! {
         match legalize(&mut function, |_, _| {}) {
             Ok(()) => Arc::new(InstanceIr(Some(function))),
             Err(error) => {
-                report_internal(cx, key.0, &error);
+                report_internal(cx, key.0.0, &error);
                 Arc::new(InstanceIr(None))
             }
         }

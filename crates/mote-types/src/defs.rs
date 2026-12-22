@@ -210,6 +210,8 @@ pub struct DefMap {
     pub imports: Vec<ImportData>,
     /// The imports that other imports and `extend` blocks go through.
     pub used: Vec<u32>,
+    /// The `extend` blocks of the structs and enums, with their modules.
+    pub extends: Vec<(usize, AstId)>,
     pub index: FxHashMap<DefId, u32>,
     pub module_index: FxHashMap<DefId, usize>,
     pub prelude: bool,
@@ -235,6 +237,9 @@ impl StableHash for DefMap {
             import.name.stable_hash(hasher);
         }
         self.prelude.stable_hash(hasher);
+        for (_, ast) in &self.extends {
+            hasher.write_u32(ast.index());
+        }
     }
 }
 

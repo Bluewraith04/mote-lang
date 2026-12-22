@@ -1,0 +1,28 @@
+TITLE
+    parameter without default after one with default
+
+RULE
+    Once a generic parameter has a default, those after it have one too.
+
+WHY
+    Type arguments are given from the left, so only the last ones can be left
+    out.
+
+WRONG
+        struct Pair<T = Int, U> {
+            left: T
+            right: U
+        }
+
+RIGHT
+        struct Pair<T, U = Int> {
+            left: T
+            right: U
+        }
+
+FIXES
+    1. Move the parameter in front.
+    2. Give it a default.
+
+SEE ALSO
+    E3004
