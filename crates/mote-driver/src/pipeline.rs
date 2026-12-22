@@ -327,6 +327,8 @@ fn generic_main(analysis: &Analysis) -> bool {
             let map = def_map(cx, ());
             map.defs.iter().any(|d| {
                 d.kind == DefKind::Function
+                    && d.owner.is_none()
+                    && !map.is_std(d.module)
                     && instance_name(cx, &map, d.def, TyList::EMPTY) == ENTRY
                     && !generics_of(cx, d.def).params.is_empty()
             })

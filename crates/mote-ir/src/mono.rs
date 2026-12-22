@@ -91,7 +91,8 @@ query! {
         let roots: Vec<Instance> = map
             .defs
             .iter()
-            .filter(|d| d.kind == DefKind::Function)
+            // Those of `std` are compiled when something calls them.
+            .filter(|d| d.kind == DefKind::Function && !map.is_std(d.module))
             .filter(|d| generics_of(cx, d.def).params.is_empty())
             .map(|d| (d.def, TyList::EMPTY))
             .collect();

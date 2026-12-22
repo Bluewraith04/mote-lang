@@ -432,6 +432,31 @@ fn std_trait(
     })
 }
 
+/// Reports a conformance written where neither the trait nor the type is
+/// declared.
+fn orphan(
+    map: &DefMap,
+    module: usize,
+    file: FileId,
+    written: &ast::PathType,
+    self_ty: Ty,
+    trait_: DefId,
+) -> Option<Diag> {
+    let in_std = |def| map.def(def).is_some_and(|d| map.is_std(d.module));
+    let own_type = matches!(self_ty, Ty::Adt(def, _) if !in_std(def));
+    if map.is_std(module) || !in_std(trait_) || own_type {
+        return None;
+    }
+    let name = map.def(trait_)?.name;
+    Some(error(
+        Code::E3050,
+        node_span(file, written.syntax()),
+        format!("neither `{name}` nor the type is declared in this package"),
+        "A conformance is written where the trait or the type is declared.",
+        "wrap the type in a struct of this package",
+    ))
+}
+
 fn compute_conformance(cx: &Cx<'_>, def: DefId) -> Option<Conformance> {
     let map = def_map(cx, ());
     let data = map.def(def)?;
@@ -489,6 +514,10 @@ fn compute_conformance(cx: &Cx<'_>, def: DefId) -> Option<Conformance> {
     emit_all(cx, diags);
     let (predicate, types) = found?;
     if predicate.args.as_slice().iter().any(|&a| mentions_error(a)) {
+        return None;
+    }
+    if let Some(diag) = orphan(&map, data.module, file, &written, self_ty, predicate.trait_) {
+        emit_all(cx, vec![diag]);
         return None;
     }
     imports.sort_unstable();

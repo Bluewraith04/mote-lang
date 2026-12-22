@@ -1,6 +1,6 @@
 //! Calls, methods, arguments and the `var` and `own` markers.
 
-use mote_base::{Code, Span, Symbol};
+use mote_base::{Code, Span, Symbol, intern};
 use mote_syntax::ast::{self, AstNode};
 use mote_syntax::{SyntaxKind, SyntaxNode};
 
@@ -14,7 +14,9 @@ use crate::collect::name_ref;
 use crate::defs::{Entity, nearest};
 use crate::generics::{Generics, generics_of};
 use crate::infer::VarKind;
+use crate::lang::Lang;
 use crate::sig::{Convention, FnSig, Shape, item_signature};
+use crate::traits::trait_member;
 use crate::ty::{DefId, DefKind, Ty, TyList};
 
 /// A `var` or `own` written before an argument.
@@ -402,6 +404,50 @@ impl Checker<'_, '_> {
             args,
         };
         self.push(ret, span, kind)
+    }
+
+    /// The call of a trait method that an operator on `left` stands for, or
+    /// `None` when the type of `left` does not have the trait. `right` is left
+    /// unchecked in that case.
+    pub(super) fn operator_call(
+        &mut self,
+        lang: Lang,
+        method: &str,
+        left: ExprId,
+        right: Option<&ast::Expr>,
+        span: Span,
+    ) -> Option<ExprId> {
+        let ty = self.ty_of(left);
+        let name = intern(method);
+        let &trait_ = self.map.lang.get(&lang)?;
+        let member = trait_member(self.map, trait_, name)?.def;
+        if !self.implements(ty, trait_, name) {
+            return None;
+        }
+        let item = item_signature(self.cx, member);
+        let signature = item.as_fn()?;
+        let generics = &item.generics;
+        let type_args = self.instantiate(generics, generics.inherited, &[], span, name);
+        self.table.unify(*type_args.first()?, ty);
+        self.register(member, &type_args, span);
+        let mut params = params_of(signature, false);
+        let ret = self.at_instance(&mut params, signature.ret, &type_args, None, span);
+        let args = match (right, params.first()) {
+            (Some(right), Some(param)) => {
+                let id = self.expr(right, Some(param.ty));
+                let id = self.coerce(id, param.ty, Site::Borrow);
+                self.select();
+                vec![(0, id)]
+            }
+            _ => Vec::new(),
+        };
+        let kind = ExprKind::Call {
+            callee: Callee::Function(member, TyList::new(&type_args)),
+            receiver: Some(left),
+            args,
+        };
+        let ret = self.normalize(ret, span);
+        Some(self.push(ret, span, kind))
     }
 
     /// The function a value of type `ty` has under `name`: one of its own

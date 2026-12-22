@@ -1,0 +1,129 @@
+//! The traits behind the operators.
+
+/// `a + b`.
+pub trait Add<Rhs = Self> {
+    type Output
+    fn add(self, rhs: Rhs) -> Self.Output
+}
+
+/// `a - b`.
+pub trait Sub<Rhs = Self> {
+    type Output
+    fn sub(self, rhs: Rhs) -> Self.Output
+}
+
+/// `a * b`.
+pub trait Mul<Rhs = Self> {
+    type Output
+    fn mul(self, rhs: Rhs) -> Self.Output
+}
+
+/// `a / b`.
+pub trait Div<Rhs = Self> {
+    type Output
+    fn div(self, rhs: Rhs) -> Self.Output
+}
+
+/// `a % b`.
+pub trait Rem<Rhs = Self> {
+    type Output
+    fn rem(self, rhs: Rhs) -> Self.Output
+}
+
+/// `-a`.
+pub trait Neg {
+    type Output
+    fn neg(self) -> Self.Output
+}
+
+/// `!a`.
+pub trait Not {
+    type Output
+    fn not(self) -> Self.Output
+}
+
+/// `~a`.
+pub trait BitNot {
+    type Output
+    fn bitnot(self) -> Self.Output
+}
+
+/// `a & b`.
+pub trait BitAnd<Rhs = Self> {
+    type Output
+    fn bitand(self, rhs: Rhs) -> Self.Output
+}
+
+/// `a | b`.
+pub trait BitOr<Rhs = Self> {
+    type Output
+    fn bitor(self, rhs: Rhs) -> Self.Output
+}
+
+/// `a ^ b`.
+pub trait BitXor<Rhs = Self> {
+    type Output
+    fn bitxor(self, rhs: Rhs) -> Self.Output
+}
+
+/// `a << b`.
+pub trait Shl<Rhs = Int> {
+    type Output
+    fn shl(self, rhs: Rhs) -> Self.Output
+}
+
+/// `a >> b`.
+pub trait Shr<Rhs = Int> {
+    type Output
+    fn shr(self, rhs: Rhs) -> Self.Output
+}
+
+/// `a += b`.
+pub trait AddAssign<Rhs = Self> {
+    fn add_assign(var self, rhs: Rhs)
+}
+
+/// `a -= b`.
+pub trait SubAssign<Rhs = Self> {
+    fn sub_assign(var self, rhs: Rhs)
+}
+
+/// `a *= b`.
+pub trait MulAssign<Rhs = Self> {
+    fn mul_assign(var self, rhs: Rhs)
+}
+
+/// `a /= b`.
+pub trait DivAssign<Rhs = Self> {
+    fn div_assign(var self, rhs: Rhs)
+}
+
+/// `a %= b`.
+pub trait RemAssign<Rhs = Self> {
+    fn rem_assign(var self, rhs: Rhs)
+}
+
+/// `a &= b`.
+pub trait BitAndAssign<Rhs = Self> {
+    fn bitand_assign(var self, rhs: Rhs)
+}
+
+/// `a |= b`.
+pub trait BitOrAssign<Rhs = Self> {
+    fn bitor_assign(var self, rhs: Rhs)
+}
+
+/// `a ^= b`.
+pub trait BitXorAssign<Rhs = Self> {
+    fn bitxor_assign(var self, rhs: Rhs)
+}
+
+/// `a <<= b`.
+pub trait ShlAssign<Rhs = Int> {
+    fn shl_assign(var self, rhs: Rhs)
+}
+
+/// `a >>= b`.
+pub trait ShrAssign<Rhs = Int> {
+    fn shr_assign(var self, rhs: Rhs)
+}

@@ -7,6 +7,7 @@ use mote_syntax::{SyntaxElement, SyntaxNode, SyntaxToken};
 use super::{Checker, Site};
 use crate::body::{BinaryOp, ExprId, ExprKind, Literal, UnaryOp};
 use crate::infer::VarKind;
+use crate::lang::Lang;
 use crate::ty::{DefKind, Ty};
 
 /// The kind of value an operator looks at.
@@ -100,8 +101,8 @@ impl Checker<'_, '_> {
                 Code::E3020,
                 span,
                 format!("`{name}` does not support `{op}`"),
-                "A type parameter has only what every type has.",
-                "use a concrete type",
+                "A type parameter has only what its bounds promise.",
+                "bound it by the trait of the operator",
             );
             return;
         }
@@ -109,7 +110,7 @@ impl Checker<'_, '_> {
             Code::E2005,
             span,
             format!("`{op}` is not defined for `{name}`"),
-            "Operators work on the built-in number, character and boolean types.",
+            "An operator works on the scalar types and on types that implement its trait.",
             help,
         );
     }
@@ -134,6 +135,12 @@ impl Checker<'_, '_> {
             "!" => (UnaryOp::Not, class == Class::Bool),
             _ => (UnaryOp::BitNot, class.integer()),
         };
+        if class == Class::Other {
+            let (lang, method) = Lang::of_unary(op);
+            if let Some(call) = self.operator_call(lang, method, id, None, span) {
+                return call;
+            }
+        }
         if op == UnaryOp::Negate
             && matches!(self.body.expr(id).kind, ExprKind::Literal(Literal::Int(_)))
             && !self.negated.insert(id)
@@ -191,6 +198,12 @@ impl Checker<'_, '_> {
         let hint = expected.filter(|_| !compares);
         let left = self.expr(&lhs, hint);
         let left_ty = self.ty_of(left);
+        if self.class(left_ty) == Class::Other
+            && let Some((lang, method)) = Lang::of_operator(op)
+            && let Some(call) = self.operator_call(lang, method, left, Some(&rhs), span)
+        {
+            return call;
+        }
         let (right, result) = self.operands(op, &text, left, left_ty, &rhs, span);
         let result = if compares && result != Ty::Error {
             Ty::Bool
@@ -353,6 +366,26 @@ impl Checker<'_, '_> {
             let id = self.expr(&value, Some(place_ty));
             (self.coerce(id, place_ty, Site::Plain), None)
         } else if let Some(op) = binary_op(text.trim_end_matches('=')) {
+            if self.class(place_ty) == Class::Other
+                && let Some(method) = Lang::assign_method(op)
+            {
+                let lang = Lang::Assign(op);
+                if let Some(call) = self.operator_call(lang, &method, place, Some(&value), span) {
+                    return call;
+                }
+                // `a op= b` is `a = a op b` without the compound trait.
+                if let Some((lang, method)) = Lang::of_operator(op)
+                    && let Some(call) = self.operator_call(lang, method, place, Some(&value), span)
+                {
+                    let value = self.coerce(call, place_ty, Site::Plain);
+                    let kind = ExprKind::Assign {
+                        op: None,
+                        place,
+                        value,
+                    };
+                    return self.push(Ty::Null, span, kind);
+                }
+            }
             (
                 self.operands(op, &text, place, place_ty, &value, span).0,
                 Some(op),

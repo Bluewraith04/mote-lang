@@ -21,6 +21,8 @@ pub enum Source {
     Bound(Predicate),
     /// A conformance at these arguments.
     Conformance(DefId, Vec<Ty>),
+    /// The compiler, to a scalar type, which is what an operator gives.
+    BuiltIn(Ty),
 }
 
 /// Why a goal is not met, with the goal that failed.
@@ -106,6 +108,7 @@ impl<'a, 'db> Solver<'a, 'db> {
                 let written = header.types.iter().find(|(a, _)| *a == assoc);
                 written.map(|&(_, ty)| ty.substitute(&of))
             }
+            Ok(Source::BuiltIn(output)) => Some(output),
             Err(_) => None,
         };
         let found = found.map(|ty| self.normalize(table, ty));
@@ -175,12 +178,34 @@ impl<'a, 'db> Solver<'a, 'db> {
             .iter()
             .any(|&t| matches!(table.resolve(t), Ty::Var(_)));
         match fitting[..] {
-            [] => Err(Failure::Unmet(goal.clone())),
+            [] => self
+                .built_in(table, goal)
+                .ok_or_else(|| Failure::Unmet(goal.clone())),
             [extend] => self.apply(table, goal, extend),
             _ if unknown => Err(Failure::Ambiguous),
             // Overlapping blocks are reported where they are declared.
             [first, ..] => self.apply(table, goal, first),
         }
+    }
+
+    /// A trait the compiler gives to a scalar type.
+    fn built_in(&mut self, table: &mut InferTable, goal: &Predicate) -> Option<Source> {
+        let lang = crate::defs::def_map(self.cx, ()).lang_of(goal.trait_)?;
+        let of = table.resolve(goal.self_ty());
+        let rhs = goal.args.as_slice().get(1).map(|&t| table.resolve(t));
+        let known = rhs.filter(|t| !matches!(t, Ty::Var(_)));
+        if !lang.built_in(of, known) {
+            return None;
+        }
+        // An operand whose type nothing has said has that of the other.
+        if let Some(var @ Ty::Var(_)) = rhs {
+            let shift = lang.built_in(of, Some(Ty::INT)) && of != Ty::INT;
+            let other = if shift { table.default_of(var) } else { of };
+            if !table.try_unify(var, other) {
+                return None;
+            }
+        }
+        Some(Source::BuiltIn(of))
     }
 
     /// The bounds in scope that could be the goal, each once.

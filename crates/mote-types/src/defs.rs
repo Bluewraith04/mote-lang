@@ -8,6 +8,7 @@ use mote_db::{Cx, query};
 use rustc_hash::FxHashMap;
 
 use crate::collect::collect;
+use crate::lang::Lang;
 use crate::ty::{DefId, DefKind, Ty};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
@@ -26,14 +27,6 @@ impl Vis {
             Vis::Public => "pub",
         }
     }
-}
-
-/// The modules of `std` that the compiler provides itself.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-pub enum StdModule {
-    Root,
-    Sys,
-    Prelude,
 }
 
 /// The functions of `std` that the compiler provides itself.
@@ -72,7 +65,6 @@ impl Builtin {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Entity {
     Module(DefId),
-    Std(StdModule),
     Def(DefId),
     Primitive(Ty),
     Builtin(Builtin),
@@ -86,12 +78,6 @@ pub enum Entity {
 
 /// The names of the prelude that stand for nothing this compiler implements.
 const UNSUPPORTED_PRELUDE: &[&str] = &[
-    "Option",
-    "Some",
-    "None",
-    "Result",
-    "Ok",
-    "Err",
     "List",
     "Map",
     "Set",
@@ -101,15 +87,9 @@ const UNSUPPORTED_PRELUDE: &[&str] = &[
     "Weak",
     "Range",
     "RangeInclusive",
-    "Ordering",
     "Bytes",
     "AnyError",
-    "Eq",
-    "Ord",
-    "TotalOrd",
     "Hash",
-    "Clone",
-    "Default",
     "Debug",
     "Display",
     "ToString",
@@ -146,8 +126,19 @@ const UNSUPPORTED_PRELUDE: &[&str] = &[
     "dbg",
 ];
 
-/// What a prelude name stands for, if it is one.
-pub fn prelude(name: &str) -> Option<Entity> {
+/// The names of the prelude that `std` declares, and the variants among them.
+const DECLARED_PRELUDE: &[&str] = &[
+    "Clone", "Default", "Eq", "Ord", "Ordering", "TotalOrd", "Option", "Some", "None", "Result",
+    "Ok", "Err",
+];
+
+/// Whether `name` is a name of the prelude.
+pub fn in_prelude(name: &str) -> bool {
+    built_in(name).is_some() || DECLARED_PRELUDE.contains(&name)
+}
+
+/// What a prelude name that `std` does not declare stands for, if it is one.
+pub fn built_in(name: &str) -> Option<Entity> {
     if let Some(ty) = Ty::primitive(name) {
         return Some(Entity::Primitive(ty));
     }
@@ -220,6 +211,12 @@ pub struct DefMap {
     pub index: FxHashMap<DefId, u32>,
     pub module_index: FxHashMap<DefId, usize>,
     pub prelude: bool,
+    /// The position of the root of `std`; its modules follow it.
+    pub std_root: usize,
+    /// The names that `std.prelude` gives every module.
+    pub prelude_names: FxHashMap<Symbol, Entity>,
+    /// The traits of `std` the compiler knows.
+    pub lang: FxHashMap<Lang, DefId>,
 }
 
 impl StableHash for DefMap {
@@ -242,6 +239,8 @@ impl StableHash for DefMap {
             import.name.stable_hash(hasher);
         }
         self.prelude.stable_hash(hasher);
+        hasher.write_u64(self.std_root as u64);
+        hasher.write_u64(self.prelude_names.len() as u64);
         for (_, ast) in &self.extends {
             hasher.write_u32(ast.index());
         }
@@ -278,12 +277,39 @@ impl DefMap {
             || std::iter::successors(Some(at), |&m| self.modules[m].parent).any(|m| m == from)
     }
 
+    /// Whether a module is part of `std`.
+    pub fn is_std(&self, module: usize) -> bool {
+        module >= self.std_root
+    }
+
+    /// The declaration `name` of the module `module` of `std`.
+    pub fn std_item(&self, module: &str, name: &str) -> Option<DefId> {
+        let root = self.modules.get(self.std_root)?;
+        let module = mote_base::intern(module);
+        let &(_, at) = root.children.iter().find(|(n, _)| *n == module)?;
+        match self.modules[at].names.get(&mote_base::intern(name))?.entity {
+            Entity::Def(def) => Some(def),
+            _ => None,
+        }
+    }
+
+    /// Which trait the compiler knows `def` is.
+    pub fn lang_of(&self, def: DefId) -> Option<Lang> {
+        let module = self.def(def)?.module;
+        #[allow(clippy::disallowed_methods)] // A definition is listed once.
+        let mut entries = self.lang.iter().filter(|_| self.is_std(module));
+        entries.find(|&(_, &d)| d == def).map(|(&lang, _)| lang)
+    }
+
     /// A bare name as seen by a module: its own names, then the prelude.
     pub fn lookup(&self, module: usize, name: Symbol) -> Option<Binding> {
         if let Some(&binding) = self.modules[module].names.get(&name) {
             return Some(binding);
         }
-        let entity = prelude(name.as_str()).filter(|_| self.prelude)?;
+        let declared = self.prelude_names.get(&name).copied();
+        let entity = declared
+            .or_else(|| built_in(name.as_str()))
+            .filter(|_| self.prelude)?;
         Some(Binding {
             entity,
             vis: Vis::Public,
@@ -291,9 +317,10 @@ impl DefMap {
         })
     }
 
-    /// The path of a module as written from the package root.
+    /// The path of a module as written from the root of its package.
     pub fn module_path(&self, module: usize) -> String {
         match self.modules[module].parent {
+            None if self.is_std(module) => "std".to_string(),
             None => "pkg".to_string(),
             Some(parent) => {
                 let name = self.modules[parent]
@@ -317,6 +344,16 @@ impl DefMap {
             Entity::Module(def) => {
                 let module = self.module_index[&def];
                 let data = &self.modules[module];
+                let of_std = self.is_std(module) && !self.is_std(at);
+                // The compiler provides the functions of `std.sys`.
+                if self.is_std(module) && self.module_path(module) == "std.sys" {
+                    let builtin = match name.as_str() {
+                        "write" => Builtin::Write,
+                        "exit" => Builtin::Exit,
+                        _ => return Err(PathError::Unsupported),
+                    };
+                    return Ok(public(Entity::Builtin(builtin)));
+                }
                 let own = data.names.get(&name).copied();
                 // A child module wins over an import of the same name.
                 if let Some(&(_, child)) = data.children.iter().find(|(n, _)| *n == name)
@@ -324,28 +361,28 @@ impl DefMap {
                 {
                     return Ok(public(Entity::Module(self.modules[child].def)));
                 }
-                let binding = own.ok_or(PathError::NotFound)?;
+                // The prelude also has the names that nothing declares.
+                if own.is_none() && self.is_std(module) && self.module_path(module) == "std.prelude"
+                {
+                    match built_in(name.as_str()) {
+                        Some(Entity::Unsupported) => return Err(PathError::Unsupported),
+                        Some(entity) => return Ok(public(entity)),
+                        None => {}
+                    }
+                }
+                // A name `std` lacks may be one this compiler lacks.
+                let missing = if of_std {
+                    PathError::Unsupported
+                } else {
+                    PathError::NotFound
+                };
+                let binding = own.ok_or(missing)?;
                 if self.visible(binding.vis, module, at) {
                     Ok(binding)
                 } else {
                     Err(PathError::Private(module))
                 }
             }
-            Entity::Std(StdModule::Root) => match name.as_str() {
-                "sys" => Ok(public(Entity::Std(StdModule::Sys))),
-                "prelude" => Ok(public(Entity::Std(StdModule::Prelude))),
-                _ => Err(PathError::Unsupported),
-            },
-            Entity::Std(StdModule::Sys) => match name.as_str() {
-                "write" => Ok(public(Entity::Builtin(Builtin::Write))),
-                "exit" => Ok(public(Entity::Builtin(Builtin::Exit))),
-                _ => Err(PathError::Unsupported),
-            },
-            Entity::Std(StdModule::Prelude) => match prelude(name.as_str()) {
-                Some(Entity::Unsupported) => Err(PathError::Unsupported),
-                Some(entity) => Ok(public(entity)),
-                None => Err(PathError::NotFound),
-            },
             Entity::Def(def) => {
                 let data = self.def(def).ok_or(PathError::Silent)?;
                 if let Some(at) = data.variants.iter().position(|&v| v == name) {
@@ -394,8 +431,13 @@ impl DefMap {
             vis: Vis::Public,
             import: None,
         };
+        let root = if self.is_std(module) {
+            self.std_root
+        } else {
+            0
+        };
         let mut binding = match first.as_str() {
-            "pkg" => fixed(self.modules[0].def),
+            "pkg" => fixed(self.modules[root].def),
             "self" => fixed(self.modules[module].def),
             "super" => {
                 let parent = self.modules[module].parent;
@@ -432,6 +474,13 @@ impl DefMap {
             .collect();
         let unnamed = self.unnamed.iter().filter(|(m, ..)| *m == module);
         found.extend(unnamed.map(|&(_, def, import)| (def, Some(import))));
+        // The traits of the prelude are in scope everywhere.
+        #[allow(clippy::disallowed_methods)] // Sorted below.
+        let prelude = self.prelude_names.values().filter(|_| self.prelude);
+        found.extend(prelude.filter_map(|&entity| match entity {
+            Entity::Def(def) if is_trait(def) => Some((def, None)),
+            _ => None,
+        }));
         found.sort_unstable();
         found.dedup_by_key(|&mut (def, _)| def);
         found

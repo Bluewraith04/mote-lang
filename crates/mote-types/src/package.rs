@@ -223,7 +223,8 @@ fn leaf_span(
 /// W1002: a private import that no path goes through.
 fn unused_imports(cx: &Cx<'_>, map: &DefMap, extends: Vec<u32>) {
     let mut used: FxHashSet<u32> = map.used.iter().copied().collect();
-    for data in &map.defs {
+    // The imports of `std` are not reported, so its bodies are not read.
+    for data in map.defs.iter().filter(|d| !map.is_std(d.module)) {
         for (at, param) in generics_of(cx, data.def).params.iter().enumerate() {
             if param.default == Some(Written::Associated) {
                 used.extend(projected_default(cx, (data.def, at as u32)).imports);
@@ -253,6 +254,9 @@ fn unused_imports(cx: &Cx<'_>, map: &DefMap, extends: Vec<u32>) {
     }
     used.extend(extends);
     for (at, import) in map.imports.iter().enumerate() {
+        if map.is_std(import.module) {
+            continue;
+        }
         let at = at as u32;
         let module = &map.modules[import.module];
         let bound = module

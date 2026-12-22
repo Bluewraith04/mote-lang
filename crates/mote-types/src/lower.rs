@@ -248,7 +248,7 @@ impl TypeScope<'_, '_> {
                 Some(kind) => kind.describe(),
                 None => return Ty::Error,
             },
-            Entity::Module(_) | Entity::Std(_) => "module",
+            Entity::Module(_) => "module",
             Entity::Variant(..) => "variant",
             Entity::Builtin(_) => "function",
             Entity::Unsupported => {

@@ -13,6 +13,7 @@ mod exhaustive;
 mod flow;
 pub mod generics;
 mod infer;
+mod lang;
 mod list;
 mod lower;
 pub mod modules;
@@ -55,7 +56,10 @@ pub fn check(cx: &Cx<'_>, levels: LintLevels, deny_warnings: bool) -> Report {
             }
             DefKind::Function | DefKind::Const => {
                 roots.push(Root::new::<ItemSignature>(data.def));
-                roots.push(Root::new::<BodyDiagnostics>(data.def));
+                // The bodies of `std` are the same in every package.
+                if !map.is_std(data.module) {
+                    roots.push(Root::new::<BodyDiagnostics>(data.def));
+                }
             }
             DefKind::Module | DefKind::Trait | DefKind::Extend | DefKind::AssocType => {}
         }

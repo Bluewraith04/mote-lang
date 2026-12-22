@@ -10,4 +10,6 @@ extend Text {} //~ E3040
 
 extend<T> T {} //~ E3040
 
+extend<T> Option<T> {} //~ E3040
+
 fn main() {}

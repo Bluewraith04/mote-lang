@@ -11,7 +11,7 @@ use super::generic::Written;
 use super::{Checker, Entry, Site};
 use crate::body::{Callee, ExprId, ExprKind, Literal};
 use crate::collect::name_ref;
-use crate::defs::{Entity, PathError, StdModule, nearest};
+use crate::defs::{Entity, PathError, nearest};
 use crate::infer::VarKind;
 use crate::report::first_token;
 use crate::sig::{AdtSig, Shape, alias_type, item_signature};
@@ -503,8 +503,7 @@ impl Checker<'_, '_> {
                 Some(_) => "variant with fields",
                 None => return self.poison(span),
             },
-            Entity::Module(_) | Entity::Std(StdModule::Root | StdModule::Sys) => "module",
-            Entity::Std(StdModule::Prelude) => "module",
+            Entity::Module(_) => "module",
             Entity::Primitive(Ty::Param(_)) => {
                 self.report(
                     Code::E3020,

@@ -8,8 +8,9 @@ use mote_syntax::ast::*;
 use rustc_hash::FxHashMap;
 
 use crate::defs::{
-    Binding, DefData, DefMap, Entity, ImportData, ModuleData, PathError, StdModule, Vis, prelude,
+    Binding, DefData, DefMap, Entity, ImportData, ModuleData, PathError, Vis, in_prelude,
 };
+use crate::lang::Lang;
 use crate::modules::{module_tree, package};
 use crate::report::{attributes, error, node_span, unsupported, warning};
 use crate::ty::{DefId, DefKey, DefKind};
@@ -85,6 +86,7 @@ pub fn collect(cx: &Cx<'_>) -> DefMap {
     let tree = module_tree(cx, ());
     let mut map = DefMap {
         prelude: package(cx, ()).is_some_and(|p| p.prelude),
+        std_root: tree.std_root,
         ..DefMap::default()
     };
     for (at, module) in tree.modules.iter().enumerate() {
@@ -119,6 +121,7 @@ pub fn collect(cx: &Cx<'_>) -> DefMap {
     }
     collector.check_duplicates();
     collector.unnamed_traits();
+    collector.std_names();
     collector.extends();
     collector.map
 }
@@ -170,7 +173,7 @@ impl Collector<'_, '_> {
             self.emit(diag);
             return;
         }
-        self.shadowed_prelude(name, span);
+        self.shadowed_prelude(module, name, span);
         self.spans.insert((module, name), span);
         let binding = Binding {
             entity,
@@ -180,8 +183,8 @@ impl Collector<'_, '_> {
         self.map.modules[module].names.insert(name, binding);
     }
 
-    fn shadowed_prelude(&self, name: Symbol, span: Span) {
-        if self.map.prelude && prelude(name.as_str()).is_some() {
+    fn shadowed_prelude(&self, module: usize, name: Symbol, span: Span) {
+        if self.map.prelude && !self.map.is_std(module) && in_prelude(name.as_str()) {
             self.warn(warning(
                 Code::W1003,
                 span,
@@ -499,6 +502,48 @@ impl Collector<'_, '_> {
         }
     }
 
+    /// Records what `std.prelude` gives and the traits of `std` the compiler
+    /// knows.
+    fn std_names(&mut self) {
+        let map = &mut self.map;
+        let in_std = |map: &DefMap, module: &str| {
+            let root = map.modules.get(map.std_root)?;
+            let module = intern(module);
+            let found = root.children.iter().find(|(name, _)| *name == module);
+            found.map(|&(_, at)| at)
+        };
+        let Some(prelude) = in_std(map, "prelude") else {
+            return;
+        };
+        #[allow(clippy::disallowed_methods)] // Goes into another map.
+        for (&name, binding) in &map.modules[prelude].names {
+            map.prelude_names.insert(name, binding.entity);
+        }
+        for (variants, of) in [(["Some", "None"], "Option"), (["Ok", "Err"], "Result")] {
+            if let Some(&Entity::Def(def)) = map.prelude_names.get(&intern(of)) {
+                for name in variants {
+                    let name = intern(name);
+                    let declared = map.def(def).map_or(&[][..], |d| &d.variants);
+                    if let Some(at) = declared.iter().position(|&v| v == name) {
+                        map.prelude_names
+                            .insert(name, Entity::Variant(def, at as u32));
+                    }
+                }
+            }
+        }
+        for (lang, module, name) in Lang::all() {
+            let binding = in_std(map, module)
+                .and_then(|at| map.modules[at].names.get(&intern(&name)).copied());
+            if let Some(Binding {
+                entity: Entity::Def(def),
+                ..
+            }) = binding
+            {
+                map.lang.insert(lang, def);
+            }
+        }
+    }
+
     /// The traits imported as `_`.
     fn unnamed_traits(&mut self) {
         for at in 0..self.imports.len() {
@@ -580,7 +625,7 @@ impl Collector<'_, '_> {
             match taken {
                 None => {
                     self.imports[at].bound = true;
-                    self.shadowed_prelude(name, self.imports[at].name_span);
+                    self.shadowed_prelude(module, name, self.imports[at].name_span);
                     self.spans
                         .insert((module, name), self.imports[at].name_span);
                     let binding = Binding {
@@ -746,10 +791,15 @@ impl Collector<'_, '_> {
         let Some(&(first, first_span)) = path.first() else {
             return FAILED;
         };
+        let root = if self.map.is_std(module) {
+            self.map.std_root
+        } else {
+            0
+        };
         let mut entity = match first.as_str() {
-            "pkg" => Entity::Module(self.map.modules[0].def),
+            "pkg" => Entity::Module(self.map.modules[root].def),
             "self" => Entity::Module(self.map.modules[module].def),
-            "std" => Entity::Std(StdModule::Root),
+            "std" => Entity::Module(self.map.modules[self.map.std_root].def),
             "super" => match self.map.modules[module].parent {
                 Some(parent) => Entity::Module(self.map.modules[parent].def),
                 None => {
@@ -931,6 +981,12 @@ impl Collector<'_, '_> {
             };
             let data = self.map.def(def)?;
             match data.kind {
+                DefKind::Struct | DefKind::Enum
+                    if self.map.is_std(data.module) && !self.map.is_std(module) =>
+                {
+                    self.foreign_extend(span);
+                    return None;
+                }
                 DefKind::Struct | DefKind::Enum => return Some(def),
                 DefKind::Alias if !seen.contains(&def) => {
                     seen.push(def);

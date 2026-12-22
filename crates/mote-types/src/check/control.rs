@@ -7,7 +7,7 @@ use mote_syntax::{SyntaxElement, SyntaxKind};
 use super::{BlockImport, Checker, Entry, Join, LoopInfo, LoopKind, Site};
 use crate::body::{Arm, Condition, ExprId, ExprKind, PatId, Stmt};
 use crate::collect::{alias_of, name_ref};
-use crate::defs::{Entity, StdModule};
+use crate::defs::Entity;
 use crate::report::{attributes, node_span, token_span};
 use crate::ty::{DefKind, Ty};
 
@@ -205,7 +205,7 @@ impl Checker<'_, '_> {
             return Entity::Error;
         };
         let mut entity = match first.as_str() {
-            "std" => Entity::Std(StdModule::Root),
+            "std" => Entity::Module(self.map.modules[self.map.std_root].def),
             "pkg" => Entity::Module(self.map.modules[0].def),
             "self" => Entity::Module(self.map.modules[self.module].def),
             "super" => match self.map.modules[self.module].parent {

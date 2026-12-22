@@ -1,0 +1,216 @@
+import std.sys
+import std.ops.Add
+import std.ops.AddAssign
+import std.ops.BitAnd
+import std.ops.BitNot
+import std.ops.Mul
+import std.ops.Neg
+import std.ops.Not
+import std.ops.Shl
+import std.ops.Sub
+
+struct Vector {
+    x: Int
+    y: Int
+}
+
+extend Vector: Add {
+    type Output = Vector
+
+    fn add(self, rhs: Vector) -> Vector {
+        Vector { x: self.x + rhs.x, y: self.y + rhs.y }
+    }
+}
+
+extend Vector: Sub {
+    type Output = Vector
+
+    fn sub(self, rhs: Vector) -> Vector {
+        Vector { x: self.x - rhs.x, y: self.y - rhs.y }
+    }
+}
+
+extend Vector: Mul<Int> {
+    type Output = Vector
+
+    fn mul(self, rhs: Int) -> Vector {
+        Vector { x: self.x * rhs, y: self.y * rhs }
+    }
+}
+
+extend Vector: Mul {
+    type Output = Int
+
+    fn mul(self, rhs: Vector) -> Int {
+        self.x * rhs.x + self.y * rhs.y
+    }
+}
+
+extend Vector: Neg {
+    type Output = Vector
+
+    fn neg(self) -> Vector {
+        Vector { x: -self.x, y: -self.y }
+    }
+}
+
+extend Vector: Eq {
+    fn eq(self, other: Vector) -> Bool {
+        self.x == other.x && self.y == other.y
+    }
+}
+
+struct Score {
+    value: Int
+}
+
+extend Score: Eq {
+    fn eq(self, other: Score) -> Bool {
+        self.value == other.value
+    }
+}
+
+extend Score: Ord {
+    fn compare(self, other: Score) -> Option<Ordering> {
+        self.value.compare(other.value)
+    }
+}
+
+extend Score: AddAssign<Int> {
+    fn add_assign(var self, rhs: Int) {
+        self.value += rhs
+    }
+}
+
+struct Mask {
+    bits: Int
+}
+
+extend Mask: BitAnd {
+    type Output = Mask
+
+    fn bitand(self, rhs: Mask) -> Mask {
+        Mask { bits: self.bits & rhs.bits }
+    }
+}
+
+extend Mask: BitNot {
+    type Output = Mask
+
+    fn bitnot(self) -> Mask {
+        Mask { bits: ~self.bits }
+    }
+}
+
+extend Mask: Not {
+    type Output = Bool
+
+    fn not(self) -> Bool {
+        self.bits == 0
+    }
+}
+
+extend Mask: Shl {
+    type Output = Mask
+
+    fn shl(self, rhs: Int) -> Mask {
+        Mask { bits: self.bits << rhs }
+    }
+}
+
+fn sum<T: Add<Output = T>>(a: T, b: T) -> T {
+    a + b
+}
+
+fn largest<T: Ord>(a: T, b: T) -> T {
+    if a >= b { a } else { b }
+}
+
+fn same<T: Eq>(a: T, b: T) -> Bool {
+    a == b && !(a != b)
+}
+
+fn double<T: Add<Output = T>>(value: T) -> T {
+    var total = value
+    total += value
+    total
+}
+
+fn zero<T: Default>() -> T {
+    T.default()
+}
+
+fn copy<T: Clone>(value: T) -> T {
+    value.clone()
+}
+
+fn order<T: TotalOrd>(a: T, b: T) -> Ordering {
+    a.cmp(b)
+}
+
+fn check(holds: Bool, code: Int) {
+    if !holds {
+        sys.exit(code)
+    }
+}
+
+fn main() {
+    let a = Vector { x: 1, y: 2 }
+    let b = Vector { x: 3, y: 4 }
+
+    check(a + b == Vector { x: 4, y: 6 }, 1)
+    check(b - a == Vector { x: 2, y: 2 }, 2)
+    check(a * 3 == Vector { x: 3, y: 6 }, 3)
+    check(a * b == 11, 4)
+    check(-a == Vector { x: -1, y: -2 }, 5)
+    check(a != b, 6)
+    check(sum(a, b).y == 6, 7)
+    check(sum(2, 3) == 5, 8)
+
+    var moving = a
+    moving += b
+    check(moving.x == 4, 9)
+    check(double(a).y == 4, 10)
+    check(double(7) == 14, 11)
+
+    let low = Score { value: 1 }
+    let high = Score { value: 2 }
+    check(low < high, 12)
+    check(low <= low, 13)
+    check(high > low, 14)
+    check(high >= low, 15)
+    check(largest(low, high).value == 2, 16)
+    check(largest(9, 4) == 9, 17)
+    check(same(a, a), 18)
+    check(same('x', 'x'), 19)
+
+    var counted = Score { value: 5 }
+    counted += 3
+    check(counted.value == 8, 20)
+
+    let mask = Mask { bits: 6 }
+    check((mask & Mask { bits: 3 }).bits == 2, 21)
+    check((~mask).bits == -7, 22)
+    check(!Mask { bits: 0 }, 23)
+    check((mask << 2).bits == 24, 24)
+
+    let none: Int = zero()
+    check(none == 0, 25)
+    check(!zero<Bool>(), 26)
+    check(copy(12) == 12, 27)
+    check(copy(true), 28)
+    check(order(1, 2) == order(3, 4), 29)
+
+    match low.compare(high) {
+        Some(Ordering.Less) => {}
+        _ => sys.exit(30)
+    }
+    let outcome: Result<Int, Bool> = Ok(31)
+    match outcome {
+        Ok(value) => check(value == 31, 31)
+        Err(_) => sys.exit(32)
+    }
+
+    let written = sys.write(1, "operators ok\n")
+    sys.exit(0)
+}

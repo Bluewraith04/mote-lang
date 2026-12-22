@@ -1,0 +1,139 @@
+//! The items of `std` the compiler knows, and what it gives the scalar types.
+
+use crate::body::{BinaryOp, UnaryOp};
+use crate::ty::Ty;
+
+/// The files of `std`, by path.
+pub(crate) const SOURCES: [(&str, &str); 8] = [
+    ("<std>/mod.mote", include_str!("../../../std/mod.mote")),
+    ("<std>/clone.mote", include_str!("../../../std/clone.mote")),
+    ("<std>/cmp.mote", include_str!("../../../std/cmp.mote")),
+    ("<std>/ops.mote", include_str!("../../../std/ops.mote")),
+    (
+        "<std>/option.mote",
+        include_str!("../../../std/option.mote"),
+    ),
+    (
+        "<std>/prelude.mote",
+        include_str!("../../../std/prelude.mote"),
+    ),
+    (
+        "<std>/result.mote",
+        include_str!("../../../std/result.mote"),
+    ),
+    ("<std>/sys.mote", include_str!("../../../std/sys.mote")),
+];
+
+/// A trait of `std` that syntax or the scalar types refer to.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum Lang {
+    Eq,
+    Ord,
+    TotalOrd,
+    Clone,
+    Default,
+    Neg,
+    Not,
+    BitNot,
+    /// The trait of a binary operator, as in `a + b`.
+    Binary(BinaryOp),
+    /// The trait of a compound assignment, as in `a += b`.
+    Assign(BinaryOp),
+}
+
+const OPERATORS: [(BinaryOp, &str, &str); 10] = [
+    (BinaryOp::Add, "Add", "add"),
+    (BinaryOp::Subtract, "Sub", "sub"),
+    (BinaryOp::Multiply, "Mul", "mul"),
+    (BinaryOp::Divide, "Div", "div"),
+    (BinaryOp::Remainder, "Rem", "rem"),
+    (BinaryOp::BitAnd, "BitAnd", "bitand"),
+    (BinaryOp::BitOr, "BitOr", "bitor"),
+    (BinaryOp::BitXor, "BitXor", "bitxor"),
+    (BinaryOp::ShiftLeft, "Shl", "shl"),
+    (BinaryOp::ShiftRight, "Shr", "shr"),
+];
+
+const NAMED: [(Lang, &str, &str); 8] = [
+    (Lang::Eq, "cmp", "Eq"),
+    (Lang::Ord, "cmp", "Ord"),
+    (Lang::TotalOrd, "cmp", "TotalOrd"),
+    (Lang::Clone, "clone", "Clone"),
+    (Lang::Default, "clone", "Default"),
+    (Lang::Neg, "ops", "Neg"),
+    (Lang::Not, "ops", "Not"),
+    (Lang::BitNot, "ops", "BitNot"),
+];
+
+impl Lang {
+    /// Every trait with the module of `std` and the name that declare it.
+    pub(crate) fn all() -> impl Iterator<Item = (Lang, &'static str, String)> {
+        let named = NAMED
+            .iter()
+            .map(|&(lang, module, name)| (lang, module, name.to_string()));
+        let operators = OPERATORS.iter().flat_map(|&(op, name, _)| {
+            [
+                (Lang::Binary(op), "ops", name.to_string()),
+                (Lang::Assign(op), "ops", format!("{name}Assign")),
+            ]
+        });
+        named.chain(operators)
+    }
+
+    /// The trait and the method that a binary operator calls.
+    pub(crate) fn of_operator(op: BinaryOp) -> Option<(Lang, &'static str)> {
+        use BinaryOp as B;
+        Some(match op {
+            B::Equal => (Lang::Eq, "eq"),
+            B::NotEqual => (Lang::Eq, "ne"),
+            B::Less => (Lang::Ord, "lt"),
+            B::LessEqual => (Lang::Ord, "le"),
+            B::Greater => (Lang::Ord, "gt"),
+            B::GreaterEqual => (Lang::Ord, "ge"),
+            B::And | B::Or => return None,
+            _ => {
+                let &(_, _, method) = OPERATORS.iter().find(|(o, ..)| *o == op)?;
+                (Lang::Binary(op), method)
+            }
+        })
+    }
+
+    /// The method of the compound assignment of an operator.
+    pub(crate) fn assign_method(op: BinaryOp) -> Option<String> {
+        let &(_, _, method) = OPERATORS.iter().find(|(o, ..)| *o == op)?;
+        Some(format!("{method}_assign"))
+    }
+
+    pub(crate) fn of_unary(op: UnaryOp) -> (Lang, &'static str) {
+        match op {
+            UnaryOp::Negate => (Lang::Neg, "neg"),
+            UnaryOp::Not => (Lang::Not, "not"),
+            UnaryOp::BitNot => (Lang::BitNot, "bitnot"),
+        }
+    }
+
+    /// Whether the compiler gives the trait to the scalar type `of`; `rhs` is
+    /// the argument of the trait, if it has one and it is known.
+    pub(crate) fn built_in(self, of: Ty, rhs: Option<Ty>) -> bool {
+        use BinaryOp as B;
+        let int = matches!(of, Ty::Int(_));
+        let number = int || matches!(of, Ty::Float(_));
+        let scalar = number || matches!(of, Ty::Bool | Ty::Char);
+        let same = rhs.is_none_or(|rhs| rhs == of);
+        match self {
+            Lang::Eq | Lang::Ord => scalar && same,
+            Lang::TotalOrd => int || matches!(of, Ty::Bool | Ty::Char),
+            Lang::Clone | Lang::Default => scalar,
+            Lang::Neg => matches!(of, Ty::Float(_)) || matches!(of, Ty::Int(i) if i.signed()),
+            Lang::Not => of == Ty::Bool,
+            Lang::BitNot => int,
+            Lang::Binary(op) | Lang::Assign(op) => match op {
+                B::ShiftLeft | B::ShiftRight => {
+                    int && rhs.is_none_or(|rhs| matches!(rhs, Ty::Int(_)))
+                }
+                B::BitAnd | B::BitOr | B::BitXor => (int || of == Ty::Bool) && same,
+                _ => number && same,
+            },
+        }
+    }
+}

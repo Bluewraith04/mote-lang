@@ -1,0 +1,9 @@
+//! Copies and default values.
+
+pub trait Clone {
+    fn clone(self) -> Self
+}
+
+pub trait Default {
+    fn default() -> Self
+}

@@ -1,0 +1,6 @@
+//! A value that may be absent.
+
+pub enum Option<T> {
+    Some(T),
+    None,
+}

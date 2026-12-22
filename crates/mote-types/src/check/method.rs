@@ -104,6 +104,10 @@ impl Checker<'_, '_> {
 
     /// Whether an `extend` block gives `trait_` to a type that `ty` can be.
     fn conforms(&mut self, ty: Ty, trait_: DefId) -> bool {
+        let lang = self.map.lang_of(trait_);
+        if lang.is_some_and(|l| l.built_in(self.table.resolve(ty), None)) {
+            return true;
+        }
         impls_of(self.cx, trait_).0.iter().any(|&extend| {
             let Some(header) = conformance(self.cx, extend) else {
                 return false;
@@ -115,6 +119,12 @@ impl Checker<'_, '_> {
             self.table.rollback(snapshot);
             fits
         })
+    }
+
+    /// Whether a bound or a conformance gives `ty` the trait that declares
+    /// `method`.
+    pub(super) fn implements(&mut self, ty: Ty, trait_: DefId, method: Symbol) -> bool {
+        self.bounds_with(ty, method).contains(&trait_) || self.conforms(ty, trait_)
     }
 
     fn in_scope_with(&mut self, ty: Ty, name: Symbol) -> Vec<(DefId, Import)> {
