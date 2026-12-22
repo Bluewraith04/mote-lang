@@ -583,6 +583,9 @@ query! {
 
 /// The name of a type as it is written from the package root.
 pub fn type_name(map: &DefMap, ty: Ty) -> String {
+    if let Ty::Len(length) = ty {
+        return length.to_string();
+    }
     let Ty::Adt(def, args) = ty else {
         return ty
             .builtin_name()

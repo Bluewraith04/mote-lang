@@ -83,7 +83,7 @@ fn primitive(ty: Ty, spec: TargetSpec) -> Layout {
             let parts = [integer(IntTy::I64, spec), pointer(spec)].map(|s| Arc::new(scalar(s)));
             aggregate::structure(&parts, max_size(spec)).expect("two words fit every target")
         }
-        Ty::Adt(..) | Ty::Param(_) | Ty::Proj(..) | Ty::Var(_) | Ty::Error => {
+        Ty::Adt(..) | Ty::Param(_) | Ty::Proj(..) | Ty::Var(_) | Ty::Len(_) | Ty::Error => {
             mote_base::ice!("the layout of {ty:?} was asked for")
         }
     }
@@ -120,8 +120,44 @@ fn too_large(cx: &Cx<'_>, def: DefId, adt: &AdtSig, at: aggregate::Overflow, spe
     });
 }
 
+/// The layout of `[element; length]`, `None` if it is too large.
+fn array(cx: &Cx<'_>, def: DefId, args: TyList, target: Target) -> Option<Layout> {
+    let &[element, Ty::Len(length)] = args.as_slice() else {
+        mote_base::ice!("an array without an element and a length");
+    };
+    let element = layout_of(cx, (element, target))?;
+    let spec = target.spec();
+    let layout = aggregate::array(&element, length, max_size(spec));
+    if layout.is_none() {
+        let map = def_map(cx, ());
+        let Some(span) = name_span(cx, &map, def) else {
+            mote_base::ice!("the array type has no declaration");
+        };
+        let diag = Diag::error(
+            Code::E7107,
+            format!(
+                "an array of {length} elements is too large for {}",
+                spec.triple
+            ),
+        )
+        .primary(span, "an array of this type passes the limit")
+        .rule(format!(
+            "A value takes at most {} bytes on this target.",
+            max_size(spec)
+        ))
+        .help("use a smaller length");
+        cx.diags(|sink| {
+            diag.emit(sink);
+        });
+    }
+    layout
+}
+
 /// The layout of one instance of a struct or enum, `None` if it is too large.
 fn adt(cx: &Cx<'_>, def: DefId, args: TyList, target: Target) -> Option<Layout> {
+    if def_map(cx, ()).array_def() == Some(def) {
+        return array(cx, def, args, target);
+    }
     let Some(adt) = adt_instance(cx, (def, args)) else {
         mote_base::ice!("the layout of a definition that is not a type was asked for");
     };

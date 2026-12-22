@@ -282,6 +282,11 @@ impl DefMap {
         module >= self.std_root
     }
 
+    /// The struct of `std` that is a fixed array.
+    pub fn array_def(&self) -> Option<DefId> {
+        self.std_item("array", "Array")
+    }
+
     /// The struct of `std` that is the tuple of `arity` elements.
     pub fn tuple_def(&self, arity: usize) -> Option<DefId> {
         self.std_item("tuple", &format!("Tuple{arity}"))

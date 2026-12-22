@@ -3,7 +3,7 @@
 use std::fmt::Write;
 
 use super::names::{
-    BINARY, CASTS, FAULTS, FLOAT_PREDS, INT_PREDS, OVERFLOW, UNARY, name_of, scalar_name,
+    BINARY, CASTS, FLOAT_PREDS, INT_PREDS, OVERFLOW, UNARY, fault_name, name_of, scalar_name,
 };
 use crate::ir::{
     AggClass, Callee, Edge, FieldKind, Function, InstId, Op, Signature, Tag, Type, ValueId,
@@ -312,9 +312,9 @@ impl Printer<'_> {
             }
             Op::Fault { kind, operands } => {
                 if operands.is_empty() {
-                    format!("fault {}", name_of(FAULTS, *kind))
+                    format!("fault {}", fault_name(*kind))
                 } else {
-                    format!("fault {} {}", name_of(FAULTS, *kind), self.values(operands))
+                    format!("fault {} {}", fault_name(*kind), self.values(operands))
                 }
             }
             Op::Unreachable => "unreachable".to_string(),

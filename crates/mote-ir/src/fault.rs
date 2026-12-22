@@ -29,6 +29,10 @@ pub fn fault_message(kind: FaultKind, operand: u64) -> String {
             format!("shift out of range: shift amount {operand} out of range")
         }
         FaultKind::UnwrapNull => "unwrapped null".to_string(),
+        FaultKind::IndexOutOfBounds(length) => {
+            let index = operand as i64;
+            format!("index out of bounds: index {index} out of bounds for length {length}")
+        }
     }
 }
 
@@ -36,7 +40,10 @@ pub fn fault_message(kind: FaultKind, operand: u64) -> String {
 pub fn fault_report(site: &FaultSite, first_operand: u64) -> String {
     let (head, tail) = fault_report_parts(site);
     match tail {
-        Some(tail) => format!("{head}{first_operand}{tail}"),
+        Some(tail) => match site.kind {
+            FaultKind::IndexOutOfBounds(_) => format!("{head}{}{tail}", first_operand as i64),
+            _ => format!("{head}{first_operand}{tail}"),
+        },
         None => head,
     }
 }
@@ -54,20 +61,30 @@ pub fn fault_report_parts(site: &FaultSite) -> (String, Option<String>) {
             "fault: shift out of range: shift amount ".to_string(),
             Some(format!(" out of range\n{rest}")),
         ),
+        FaultKind::IndexOutOfBounds(length) => (
+            "fault: index out of bounds: index ".to_string(),
+            Some(format!(" out of bounds for length {length}\n{rest}")),
+        ),
         kind => (format!("fault: {}\n{rest}", fault_message(kind, 0)), None),
     }
 }
 
 /// The bytes of a fault site in a built program.
 ///
-/// Three little endian 64 bit words, then the texts: whether a number goes
-/// between the texts, the length of the first text and the length of the
+/// Three little endian 64 bit words, then the texts: the number that goes
+/// between the texts (0 none, 1 unsigned, 2 signed), the length of the first
+/// text and the length of the
 /// second.
 pub fn fault_record(site: &FaultSite) -> Vec<u8> {
     let (head, tail) = fault_report_parts(site);
     let tail_text = tail.as_deref().unwrap_or("");
     let mut record = Vec::new();
-    record.extend_from_slice(&u64::from(tail.is_some()).to_le_bytes());
+    let number: u64 = match site.kind {
+        _ if tail.is_none() => 0,
+        FaultKind::IndexOutOfBounds(_) => 2,
+        _ => 1,
+    };
+    record.extend_from_slice(&number.to_le_bytes());
     record.extend_from_slice(&(head.len() as u64).to_le_bytes());
     record.extend_from_slice(&(tail_text.len() as u64).to_le_bytes());
     record.extend_from_slice(head.as_bytes());
@@ -79,7 +96,8 @@ pub fn fault_record(site: &FaultSite) -> Vec<u8> {
 mod tests {
     use super::*;
 
-    const KINDS: [FaultKind; 10] = [
+    const KINDS: [FaultKind; 11] = [
+        FaultKind::IndexOutOfBounds(3),
         FaultKind::UnwrapNull,
         FaultKind::OverflowAdd,
         FaultKind::OverflowSub,
@@ -101,7 +119,9 @@ mod tests {
             String::from_utf8(record[24 + from..24 + from + length].to_vec()).unwrap()
         };
         let mut out = text(0, head);
-        if has_number != 0 {
+        if has_number == 2 {
+            out.push_str(&(first as i64).to_string());
+        } else if has_number == 1 {
             out.push_str(&first.to_string());
         }
         out.push_str(&text(head, tail));

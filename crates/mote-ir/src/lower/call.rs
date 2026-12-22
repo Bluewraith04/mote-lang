@@ -181,7 +181,7 @@ impl Lowerer<'_, '_> {
 fn is_place(body: &TypedBody, expr: ExprId) -> bool {
     match body.expr(expr).kind {
         ExprKind::Local(_) => true,
-        ExprKind::Field { base, .. } => is_place(body, base),
+        ExprKind::Field { base, .. } | ExprKind::Index { base, .. } => is_place(body, base),
         _ => false,
     }
 }

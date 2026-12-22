@@ -118,6 +118,17 @@ impl Flow<'_> {
                 }
             }
             ExprKind::Field { base, .. } => self.expr(*base),
+            ExprKind::Index { base, index } => {
+                self.expr(*base);
+                self.expr(*index);
+            }
+            ExprKind::Array { elements } => {
+                for &element in elements {
+                    self.expr(element);
+                }
+            }
+            ExprKind::Repeat { value } => self.expr(*value),
+            ExprKind::Len(base) => self.expr(*base),
             ExprKind::Call { receiver, args, .. } => {
                 if let Some(receiver) = *receiver {
                     self.expr(receiver);

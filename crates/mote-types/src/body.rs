@@ -162,6 +162,21 @@ pub enum ExprKind {
     Return(Option<ExprId>),
     /// The fault of `!` on `null`.
     UnwrappedNull,
+    /// A fixed array of the elements, in order.
+    Array {
+        elements: Vec<ExprId>,
+    },
+    /// A fixed array of copies of one value.
+    Repeat {
+        value: ExprId,
+    },
+    /// An element of a fixed array.
+    Index {
+        base: ExprId,
+        index: ExprId,
+    },
+    /// The length of a fixed array.
+    Len(ExprId),
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]

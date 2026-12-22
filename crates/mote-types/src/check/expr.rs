@@ -107,7 +107,8 @@ impl Checker<'_, '_> {
             E::ContinueExpr(e) => return self.continue_expr(e, span),
             E::ReturnExpr(e) => return self.return_expr(e, span),
             E::TupleExpr(tuple) => return self.tuple(tuple, span, expected),
-            E::ArrayExpr(_) | E::RepeatExpr(_) => "arrays",
+            E::ArrayExpr(e) => return self.array_literal(e, span, expected),
+            E::RepeatExpr(e) => return self.repeat(e, span, expected),
             E::MapExpr(_) => "map literals",
             E::Closure(_) => "closures",
             E::FstringExpr(_) => "f-strings",
@@ -119,7 +120,7 @@ impl Checker<'_, '_> {
             E::TryExpr(e) => return self.try_expr(e, span),
             E::UnwrapExpr(e) => return self.unwrap(e, span, expected),
             E::OptChainExpr(e) => return self.opt_field(e, span),
-            E::IndexExpr(_) => "indexing",
+            E::IndexExpr(e) => return self.index(e, span),
             E::RangeExpr(_) => "a range outside `for`",
             // The parser reports a `let` outside a condition.
             E::LetCond(_) => return self.poison(span),

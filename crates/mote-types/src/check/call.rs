@@ -387,6 +387,12 @@ impl Checker<'_, '_> {
             self.table.unify(ty, default);
             ty = default;
         }
+        if name.as_str() == "len"
+            && args.is_empty()
+            && let Some(len) = self.array_len(receiver, span)
+        {
+            return len;
+        }
         let Some(method) = self.find_method(ty, name, name_span, span) else {
             self.stray(args);
             return self.poison(span);

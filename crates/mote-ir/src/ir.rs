@@ -433,6 +433,8 @@ pub enum FaultKind {
     ShiftOutOfRange,
     /// `!` on `null`.
     UnwrapNull,
+    /// An index outside an array of this length; the operand is the index.
+    IndexOutOfBounds(u32),
 }
 
 /// A branch to a block, with one operand per parameter of the block.

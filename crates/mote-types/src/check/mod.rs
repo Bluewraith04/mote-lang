@@ -1,5 +1,6 @@
 //! Checks one function: the context, coercions and the final pass over types.
 
+mod array;
 mod call;
 mod control;
 mod expr;
@@ -371,6 +372,10 @@ impl Checker<'_, '_> {
             Ty::String => "String".into(),
             Ty::StrSlice => "StrSlice".into(),
             ty @ Ty::Adt(def, args) => {
+                if let Some((element, length)) = self.as_array(ty) {
+                    let element = self.name_within(element, depth.saturating_sub(1));
+                    return format!("[{element}; {}]", self.name_within(length, depth));
+                }
                 if let Some(inner) = self.as_option(ty) {
                     return match depth.checked_sub(1) {
                         Some(depth) => format!("{}?", self.name_within(inner, depth)),
@@ -421,6 +426,7 @@ impl Checker<'_, '_> {
                 let of = self.name_within(self_ty, depth.saturating_sub(1));
                 format!("{of}.{}", self.name_of_def(assoc))
             }
+            Ty::Len(length) => length.to_string(),
             Ty::Error => "{unknown}".into(),
         }
     }

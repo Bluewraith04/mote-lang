@@ -108,7 +108,7 @@ impl Checker<'_, '_> {
                 Some(VarKind::Float) => Class::Float,
                 _ => Class::Unknown,
             },
-            Ty::Error | Ty::Never => Class::Unknown,
+            Ty::Error | Ty::Never | Ty::Len(_) => Class::Unknown,
             Ty::Null | Ty::Adt(..) | Ty::Param(_) | Ty::Proj(..) => Class::Other,
         }
     }
@@ -377,7 +377,7 @@ impl Checker<'_, '_> {
                     Place::Immutable(local)
                 }
             }
-            ExprKind::Field { base, .. } => self.place(base),
+            ExprKind::Field { base, .. } | ExprKind::Index { base, .. } => self.place(base),
             // A reported expression is not reported again.
             ExprKind::Error => Place::Mutable,
             _ => Place::Temporary,

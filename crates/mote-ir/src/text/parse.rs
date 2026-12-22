@@ -4,7 +4,7 @@ use std::collections::BTreeMap;
 use std::fmt;
 
 use super::names::{
-    BINARY, CASTS, FAULTS, FLOAT_PREDS, INT_PREDS, OVERFLOW, UNARY, intrinsic, lookup,
+    BINARY, CASTS, FLOAT_PREDS, INT_PREDS, OVERFLOW, UNARY, fault_kind, intrinsic, lookup,
     scalar_from_name, vector_from_name,
 };
 use crate::ir::{
@@ -877,7 +877,7 @@ impl Parser {
                 Op::Ret(values)
             }
             "fault" => {
-                let kind = lookup(FAULTS, &c.word()?).ok_or("a fault kind expected")?;
+                let kind = fault_kind(&c.word()?).ok_or("a fault kind expected")?;
                 let mut operands = Vec::new();
                 if matches!(c.peek(), Some(Tok::Value(_))) {
                     loop {

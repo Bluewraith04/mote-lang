@@ -75,6 +75,23 @@ pub fn lookup<T: Copy>(table: &[(T, &'static str)], text: &str) -> Option<T> {
         .map(|(v, _)| *v)
 }
 
+/// The index fault carries the length in its name.
+const INDEX_FAULT: &str = "index_out_of_bounds_";
+
+pub fn fault_name(kind: FaultKind) -> String {
+    match kind {
+        FaultKind::IndexOutOfBounds(length) => format!("{INDEX_FAULT}{length}"),
+        kind => name_of(FAULTS, kind).to_string(),
+    }
+}
+
+pub fn fault_kind(text: &str) -> Option<FaultKind> {
+    match text.strip_prefix(INDEX_FAULT) {
+        Some(length) => length.parse().ok().map(FaultKind::IndexOutOfBounds),
+        None => lookup(FAULTS, text),
+    }
+}
+
 pub fn intrinsic(text: &str) -> Option<Intrinsic> {
     Intrinsic::ALL.iter().copied().find(|i| i.name() == text)
 }

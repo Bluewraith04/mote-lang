@@ -1,0 +1,3 @@
+fn read(values: [Int; 3], at: UInt8) -> Int {
+    values[at] //~ E2050
+}

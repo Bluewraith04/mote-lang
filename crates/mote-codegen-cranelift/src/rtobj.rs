@@ -416,13 +416,20 @@ fn define_fault<M: Module>(
         let print = b.create_block();
         let print_pos = b.append_block_param(print, i64t);
         let has = b.ins().icmp_imm_s(IntCC::NotEqual, has_number, 0);
+        // A signed number that is negative is written as its magnitude.
+        let signed = b.ins().icmp_imm_s(IntCC::Equal, has_number, 2);
+        let below = b.ins().icmp_imm_s(IntCC::SignedLessThan, first, 0);
+        let negative = b.ins().band(signed, below);
+        let negated = b.ins().ineg(first);
+        let magnitude = b.ins().select(negative, negated, first);
         b.ins().brif(has, number, &[], after, &[]);
 
         // The number is written backwards into a buffer, at least one digit.
         let buffer = slot(b, 32);
         b.switch_to_block(number);
         let end = int(b, i64t, 24);
-        b.ins().jump(digits, &[value_arg(end), value_arg(first)]);
+        b.ins()
+            .jump(digits, &[value_arg(end), value_arg(magnitude)]);
         b.switch_to_block(digits);
         let quotient = b.ins().udiv_imm_u(rest, 10);
         let tens = b.ins().imul_imm_u(quotient, 10);
@@ -443,9 +450,15 @@ fn define_fault<M: Module>(
         );
         b.switch_to_block(print);
         let base = b.ins().stack_addr(ptr, buffer, 0);
-        let at = b.ins().iadd(base, print_pos);
+        // The sign is stored before the digits and printed for a negative one.
+        let before = b.ins().iadd_imm_s(print_pos, -1);
+        let sign = b.ins().iadd(base, before);
+        let minus = int(b, types::I8, i64::from(b'-'));
+        b.ins().store(flags(), minus, sign, 0);
+        let start = b.ins().select(negative, before, print_pos);
+        let at = b.ins().iadd(base, start);
         let end = int(b, i64t, 24);
-        let count = b.ins().isub(end, print_pos);
+        let count = b.ins().isub(end, start);
         let stderr = int(b, i64t, 2);
         b.ins().call(write, &[stderr, count, at]);
         b.ins().jump(after, &[]);

@@ -1,0 +1,63 @@
+//! Fixed arrays, `[T; N]`.
+
+struct Array<T, N>
+
+extend<T: Eq, N> Array<T, N>: Eq {
+    fn eq(self, other: Self) -> Bool {
+        var at = 0
+        while at < self.len() {
+            if self[at] != other[at] {
+                return false
+            }
+            at += 1
+        }
+        true
+    }
+}
+
+extend<T: Ord, N> Array<T, N>: Ord {
+    /// The order of the first elements that are not equal.
+    fn compare(self, other: Self) -> Ordering? {
+        var at = 0
+        while at < self.len() {
+            match self[at].compare(other[at]) {
+                Some(Ordering.Equal) => {}
+                result => return result,
+            }
+            at += 1
+        }
+        Some(Ordering.Equal)
+    }
+}
+
+extend<T: TotalOrd, N> Array<T, N>: TotalOrd {
+    fn cmp(self, other: Self) -> Ordering {
+        var at = 0
+        while at < self.len() {
+            match self[at].cmp(other[at]) {
+                Ordering.Equal => {}
+                result => return result,
+            }
+            at += 1
+        }
+        Ordering.Equal
+    }
+}
+
+extend<T: Clone, N> Array<T, N>: Clone {
+    fn clone(self) -> Self {
+        var out = self
+        var at = 0
+        while at < self.len() {
+            out[at] = self[at].clone()
+            at += 1
+        }
+        out
+    }
+}
+
+extend<T: Default, N> Array<T, N>: Default {
+    fn default() -> Self {
+        [T.default(); N]
+    }
+}

@@ -74,6 +74,29 @@ impl Lowerer<'_, '_> {
                 receiver,
                 args,
             } => self.lower_call(id, callee, *receiver, args),
+            ExprKind::Index { base, index } => {
+                let place = if self.is_place(*base) {
+                    self.lower_place(id)?
+                } else {
+                    let base_ty = self.ty_of(*base);
+                    let spilled = self.spill(*base)?;
+                    self.element_place(&spilled, base_ty, *index, span)?
+                };
+                Ok(self.read_place(&place))
+            }
+            ExprKind::Array { elements } => self.array(expr.ty, elements),
+            ExprKind::Repeat { value } => self.repeat(expr.ty, *value),
+            ExprKind::Len(base) => {
+                let (_, length) = self.types.array(self.ty_of(*base)).unwrap_or_else(|| {
+                    mote_base::ice!("the length of a value that is not an array")
+                });
+                if self.is_place(*base) {
+                    self.lower_place(*base)?;
+                } else {
+                    self.lower_expr(*base)?;
+                }
+                Ok(Some(self.b.iconst(Type::I64, u128::from(length))))
+            }
             ExprKind::Unary { op, operand } => self.unary(*op, *operand, expr.ty, span),
             ExprKind::Binary { op, lhs, rhs } => self.binary(id, *op, *lhs, *rhs, span),
             ExprKind::Assign { op, place, value } => {
@@ -508,7 +531,7 @@ impl Lowerer<'_, '_> {
     fn is_place(&self, id: ExprId) -> bool {
         match self.body.typed.expr(id).kind {
             ExprKind::Local(_) => true,
-            ExprKind::Field { base, .. } => self.is_place(base),
+            ExprKind::Field { base, .. } | ExprKind::Index { base, .. } => self.is_place(base),
             _ => false,
         }
     }
@@ -567,6 +590,11 @@ impl Lowerer<'_, '_> {
                         })
                     }
                 }
+            }
+            ExprKind::Index { base, index } => {
+                let base_ty = self.ty_of(*base);
+                let place = self.lower_place(*base)?;
+                self.element_place(&place, base_ty, *index, expr.span)
             }
             _ => mote_base::ice!("an expression that is not a place was assigned to"),
         }
