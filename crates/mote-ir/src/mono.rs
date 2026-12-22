@@ -154,7 +154,7 @@ fn report(cx: &Cx<'_>, map: &DefMap, stack: &[Frame], callee: Instance) {
     };
     // The calls that show how the arguments change.
     for pair in stack.windows(2).skip(1).take(3) {
-        let called = instance_name(map, pair[1].instance.0, pair[1].instance.1);
+        let called = instance_name(cx, map, pair[1].instance.0, pair[1].instance.1);
         diag = diag.chain_step(call(&pair[0]), format!("then `{called}` is called"));
     }
     cx.diags(|sink| {

@@ -686,6 +686,13 @@ impl Collector<'_, '_> {
                 "Only modules and types have members.",
                 "shorten the path",
             ),
+            PathError::Ambiguous => error(
+                Code::E3060,
+                span,
+                format!("`{name}` is declared by more than one `extend` block"),
+                "A name stands for one thing.",
+                "name it through the type and its arguments",
+            ),
             PathError::Unsupported => unsupported(span, "this part of `std`"),
             PathError::Silent => return,
         };
@@ -817,7 +824,7 @@ impl Collector<'_, '_> {
         let def = self.def_id(owner, DefKind::Function, name);
         let at = self.map.index[&owner] as usize;
         let data = &self.map.defs[at];
-        if data.variants.contains(&name) || data.methods.iter().any(|(n, _)| *n == name) {
+        if data.variants.contains(&name) {
             self.emit(error(
                 Code::E1003,
                 span,

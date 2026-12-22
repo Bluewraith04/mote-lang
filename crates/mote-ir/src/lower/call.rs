@@ -72,7 +72,7 @@ impl Lowerer<'_, '_> {
                 let operands: Vec<ValueId> = values.into_iter().flatten().flatten().collect();
                 let map = self.map.clone();
                 let target = IrCallee::Direct(CalleeRef {
-                    name: instance_name(&map, def, type_args),
+                    name: instance_name(self.cx, &map, def, type_args),
                     sig: ir_sig.clone(),
                     suspends: false,
                 });

@@ -262,7 +262,7 @@ fn lower(cx: &Cx<'_>, s: &Settings<'_>) -> (Rendered, Option<Module>) {
             Some(function) => module.insert(function),
             None => mote_base::ice!(
                 "`{}` has no IR and no error",
-                instance_name(&map, instance.0, instance.1)
+                instance_name(cx, &map, instance.0, instance.1)
             ),
         }
     }
@@ -327,7 +327,7 @@ fn generic_main(analysis: &Analysis) -> bool {
             let map = def_map(cx, ());
             map.defs.iter().any(|d| {
                 d.kind == DefKind::Function
-                    && instance_name(&map, d.def, TyList::EMPTY) == ENTRY
+                    && instance_name(cx, &map, d.def, TyList::EMPTY) == ENTRY
                     && !generics_of(cx, d.def).params.is_empty()
             })
         })

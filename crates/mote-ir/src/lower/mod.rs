@@ -14,7 +14,8 @@ use mote_types::body::{ExprId, ExprKind, LocalId, LoopId};
 use mote_types::sig::{Convention, FnSig, SigKind};
 use mote_types::ty::{DefId, DefKind};
 use mote_types::{
-    CheckedBody, DefMap, Ty, TyList, argument_names, def_map, instance_body, item_signature,
+    CheckedBody, DefMap, Ty, TyList, argument_names, def_map, generics_of, instance_body,
+    item_signature, symbol_arguments,
 };
 use rustc_hash::FxHashMap;
 
@@ -91,7 +92,8 @@ pub struct Lowering {
 }
 
 /// The name of an instance: that of its function, with its type arguments.
-pub fn instance_name(map: &DefMap, def: DefId, args: TyList) -> String {
+pub fn instance_name(cx: &Cx<'_>, map: &DefMap, def: DefId, args: TyList) -> String {
+    let args = symbol_arguments(&generics_of(cx, def), args);
     qualified_name(map, def) + &argument_names(map, args)
 }
 
@@ -126,7 +128,7 @@ pub fn lower_function(cx: &Cx<'_>, def: DefId, args: TyList, target: Target) -> 
     let Some((file, offset)) = mote_types::sig::declaration_site(cx, &map, def) else {
         return empty;
     };
-    let name = instance_name(&map, def, args);
+    let name = instance_name(cx, &map, def, args);
     let skeleton = Function::new(
         &name,
         Level::L0,

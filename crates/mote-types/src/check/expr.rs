@@ -419,6 +419,13 @@ impl Checker<'_, '_> {
                         );
                     }
                     PathError::Unsupported => self.unsupported(span, "this part of `std`"),
+                    PathError::Ambiguous => self.report(
+                        Code::E3060,
+                        span,
+                        format!("`{name}` is declared by more than one `extend` block"),
+                        "A name stands for one thing.",
+                        "name it through the type and its arguments",
+                    ),
                     PathError::Silent => {}
                     PathError::NotFound | PathError::NoMembers => self.report(
                         Code::E1001,

@@ -36,7 +36,7 @@ fn lower(db: &TestDb) -> Vec<String> {
             .map(|&instance| {
                 let ir = owned_ir(cx, (instance, Target::X86_64LinuxGnu));
                 assert!(ir.0.is_some(), "every instance lowers");
-                instance_name(&map, instance.0, instance.1)
+                instance_name(cx, &map, instance.0, instance.1)
             })
             .collect()
     })

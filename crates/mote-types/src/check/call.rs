@@ -5,7 +5,7 @@ use mote_syntax::SyntaxNode;
 use mote_syntax::ast::{self, AstNode};
 
 use super::expr::Resolved;
-use super::generic::Written;
+use super::generic::{Choice, Written};
 use super::ops::Place;
 use super::{Checker, Site};
 use crate::body::{Callee, ExprId, ExprKind};
@@ -407,38 +407,19 @@ impl Checker<'_, '_> {
                 return self.poison(span);
             }
         };
-        let methods = self
-            .map
-            .def(def)
-            .map(|d| d.methods.as_slice())
-            .unwrap_or(&[]);
-        let Some(&(_, method)) = methods.iter().find(|(n, _)| *n == name) else {
-            let owner = self.name_of_ty(ty);
-            let mut diag = crate::report::error(
-                Code::E1001,
-                name_span,
-                format!("`{owner}` has no method `{name}`"),
-                "A method is a function of an `extend` block with `self`.",
-                "check the spelling",
-            );
-            if let Some(close) = nearest(name.as_str(), methods.iter().map(|(n, _)| n.as_str())) {
-                diag = diag.suggest_maybe(name_span, "a similar method exists", close);
+        let method = match self.choose_method(def, name, ty, name_span) {
+            Choice::One(method) => method,
+            Choice::Ambiguous => {
+                self.stray(args);
+                return self.poison(span);
             }
-            self.diags.push(diag);
-            self.stray(args);
-            return self.poison(span);
+            Choice::Missing => {
+                self.no_method(def, name, ty, name_span);
+                self.stray(args);
+                return self.poison(span);
+            }
         };
-        if let Some(data) = self.map.def(method)
-            && !self.map.visible(data.vis, data.module, self.module)
-        {
-            self.report(
-                Code::E1030,
-                name_span,
-                format!("the method `{name}` is private"),
-                "A private name is visible in its module and the modules below it.",
-                "make it `pub(pkg)` or `pub`",
-            );
-        }
+        self.check_method_visibility(method, name, name_span);
         let item = item_signature(self.cx, method);
         let Some(signature) = item.as_fn() else {
             self.stray(args);
@@ -527,6 +508,23 @@ impl Checker<'_, '_> {
             Some(Ty::Adt(_, args)) => args.as_slice().to_vec(),
             _ => Vec::new(),
         }
+    }
+
+    fn no_method(&mut self, owner: DefId, name: Symbol, ty: Ty, span: Span) {
+        let written = self.name_of_ty(ty);
+        let mut diag = crate::report::error(
+            Code::E1001,
+            span,
+            format!("`{written}` has no method `{name}`"),
+            "A method is a function of an `extend` block with `self`.",
+            "check the spelling",
+        );
+        let methods = self.map.def(owner).map_or(&[][..], |d| &d.methods);
+        let others = methods.iter().filter(|(n, _)| *n != name);
+        if let Some(close) = nearest(name.as_str(), others.map(|(n, _)| n.as_str())) {
+            diag = diag.suggest_maybe(span, "a similar method exists", close);
+        }
+        self.diags.push(diag);
     }
 
     fn missing_var(&mut self, span: Span, what: &str) {

@@ -179,6 +179,14 @@ impl InferTable {
         }
     }
 
+    /// Whether two types can be unified; the table is left as it is.
+    pub fn can_unify(&mut self, a: Ty, b: Ty) -> bool {
+        let before = self.vars.clone();
+        let unified = self.unify(a, b);
+        self.vars = before;
+        unified
+    }
+
     /// Unifies two types, leaving the table as it was if they cannot be.
     pub fn try_unify(&mut self, a: Ty, b: Ty) -> bool {
         let before = self.vars.clone();

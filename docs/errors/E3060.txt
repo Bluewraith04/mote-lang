@@ -1,0 +1,57 @@
+TITLE
+    ambiguous method or operator
+
+RULE
+    A call names one function. When `extend` blocks for different instances
+    share a name, the type arguments tell which is meant.
+
+WHY
+    The compiler does not guess.
+
+WRONG
+        struct Slot<T> {
+            value: T
+        }
+
+        extend Slot<Int> {
+            fn zero() -> Int {
+                0
+            }
+        }
+
+        extend Slot<Bool> {
+            fn zero() -> Bool {
+                false
+            }
+        }
+
+        fn main() {
+            let zero = Slot.zero()
+        }
+
+RIGHT
+        struct Slot<T> {
+            value: T
+        }
+
+        extend Slot<Int> {
+            fn zero() -> Int {
+                0
+            }
+        }
+
+        extend Slot<Bool> {
+            fn zero() -> Bool {
+                false
+            }
+        }
+
+        fn main() {
+            let zero = Slot<Int>.zero()
+        }
+
+FIXES
+    1. Write the type arguments.
+
+SEE ALSO
+    E1003

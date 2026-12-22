@@ -6,9 +6,11 @@ use mote_base::{Code, Diag, FileId, StableHash, StableHasher, Symbol};
 use mote_db::{Cx, Participant, query};
 use mote_syntax::SyntaxNode;
 use mote_syntax::ast::{self, *};
+use rustc_hash::FxHashSet;
 
 use crate::collect::{name_of, name_ref};
 use crate::defs::{DefMap, def_map};
+use crate::infer::{InferTable, VarKind};
 use crate::lower::TypeScope;
 use crate::report::{error, node_span, unsupported};
 use crate::sig::{AdtSig, SigKind, declaration, item_signature, name_span};
@@ -175,22 +177,11 @@ impl<'db> Site<'_, 'db> {
         let Ty::Adt(_, args) = ty else {
             return (params, None);
         };
-        let mut seen = vec![false; params.len()];
-        for &arg in args.as_slice() {
-            match arg {
-                Ty::Param(at) if !seen[at as usize] => seen[at as usize] = true,
-                Ty::Error => return (params, None),
-                _ => {
-                    self.diags.push(unsupported(
-                        span,
-                        "`extend` of one instance of a generic type",
-                    ));
-                    return (params, None);
-                }
-            }
+        if args.as_slice().iter().any(|&arg| has_error(arg)) {
+            return (params, None);
         }
-        for (param, seen) in params.iter().zip(seen) {
-            if !seen {
+        for (at, param) in params.iter().enumerate() {
+            if !mentions(ty, at as u32) {
                 self.diags.push(error(
                     Code::E3046,
                     span,
@@ -205,6 +196,69 @@ impl<'db> Site<'_, 'db> {
         }
         (params, Some(ty))
     }
+}
+
+fn has_error(ty: Ty) -> bool {
+    match ty {
+        Ty::Error => true,
+        Ty::Adt(_, args) => args
+            .as_slice()
+            .iter()
+            .any(|&arg| mote_base::stack_guard(|| has_error(arg))),
+        _ => false,
+    }
+}
+
+/// Whether the parameter `at` appears in `ty`.
+fn mentions(ty: Ty, at: u32) -> bool {
+    match ty {
+        Ty::Param(param) => param == at,
+        Ty::Adt(_, args) => args
+            .as_slice()
+            .iter()
+            .any(|&arg| mote_base::stack_guard(|| mentions(arg, at))),
+        _ => false,
+    }
+}
+
+/// Whether the block of a method extends one instance, or some of them, and
+/// not the type at any arguments.
+pub fn is_specialised(generics: &Generics) -> bool {
+    let Some(Ty::Adt(_, args)) = generics.self_ty else {
+        return false;
+    };
+    let mut seen = FxHashSet::default();
+    !args
+        .as_slice()
+        .iter()
+        .all(|&arg| matches!(arg, Ty::Param(at) if seen.insert(at)))
+}
+
+/// Whether some instance is extended by the blocks of both methods.
+pub fn headers_unify(a: &Generics, b: &Generics) -> bool {
+    let (Some(x), Some(y)) = (a.self_ty, b.self_ty) else {
+        return false;
+    };
+    let mut table = InferTable::new(u32::MAX);
+    let mut open = |ty: Ty, count: usize| {
+        let vars: Vec<Ty> = (0..count).map(|_| table.fresh(VarKind::Any)).collect();
+        ty.substitute(&vars)
+    };
+    let (x, y) = (open(x, a.inherited), open(y, b.inherited));
+    table.unify(x, y)
+}
+
+/// The type arguments in the name of an instance. A method of a specialised
+/// block has those of the type it extends before its own.
+pub fn symbol_arguments(generics: &Generics, args: TyList) -> TyList {
+    if !is_specialised(generics) {
+        return args;
+    }
+    let Some(Ty::Adt(_, of)) = generics.self_ty.map(|ty| ty.substitute(args.as_slice())) else {
+        return args;
+    };
+    let own = args.as_slice().get(generics.inherited..).unwrap_or(&[]);
+    TyList::new(&[of.as_slice(), own].concat())
 }
 
 /// The `extend` block around a function, if there is one.

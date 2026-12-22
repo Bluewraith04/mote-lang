@@ -51,6 +51,49 @@ extend<T> Slot<T> {
     }
 }
 
+// One instance of a type has functions of its own.
+extend Slot<Int> {
+    fn doubled(own self) -> Int {
+        self.or(0) * 2
+    }
+
+    fn kind(own self) -> Int {
+        1
+    }
+
+    fn zero() -> Int {
+        0
+    }
+}
+
+extend Slot<Bool> {
+    fn kind(own self) -> Int {
+        2
+    }
+
+    fn zero() -> Bool {
+        false
+    }
+}
+
+extend<A> Pair<A, Int> {
+    fn tag(own self) -> Int {
+        self.second
+    }
+}
+
+extend<T> Pair<T, T> {
+    fn shared<U>(own self, own other: U) -> U {
+        other
+    }
+}
+
+extend<T> Cell<Cell<T>> {
+    fn inner(own self) -> T {
+        self.value.value
+    }
+}
+
 fn identity<T>(own value: T) -> T {
     value
 }
@@ -130,6 +173,21 @@ fn main() {
     }
 
     check(default_cell() == 42, 15)
+
+    let number = Slot<Int>.Full(20)
+    check(number.doubled() == 40, 16)
+    check(Slot<Int>.Full(1).kind() == 1, 17)
+    check(Slot<Bool>.Full(true).kind() == 2, 18)
+    check(Slot<Int>.zero() == 0 && !Slot<Bool>.zero(), 19)
+
+    let tagged = Pair.new(point, 7)
+    check(tagged.tag() == 7, 20)
+    let twins = Pair.new(3, 3)
+    check(twins.shared(4) == 4, 21)
+    check(Pair.new(true, true).shared(false) == false, 22)
+
+    let nested = Cell { value: Cell { value: 6 } }
+    check(nested.inner() == 6, 23)
 
     let text = identity("generics ok\n")
     let written = sys.write(1, text)

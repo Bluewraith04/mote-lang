@@ -93,7 +93,7 @@ fn functions(cx: &Cx<'_>) -> Vec<(String, Instance)> {
     let mut found: Vec<(String, Instance)> = mono_set(cx, ())
         .0
         .iter()
-        .map(|&(def, args)| (instance_name(&map, def, args), (def, args)))
+        .map(|&(def, args)| (instance_name(cx, &map, def, args), (def, args)))
         .collect();
     found.sort_by(|a, b| a.0.cmp(&b.0));
     found

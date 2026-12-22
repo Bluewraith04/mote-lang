@@ -5,11 +5,19 @@ use mote_syntax::ast::{self, AstNode};
 
 use super::Checker;
 use crate::defs::Entity;
-use crate::generics::{Generics, generics_of};
+use crate::generics::{Generics, generics_of, headers_unify, is_specialised};
 use crate::infer::VarKind;
 use crate::lower::TypeScope;
 use crate::sig::{AdtSig, VariantSig, alias_type};
 use crate::ty::{DefId, DefKind, Ty, TyList};
+
+/// Which function of a name a type has.
+pub(super) enum Choice {
+    One(DefId),
+    Missing,
+    /// Reported: several blocks fit.
+    Ambiguous,
+}
 
 /// The type arguments written in a path.
 #[derive(Clone, Default)]
@@ -146,6 +154,13 @@ impl Checker<'_, '_> {
         span: Span,
     ) -> (Entity, Written) {
         let entity = self.through_alias(entity, &mut written, span);
+        if let Entity::Def(owner) = entity
+            && self.has_method(owner, name)
+        {
+            written.owner = std::mem::take(&mut written.own);
+            let member = self.associated(owner, name, &written.owner, span);
+            return (member, written);
+        }
         let member = self.member_of(entity, name, span);
         let of_type = matches!(entity, Entity::Def(def) if matches!(
             self.kind_of(def),
@@ -158,6 +173,107 @@ impl Checker<'_, '_> {
             written.own.clear();
         }
         (member, written)
+    }
+
+    fn has_method(&self, owner: DefId, name: Symbol) -> bool {
+        self.map
+            .def(owner)
+            .is_some_and(|d| d.methods.iter().any(|(n, _)| *n == name))
+    }
+
+    /// The function `Type.name`, chosen by the type arguments written.
+    fn associated(&mut self, owner: DefId, name: Symbol, written: &[Ty], span: Span) -> Entity {
+        let count = generics_of(self.cx, owner).params.len();
+        let args: Vec<Ty> = (0..count)
+            .map(|at| match written.get(at) {
+                Some(&given) => given,
+                None => self.table.fresh(VarKind::Any),
+            })
+            .collect();
+        let ty = Checker::adt_type(owner, &args);
+        let method = match self.choose_method(owner, name, ty, span) {
+            Choice::One(method) => method,
+            Choice::Ambiguous => return Entity::Error,
+            Choice::Missing => {
+                let owner = self.name_of_ty(ty);
+                self.report(
+                    Code::E1001,
+                    span,
+                    format!("`{owner}` has no function `{name}`"),
+                    "A function of an `extend` block belongs to the types it extends.",
+                    "check the type arguments",
+                );
+                return Entity::Error;
+            }
+        };
+        self.check_method_visibility(method, name, span);
+        Entity::Def(method)
+    }
+
+    pub(super) fn check_method_visibility(&mut self, method: DefId, name: Symbol, span: Span) {
+        if let Some(data) = self.map.def(method)
+            && !self.map.visible(data.vis, data.module, self.module)
+        {
+            self.report(
+                Code::E1030,
+                span,
+                format!("the method `{name}` is private"),
+                "A private name is visible in its module and the modules below it.",
+                "make it `pub(pkg)` or `pub`",
+            );
+        }
+    }
+
+    /// The function `name` of the `extend` blocks of `owner` that extend `ty`.
+    pub(super) fn choose_method(
+        &mut self,
+        owner: DefId,
+        name: Symbol,
+        ty: Ty,
+        span: Span,
+    ) -> Choice {
+        let named: Vec<DefId> = self.map.def(owner).map_or_else(Vec::new, |d| {
+            let same = d.methods.iter().filter(|(n, _)| *n == name);
+            same.map(|&(_, method)| method).collect()
+        });
+        // One block for the type at any arguments leaves nothing to choose.
+        if let [one] = named[..]
+            && !is_specialised(&generics_of(self.cx, one))
+        {
+            return Choice::One(one);
+        }
+        let mut fitting = Vec::new();
+        for method in named {
+            let generics = generics_of(self.cx, method);
+            let fits = generics.self_ty.is_none_or(|self_ty| {
+                let open: Vec<Ty> = (0..generics.inherited)
+                    .map(|_| self.table.fresh(VarKind::Any))
+                    .collect();
+                self.table.can_unify(self_ty.substitute(&open), ty)
+            });
+            if fits {
+                fitting.push(method);
+            }
+        }
+        let Some((&first, rest)) = fitting.split_first() else {
+            return Choice::Missing;
+        };
+        let first_generics = generics_of(self.cx, first);
+        // Blocks that overlap are reported where they are declared.
+        let overlap = rest
+            .iter()
+            .any(|&other| headers_unify(&first_generics, &generics_of(self.cx, other)));
+        if rest.is_empty() || overlap {
+            return Choice::One(first);
+        }
+        self.report(
+            Code::E3060,
+            span,
+            format!("cannot tell which `{name}` is called"),
+            "Type arguments that are not known yet fit more than one `extend` block.",
+            "write the type arguments",
+        );
+        Choice::Ambiguous
     }
 
     /// The struct or enum an alias stands for, with the arguments it gives.

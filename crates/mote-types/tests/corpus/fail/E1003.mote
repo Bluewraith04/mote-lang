@@ -8,4 +8,17 @@ struct Point {
 }
 
 fn take(a: Int, a: Int) {} //~ E1003
+
+struct Holder<T> {
+    value: T
+}
+
+extend<T> Holder<T> {
+    fn show(self) {}
+}
+
+extend Holder<Int> {
+    fn show(self) {} //~ E1003
+}
+
 fn main() {}

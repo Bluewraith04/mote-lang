@@ -68,7 +68,7 @@ impl TypeScope<'_, '_> {
                         Code::E2018,
                         span,
                         "a type argument cannot be a `StrSlice`",
-                        "A borrow type is not stored in a struct or enum.",
+                        "A borrow type is not a type argument.",
                         "use a `String`",
                     ));
                     return Ty::Error;
@@ -248,6 +248,13 @@ impl TypeScope<'_, '_> {
             .map(|n| node_span(self.file, n.syntax()))?;
         Some(match problem {
             PathError::Silent => return None,
+            PathError::Ambiguous => error(
+                Code::E3060,
+                span,
+                format!("`{name}` is declared by more than one `extend` block"),
+                "A name stands for one thing.",
+                "name it through the type and its arguments",
+            ),
             PathError::Unsupported => unsupported(span, "this part of `std`"),
             PathError::Private(owner) => error(
                 Code::E1030,

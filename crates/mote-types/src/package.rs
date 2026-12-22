@@ -9,7 +9,7 @@ use rustc_hash::{FxHashMap, FxHashSet};
 
 use crate::collect::{name_of, name_ref};
 use crate::defs::{DefMap, Entity, Vis, def_map};
-use crate::generics::Site;
+use crate::generics::{Site, generics_of, headers_unify};
 use crate::report::{error, warning};
 use crate::sig::{alias_type, emit_all, item_signature, name_span};
 use crate::ty::{DefId, DefKind, Ty};
@@ -102,6 +102,35 @@ fn recursive_types(cx: &Cx<'_>, map: &DefMap) {
             cx.diags(|sink| {
                 diag.emit(sink);
             });
+        }
+    }
+}
+
+/// E1003: functions of one name on one type extend different instances.
+fn overlapping_methods(cx: &Cx<'_>, map: &DefMap) {
+    for data in &map.defs {
+        let mut named: FxHashMap<Symbol, Vec<DefId>> = FxHashMap::default();
+        for &(name, method) in &data.methods {
+            let earlier = named.entry(name).or_default();
+            let clashes = !earlier.is_empty() && {
+                let later = generics_of(cx, method);
+                earlier
+                    .iter()
+                    .any(|&other| headers_unify(&generics_of(cx, other), &later))
+            };
+            earlier.push(method);
+            if clashes && let Some(span) = name_span(cx, map, method) {
+                let diag = error(
+                    Code::E1003,
+                    span,
+                    format!("`{name}` is declared twice for one type"),
+                    "`extend` blocks share a function name only for different instances.",
+                    "rename one of the two",
+                );
+                cx.diags(|sink| {
+                    diag.emit(sink);
+                });
+            }
         }
     }
 }
@@ -241,6 +270,7 @@ query! {
         let map = def_map(cx, ());
         recursive_types(cx, &map);
         shared_names(cx, &map);
+        overlapping_methods(cx, &map);
         let imports = extend_headers(cx, &map);
         unused_imports(cx, &map, imports);
     }

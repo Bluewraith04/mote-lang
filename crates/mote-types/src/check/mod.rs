@@ -529,7 +529,7 @@ impl Checker<'_, '_> {
                 Code::E2018,
                 span,
                 "a type argument cannot be a `StrSlice`",
-                "A borrow type is not stored in a struct or enum.",
+                "A borrow type is not a type argument.",
                 "use a `String`",
             );
         }

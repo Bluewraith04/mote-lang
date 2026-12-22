@@ -26,7 +26,8 @@ use mote_db::{Cx, Root};
 
 pub use defs::{DefMap, def_map};
 pub use generics::{
-    AdtInstance, Generics, GenericsOf, adt_instance, argument_names, generics_of, type_name,
+    AdtInstance, Generics, GenericsOf, adt_instance, argument_names, generics_of, symbol_arguments,
+    type_name,
 };
 pub use modules::{PackageSources, module_tree, set_package};
 pub use sig::{AliasType, ItemSignature, alias_type, item_signature};

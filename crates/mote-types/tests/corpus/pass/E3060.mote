@@ -1,0 +1,42 @@
+struct Pair<A, B> {
+    first: A
+    second: B
+}
+
+extend Pair<Int, Int> {
+    fn zero() -> Int {
+        0
+    }
+
+    fn total(self) -> Int {
+        self.first + self.second
+    }
+}
+
+extend Pair<Bool, Bool> {
+    fn zero() -> Bool {
+        false
+    }
+
+    fn total(self) -> Bool {
+        self.first && self.second
+    }
+}
+
+extend<T> Pair<T, T> {
+    fn left(own self) -> T {
+        self.first
+    }
+}
+
+type Flags = Pair<Bool, Bool>
+
+fn main() {
+    let number = Pair<Int, Int>.zero()
+    let flag = Flags.zero()
+    let both = Pair { first: number, second: 1 }
+    let sum = both.total()
+    let flags = Pair { first: flag, second: true }
+    if flags.total() || sum > 0 {}
+    if flags.left() {}
+}

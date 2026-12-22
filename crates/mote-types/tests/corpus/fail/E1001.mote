@@ -2,8 +2,25 @@ struct Point {
     x: Int
 }
 
+struct Holder<T> {
+    value: T
+}
+
+extend Holder<Int> {
+    fn doubled(self) -> Int {
+        self.value * 2
+    }
+
+    fn zero() -> Int {
+        0
+    }
+}
+
 fn main() {
     let value = 1
     let other = valeu //~ E1001
     let p = Point.missing() //~ E1001
+    let flags = Holder { value: true }
+    let wrong = flags.doubled() //~ E1001
+    let none = Holder<Bool>.zero() //~ E1001
 }
