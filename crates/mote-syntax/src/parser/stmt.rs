@@ -5,9 +5,6 @@ use mote_base::Code;
 use super::{Done, Lines, Parser};
 use crate::kind::SyntaxKind::{self, *};
 
-/// How far a statement starting with `var` is searched for `=` or `:`.
-const VAR_SCAN: usize = 64;
-
 /// What a statement turned out to be.
 enum Stmt {
     Other,
@@ -140,10 +137,9 @@ impl Parser<'_> {
         }
         let m = self.start();
         match self.current() {
-            KW_LET => self.let_statement(),
-            KW_VAR if self.declares() => self.let_statement(),
+            KW_LET | KW_VAR => self.let_statement(),
             _ => {
-                let Some(expr) = self.statement_expr() else {
+                let Some(expr) = self.expr() else {
                     self.abandon(m);
                     return Stmt::Other;
                 };
@@ -188,16 +184,16 @@ impl Parser<'_> {
             self.let_statement();
             self.done(m, LET_STMT);
         } else if statement {
-            self.statement_expr();
+            self.expr();
             self.done(m, EXPR_STMT);
         } else if !self.newline() && self.starts_operand() {
             self.error(Code::E0261);
-            self.statement_expr();
+            self.expr();
             self.done(m, EXPR_STMT);
         } else {
             self.rollback(mark);
             let m = self.start();
-            self.statement_expr();
+            self.expr();
             self.done(m, EXPR_STMT);
         }
         Stmt::Other
@@ -223,42 +219,65 @@ impl Parser<'_> {
         }
     }
 
-    fn statement_expr(&mut self) -> Option<Done> {
-        self.marker_allowed();
-        self.expr()
+    /// Whether what follows `var` is a place: a path ending in a lower case
+    /// name, which no pattern is, or an indexed name.
+    fn names_place(&self) -> bool {
+        if !matches!(self.current(), IDENT | KW_SELF) {
+            return false;
+        }
+        let mut last = 0;
+        while self.nth(last + 1) == DOT && matches!(self.nth(last + 2), IDENT | INT) {
+            last += 2;
+        }
+        if last == 0 {
+            return self.nth(1) == L_BRACKET;
+        }
+        !self.nth_text(last).starts_with(char::is_uppercase)
     }
 
-    /// Whether `var` declares: a top level `=` or `:` comes before the end.
-    fn declares(&self) -> bool {
-        let start = self.position();
+    /// A marker on the receiver of a call or on the target of an assignment.
+    fn stray_var(&mut self) {
+        self.skip_one();
+        let at = self.span();
+        while self.at(DOT) && !self.newline() {
+            self.skip_one();
+            self.skip_one();
+        }
+        let label = match self.current() {
+            L_PAREN | LT => "a method call needs no `var`",
+            L_BRACKET => "only a declaration starts with `var`",
+            _ => "assignment needs no marker",
+        };
+        self.report(Code::E0111, at, Some(label.to_string()));
+        self.skip_statement();
+    }
+
+    /// Skips the rest of a statement, brackets included.
+    fn skip_statement(&mut self) {
         let mut depth = 0i32;
-        for index in start + 1..start + VAR_SCAN {
-            if depth == 0 && index > start + 1 && self.breaks(index) {
-                return false;
-            }
-            match self.kind_at(index) {
+        while !self.eof() {
+            match self.current() {
                 L_PAREN | L_BRACKET | L_BRACE => depth += 1,
-                R_PAREN | R_BRACKET | R_BRACE if depth == 0 => return false,
+                R_PAREN | R_BRACKET | R_BRACE if depth == 0 => break,
                 R_PAREN | R_BRACKET | R_BRACE => depth -= 1,
-                EQ | COLON if depth == 0 => return true,
-                SEMI if depth == 0 => return false,
-                EOF => return false,
+                SEMI if depth == 0 => break,
                 _ => {}
             }
+            self.skip_one();
+            if depth == 0 && self.newline() {
+                break;
+            }
         }
-        false
     }
 
     fn let_statement(&mut self) {
+        let var = self.at(KW_VAR);
         self.bump();
-        self.pattern();
-        if self.at(DOT) && !self.newline() {
-            let at = self.span();
-            let label = "assignment needs no marker".to_string();
-            self.report(Code::E0111, at, Some(label));
-            self.bump();
-            self.name_ref();
+        if var && self.names_place() {
+            self.stray_var();
+            return;
         }
+        self.pattern();
         if self.eat(COLON) {
             self.ty();
         }

@@ -96,10 +96,7 @@ fn text(code: Code) -> (&'static str, &'static str) {
             "a closure parameter or-pattern is parenthesized",
             "write `|(a | b)|`",
         ),
-        Code::E0230 => (
-            "`var` and `own` mark a call argument or a method receiver",
-            "remove the marker",
-        ),
+        Code::E0230 => ("`var` and `own` mark a call argument", "remove the marker"),
         Code::E0240 => ("a tuple type has at least one element", "write `Null`"),
         Code::E0250 => (
             "attributes go on items, fields, variants, parameters, statements and arms",

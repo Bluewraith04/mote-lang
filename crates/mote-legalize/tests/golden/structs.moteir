@@ -61,14 +61,14 @@ func @pkg.main() -> () level=L0 ptr=64 {
   agg a3 "Pair" size=16 align=8 regs(0:i64, 8:i8) none [[0:i64, 8:i8]]
   slot s0 size=16 align=8
   loc l0 = 0:784
-  loc l1 = 0:807
-  loc l2 = 0:822
-  loc l3 = 0:865
-  loc l4 = 0:860
-  loc l5 = 0:889
-  loc l6 = 0:938
-  loc l7 = 0:964
-  loc l8 = 0:982
+  loc l1 = 0:803
+  loc l2 = 0:818
+  loc l3 = 0:861
+  loc l4 = 0:856
+  loc l5 = 0:885
+  loc l6 = 0:934
+  loc l7 = 0:960
+  loc l8 = 0:978
 b0():
   %0: ptr = slot s0
   %1: a0 = call @pkg.Point.origin() : () -> a0 !loc l0
@@ -218,14 +218,14 @@ func @pkg.main() -> () level=L1 ptr=64 {
   agg a3 "Pair" size=16 align=8 regs(0:i64, 8:i8) none [[0:i64, 8:i8]]
   slot s0 size=16 align=8
   loc l0 = 0:784
-  loc l1 = 0:807
-  loc l2 = 0:822
-  loc l3 = 0:865
-  loc l4 = 0:860
-  loc l5 = 0:889
-  loc l6 = 0:938
-  loc l7 = 0:964
-  loc l8 = 0:982
+  loc l1 = 0:803
+  loc l2 = 0:818
+  loc l3 = 0:861
+  loc l4 = 0:856
+  loc l5 = 0:885
+  loc l6 = 0:934
+  loc l7 = 0:960
+  loc l8 = 0:978
 b0():
   %0: ptr = slot s0
   %1: a0 = call @pkg.Point.origin() : () -> a0 !loc l0
@@ -380,14 +380,14 @@ func @pkg.main() -> () level=L2 ptr=64 abi {
   slot s2 size=16 align=8
   slot s3 size=16 align=8
   loc l0 = 0:784
-  loc l1 = 0:807
-  loc l2 = 0:822
-  loc l3 = 0:865
-  loc l4 = 0:860
-  loc l5 = 0:889
-  loc l6 = 0:938
-  loc l7 = 0:964
-  loc l8 = 0:982
+  loc l1 = 0:803
+  loc l2 = 0:818
+  loc l3 = 0:861
+  loc l4 = 0:856
+  loc l5 = 0:885
+  loc l6 = 0:934
+  loc l7 = 0:960
+  loc l8 = 0:978
 b0():
   %0: ptr = slot s0
   %1: ptr = slot s1
@@ -583,14 +583,14 @@ func @pkg.main() -> () level=L2 ptr=32 abi {
   slot s2 size=16 align=8
   slot s3 size=16 align=8
   loc l0 = 0:784
-  loc l1 = 0:807
-  loc l2 = 0:822
-  loc l3 = 0:865
-  loc l4 = 0:860
-  loc l5 = 0:889
-  loc l6 = 0:938
-  loc l7 = 0:964
-  loc l8 = 0:982
+  loc l1 = 0:803
+  loc l2 = 0:818
+  loc l3 = 0:861
+  loc l4 = 0:856
+  loc l5 = 0:885
+  loc l6 = 0:934
+  loc l7 = 0:960
+  loc l8 = 0:978
 b0():
   %0: ptr = slot s0
   %1: ptr = slot s1

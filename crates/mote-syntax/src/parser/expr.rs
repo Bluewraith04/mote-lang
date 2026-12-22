@@ -756,7 +756,6 @@ impl Parser<'_> {
                 self.bump();
                 self.pattern();
                 self.expect(KW_IN);
-                self.eat(KW_VAR);
                 self.head_expr();
                 FOR_EXPR
             }

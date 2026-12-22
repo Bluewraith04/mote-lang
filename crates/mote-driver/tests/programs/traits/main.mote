@@ -191,7 +191,7 @@ fn make<Z: Zero>() -> Z {
 }
 
 fn enlarge<T: Grow>(own value: T) -> T {
-    var value.grow(3)
+    value.grow(3)
     value
 }
 
@@ -235,7 +235,7 @@ fn main() {
     check(scaled(square) == 45, 19)
 
     var growing = Square { side: 1 }
-    var growing.grow(1)
+    growing.grow(1)
     check(growing.side == 2, 20)
     check(enlarge(Square { side: 1 }).side == 4, 21)
 

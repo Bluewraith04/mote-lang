@@ -27,6 +27,11 @@ extend Point {
         self.x + self.y
     }
 
+    fn advance(var self) -> Int {
+        self.x += 1
+        self.x
+    }
+
     fn shift(var self, dx: Int) {
         self.x += dx
     }
@@ -59,7 +64,7 @@ fn wrong(ok: Bool) -> Int {
 
 fn main() {
     var p = Point.origin()
-    var p.shift(2)
+    p.shift(2)
     Point.shift(var p, dx: 3)
     let s = make(p.sum(), 4)
     let m = mixed(Mixed { a: 1, b: 2, c: true })
@@ -76,6 +81,10 @@ fn main() {
     failed += wrong(q.y == 0)
     failed += wrong(pair(Pair(7, true)) == 7)
     failed += wrong(pair(Pair(7, false)) == 0)
+    failed += wrong(Point.origin().advance() == 1)
+    failed += wrong(make(p.advance(), 0).from.advance() == 7)
+    failed += wrong(p.x == 6)
+    Point.origin().shift(1)
     if failed == 0 {
         let _ = sys.write(1, "structs ok\n")
     }

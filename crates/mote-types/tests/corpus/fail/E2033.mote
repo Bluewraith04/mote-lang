@@ -3,4 +3,16 @@ fn bump(var n: Int) {}
 fn main() {
     let total = 0
     bump(var total) //~ E2033
+    let counter = Counter { n: 0 }
+    counter.bump() //~ E2033
+}
+
+struct Counter {
+    n: Int
+}
+
+extend Counter {
+    fn bump(var self) {
+        self.n += 1
+    }
 }

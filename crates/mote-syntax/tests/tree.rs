@@ -169,3 +169,22 @@ fn an_include_block_reports_what_it_does_not_hold() {
         assert_eq!(codes, ["E0101"], "{member}");
     }
 }
+
+#[test]
+fn var_starts_a_declaration_and_marks_only_an_argument() {
+    let cases = [
+        ("var list.push(3)", "E0111"),
+        ("var self.items.push(3)", "E0111"),
+        ("var items[0].push(3)", "E0111"),
+        ("var point.x = 3", "E0111"),
+        ("let x = var stack.pop()", "E0230"),
+        ("for x in var list {}", "E0230"),
+        ("own file.finish()", "E0230"),
+    ];
+    for (body, code) in cases {
+        let parsed = parse(&format!("fn f() {{\n{body}\n}}"));
+        let codes: Vec<&str> = parsed.diags.iter().map(|d| d.code.as_str()).collect();
+        assert_eq!(codes, [code], "{body}");
+    }
+    statements("fn f() { var Option.Some(x) = a else { return }\n var xs = []\n g(var xs) }");
+}

@@ -53,7 +53,7 @@ fn pair(p: Pair) -> Int {
 
 fn main() {
     var p = Point.origin()
-    var p.shift(2)
+    p.shift(2)
     Point.shift(var p, dx: 3)
     let s = make(p.sum(), 4)
     let m = mixed(Mixed { a: 1, b: 2, c: true })

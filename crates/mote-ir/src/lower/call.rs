@@ -1,6 +1,6 @@
 //! Calls: arguments in the order of the parameters, defaults and built-ins.
 
-use mote_types::body::{Callee, ExprId};
+use mote_types::body::{Callee, ExprId, ExprKind, TypedBody};
 use mote_types::defs::Builtin;
 use mote_types::sig::{Convention, SigKind};
 use mote_types::{defaults_of, instance_body, item_signature};
@@ -103,6 +103,16 @@ impl Lowerer<'_, '_> {
         if convention != Convention::Var {
             return self.lower_expr(arg);
         }
+        if !is_place(&self.typed().typed, arg) {
+            // A temporary receiver gets a slot the callee can change.
+            let ty = self.ty_of(arg);
+            let Some(value) = self.lower_expr(arg)? else {
+                return Ok(Some(self.b.emit1(Op::Null, Type::Ptr, None)));
+            };
+            let slot = self.new_slot(ty);
+            self.store_to(slot, ty, value);
+            return Ok(Some(slot));
+        }
         let place = self.lower_place(arg)?;
         Ok(Some(match self.place_address(&place) {
             Some(address) => address,
@@ -164,5 +174,14 @@ impl Lowerer<'_, '_> {
             None,
         );
         (len, data)
+    }
+}
+
+/// Whether an expression names storage: a local or a field of one.
+fn is_place(body: &TypedBody, expr: ExprId) -> bool {
+    match body.expr(expr).kind {
+        ExprKind::Local(_) => true,
+        ExprKind::Field { base, .. } => is_place(body, base),
+        _ => false,
     }
 }

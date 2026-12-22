@@ -1,8 +1,8 @@
 TITLE
-    call-site marker outside a call
+    call-site marker outside an argument
 
 RULE
-    "var" and "own" mark a call argument or the receiver of a method call.
+    "var" and "own" mark an argument of a call. A receiver takes no marker.
 
 WHY
     The marker says what a call may do with the value.
