@@ -57,8 +57,10 @@ ImportTree(HasName) = path:ImportPath list:ImportList
 ImportPath = segments:NameRef*
 ImportList = trees:ImportTree*
 IncludeItem(HasName HasVisibility HasAttrs HasDocComments) =
-    mode:'IDENT' library:'STRING' members:IncludeMember*
-IncludeMember(HasName HasVisibility HasAttrs HasDocComments) = function:FnItem ty:Type
+    mode:'IDENT' library:'STRING' members:IncludeMember* functions:FnItem*
+    constants:ConstItem* types:TypeItem*
+IncludeMember(HasName HasVisibility HasAttrs HasDocComments) =
+    params:ParamList ret_type:RetType ty:Type
 
 GenericParamList = params:GenericParam* const_params:ConstGenericParam*
 GenericParam(HasName HasBounds) = default:Type

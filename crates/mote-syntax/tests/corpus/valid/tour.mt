@@ -11,6 +11,21 @@ include system "math.h" as math {
     fn sin(x: f64) -> f64
     unsafe fn raw(p: Ptr<u8>)
     static var errno: i32
+
+    const ZERO: f64 = 0.0
+    pub type Angle = f64
+
+    @link_name("cos")
+    fn raw_cos(x: f64) -> f64
+
+    /// The cosine of an angle.
+    pub fn cos(x: Angle) -> f64 {
+        unsafe { raw_cos(x) }
+    }
+
+    unsafe fn checked<T>(x: T) -> T where T: Copy {
+        x
+    }
 }
 
 const LIMIT: Int = 0x10

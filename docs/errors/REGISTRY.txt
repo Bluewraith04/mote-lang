@@ -248,10 +248,12 @@ E4200 | error | memory | unsafe operation outside an unsafe block | active | - |
 E4201 | error | memory | call to an unsafe function outside an unsafe block | active | - | - | - | -
 E4203 | error | memory | "unsafe" missing or misplaced on an extend | active | - | - | - | -
 E4204 | error | memory | address 0 cast to a pointer | active | - | - | - | -
-E4205 | error | memory | unsafe extend Pod on a type that is not plain data | active | - | - | - | -
-E4206 | error | memory | transmute between types of different size | active | - | - | - | -
+E4205 | error | memory | layout marker on a type that does not meet its rule | active | - | - | - | -
+E4206 | error | memory | reinterpretation between types of different size | active | - | - | - | -
 E4207 | error | memory | volatile access on an unsupported type | active | - | - | - | -
 E4208 | error | memory | two @global_allocator statics in one program | active | - | - | - | -
+E4209 | error | memory | "into_init" on a type with drop glue | active | - | - | - | -
+E4210 | error | memory | bounds check that "@assert_elided" cannot prove away | active | - | - | - | -
 E5001 | error | effects | suspending call in a nosuspend context (with chain) | active | - | - | - | -
 E5002 | error | effects | Drop.drop that may suspend | active | - | - | - | -
 E5003 | error | effects | extern "C" function or callback that may suspend | active | - | - | - | -
@@ -343,6 +345,7 @@ E7214 | error | targets | "..." in a parameter list (use @variadic) | active | -
 E7215 | error | targets | closure used as a C callback | active | - | - | - | -
 E7216 | error | targets | slice or var parameter in an export | active | - | - | - | -
 E7217 | error | targets | class reference cast to a raw pointer | active | - | - | - | -
+E7218 | error | targets | generics or "where" on a foreign function | active | - | - | - | -
 E7220 | error | targets | generic function exported | active | - | - | - | -
 E7221 | error | targets | method exported | active | - | - | - | -
 E7222 | error | targets | export name is not a C identifier | active | - | - | - | -

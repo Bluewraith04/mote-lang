@@ -116,3 +116,56 @@ fn accessors_find_their_parts() {
         SyntaxKind::LITERAL
     );
 }
+
+#[test]
+fn an_include_member_with_a_body_is_a_function() {
+    let parsed = parse(
+        "include system \"c\" as c {\n\
+         fn getpid() -> Int32\n\
+         const ZERO: Int = 0\n\
+         type Pid = Int32\n\
+         pub fn id() -> Pid { unsafe { getpid() } }\n\
+         }",
+    );
+    assert!(parsed.diags.is_empty(), "{:?}", parsed.diags);
+    let file = SourceFile::cast_root(&parsed.syntax());
+    let Some(Item::IncludeItem(include)) = file.items().next() else {
+        panic!("an include block");
+    };
+    assert_eq!(include.members().count(), 1);
+    assert_eq!(include.constants().count(), 1);
+    assert_eq!(include.types().count(), 1);
+    let function = include.functions().next().expect("a function");
+    assert_eq!(
+        function
+            .name()
+            .and_then(|n| n.ident())
+            .expect("a name")
+            .text(),
+        "id"
+    );
+}
+
+#[test]
+fn an_include_block_reports_what_it_does_not_hold() {
+    let cases = [
+        "struct S {}",
+        "class C {}",
+        "enum E { A }",
+        "trait T {}",
+        "unsafe trait T {}",
+        "extend S {}",
+        "unsafe extend S: T {}",
+        "import std.io",
+        "include system \"m\" as m {}",
+        "extern \"C\" fn f()",
+        "extern \"C\" fn f() {}",
+    ];
+    for member in cases {
+        let parsed = parse(&format!(
+            "include system \"c\" as c {{\n    {member}\n    fn after()\n}}"
+        ));
+        let codes: Vec<&str> = parsed.diags.iter().map(|d| d.code.as_str()).collect();
+        assert_eq!(codes, ["E0101"], "{member}");
+    }
+}
