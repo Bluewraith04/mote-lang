@@ -204,7 +204,7 @@ impl Checker<'_, '_> {
                 this.coerce_as(id, Ty::Bool, Site::Plain, Code::E2008, "not a condition")
             };
             let lhs = side(self, &lhs);
-            let rhs = side(self, &rhs);
+            let rhs = self.branching(|c| side(c, &rhs));
             return self.push(Ty::Bool, span, ExprKind::Binary { op, lhs, rhs });
         }
         let compares = matches!(

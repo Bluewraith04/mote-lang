@@ -1,0 +1,42 @@
+TITLE
+    break or continue under a runtime condition
+
+RULE
+    The copies of a `comptime for` body are decided while the program is compiled.
+
+WHY
+    A condition known only at run time cannot decide how many copies exist.
+
+WRONG
+        fn count(limit: Int) -> Int {
+            var total = 0
+            comptime for i in 0..3 {
+                if i > limit {
+                    break
+                }
+                total += 1
+            }
+            total
+        }
+
+        fn main() {}
+
+RIGHT
+        fn count(limit: Int) -> Int {
+            var total = 0
+            for i in 0..3 {
+                if i > limit {
+                    break
+                }
+                total += 1
+            }
+            total
+        }
+
+        fn main() {}
+
+FIXES
+    1. Use `comptime if`, or a loop that runs at run time.
+
+SEE ALSO
+    E6041

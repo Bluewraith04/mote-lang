@@ -25,6 +25,7 @@ use rustc_hash::FxHashSet;
 use crate::body::{
     Callee, Expr, ExprId, ExprKind, Literal, LocalId, LoopId, PatId, PatKind, TypedBody,
 };
+use crate::comptime::ConstValue;
 use crate::defs::{DefMap, Entity};
 use crate::generics::{Generics, generics_of};
 use crate::infer::{InferTable, VarKind};
@@ -41,6 +42,8 @@ const NAMED_DEPTH: u32 = 6;
 #[derive(Clone, Copy)]
 enum Entry {
     Local(LocalId),
+    /// A binding of a `comptime for`; the index is into `Checker::constants`.
+    Constant(usize),
     /// A block import or item; the index is into `Checker::block_imports`.
     Entity(Entity, Option<usize>),
 }
@@ -55,6 +58,10 @@ struct BlockImport {
 enum LoopKind {
     Loop,
     While,
+    /// A `comptime for`; `branches` is the run time branches around it.
+    Unroll {
+        branches: u32,
+    },
     For,
 }
 
@@ -131,6 +138,15 @@ impl Flags {
 pub(crate) struct Checker<'a, 'db> {
     /// Errors found by evaluating, with spans in their files.
     placed: Vec<mote_base::Diagnostic>,
+    /// The values of the `comptime for` bindings in scope.
+    constants: Vec<(ConstValue, Ty)>,
+    /// The run time branches around the expression being checked.
+    branches: u32,
+    /// The `break` and `continue` found in copies of `comptime for` bodies,
+    /// and whether each is a `break`.
+    jumped: Vec<(LoopId, bool)>,
+    /// The copies of `comptime for` bodies made so far.
+    unrolled: u64,
     /// The `comptime` expressions being checked, outermost first.
     stages: Vec<comptime::Stage>,
     cx: &'a Cx<'db>,
@@ -202,6 +218,10 @@ pub(crate) fn check_function(cx: &Cx<'_>, map: &DefMap, def: DefId, root: Syntax
         links: Vec::new(),
         stages: Vec::new(),
         placed: Vec::new(),
+        constants: Vec::new(),
+        branches: 0,
+        jumped: Vec::new(),
+        unrolled: 0,
     };
     if let Some(signature) = signature.as_fn() {
         if let Some(function) = ast::FnItem::cast(root.clone()) {

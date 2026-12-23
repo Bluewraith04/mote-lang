@@ -98,8 +98,8 @@ impl Checker<'_, '_> {
             E::BinaryExpr(binary) => return self.binary(binary, span, expected),
             E::AssignExpr(assign) => return self.assign(assign, span),
             E::CastExpr(cast) => return self.cast(cast, span),
-            E::IfExpr(e) => return self.if_expr(e, span, expected),
-            E::MatchExpr(e) => return self.match_expr(e, span, expected),
+            E::IfExpr(e) => return self.branching(|c| c.if_expr(e, span, expected)),
+            E::MatchExpr(e) => return self.branching(|c| c.match_expr(e, span, expected)),
             E::LoopExpr(e) => return self.loop_expr(e, span, expected),
             E::WhileExpr(e) => return self.while_expr(e, span),
             E::ForExpr(e) => return self.for_expr(e, span),
@@ -238,7 +238,7 @@ impl Checker<'_, '_> {
         let (name, at) = name_ref(self.file, &name)?;
         match self.scoped(name, at)? {
             Entry::Local(local) => Some(local),
-            Entry::Entity(..) => None,
+            Entry::Entity(..) | Entry::Constant(_) => None,
         }
     }
 
@@ -326,7 +326,7 @@ impl Checker<'_, '_> {
     ) -> Option<Entity> {
         if let Some(entry) = self.scoped(name, name_span) {
             return match entry {
-                Entry::Local(_) => None,
+                Entry::Local(_) | Entry::Constant(_) => None,
                 Entry::Entity(entity, _) => Some(entity),
             };
         }
@@ -476,6 +476,9 @@ impl Checker<'_, '_> {
 
     fn path_or_field(&mut self, expr: &ast::Expr, expected: Option<Ty>) -> ExprId {
         let span = self.span(expr.syntax());
+        if let Some((value, ty)) = self.constant_named(expr) {
+            return self.push(ty, span, ExprKind::Const(value));
+        }
         if let Some(local) = self.local_named(expr) {
             let ty = self.body.local(local).ty;
             return self.push(ty, span, ExprKind::Local(local));

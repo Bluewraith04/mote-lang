@@ -104,6 +104,11 @@ impl Checker<'_, '_> {
                 }
                 _ => {}
             }
+            // The rest of a copy that `break` or `continue` left is no part
+            // of the program.
+            if self.copy_left() {
+                break;
+            }
         }
 
         for import in self.block_imports.drain(imports..) {
@@ -290,6 +295,7 @@ impl Checker<'_, '_> {
             (None, Some(id)) if !init_never => self.ty_of(id),
             (None, _) => self.table.fresh(crate::infer::VarKind::Any),
         };
+        self.branches += 1;
         let otherwise = statement.else_branch().map(|block| {
             let id = self.block(&block, None);
             if !matches!(self.ty_of(id), Ty::Never | Ty::Error) {
@@ -304,6 +310,7 @@ impl Checker<'_, '_> {
             }
             id
         });
+        self.branches -= 1;
         let Some(pattern) = statement.pat() else {
             return (None, init_never);
         };
@@ -518,6 +525,7 @@ impl Checker<'_, '_> {
             kind,
             join: Join::new(expected),
         });
+        self.branches += 1;
         let body = expr.loop_body().map(|block| {
             let body = self.block(&block, None);
             let ty = self.ty_of(body);
@@ -526,6 +534,7 @@ impl Checker<'_, '_> {
             }
             body
         });
+        self.branches -= 1;
         let info = self.loops.pop().unwrap_or(LoopInfo {
             id,
             label,
@@ -697,6 +706,9 @@ impl Checker<'_, '_> {
         {
             return self.poison(span);
         }
+        if let Some(at) = target {
+            self.jump(at, true, span);
+        }
         let Some(at) = target else {
             return self.push(Ty::Never, span, ExprKind::Error);
         };
@@ -736,6 +748,7 @@ impl Checker<'_, '_> {
         match self.target(expr.label(), span, "continue") {
             Some(at) if self.leaves_stage(Some(at), span, "continue") => self.poison(span),
             Some(at) => {
+                self.jump(at, false, span);
                 let target = self.loops[at].id;
                 self.push(Ty::Never, span, ExprKind::Continue { target })
             }
@@ -774,7 +787,7 @@ impl Checker<'_, '_> {
     pub(super) fn entity_in_scope(&mut self, name: Symbol) -> Option<Entity> {
         let found = self.scope.iter().rev().find(|(n, _)| *n == name)?.1;
         match found {
-            Entry::Local(_) => None,
+            Entry::Local(_) | Entry::Constant(_) => None,
             Entry::Entity(entity, import) => {
                 if let Some(import) = import {
                     self.block_imports[import].used = true;

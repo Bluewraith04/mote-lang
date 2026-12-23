@@ -1,0 +1,12 @@
+fn count(limit: Int) -> Int {
+    var total = 0
+    for i in 0..3 {
+        if i > limit {
+            break
+        }
+        total += 1
+    }
+    total
+}
+
+fn main() {}
