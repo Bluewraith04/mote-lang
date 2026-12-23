@@ -3,7 +3,8 @@ TITLE
 
 RULE
     A "var self" receiver is a "var" binding, a "var" parameter, a field of
-    one or a temporary. A "var" argument is not a temporary.
+    one or a temporary. A "var" argument is not a temporary. "a[i]" of an
+    "Index" type is a copy and takes no "var self" method.
 
 WHY
     A fixed value cannot change, and a change to a temporary argument is

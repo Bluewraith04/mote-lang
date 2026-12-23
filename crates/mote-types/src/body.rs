@@ -116,6 +116,12 @@ pub enum ExprKind {
         place: ExprId,
         value: ExprId,
     },
+    /// `+`, `-` or `*` of integers, which wraps in place of faulting.
+    Wrapping {
+        op: BinaryOp,
+        lhs: ExprId,
+        rhs: ExprId,
+    },
     /// A conversion to the type of the expression.
     Cast(ExprId),
     /// A `String` seen as a `StrSlice`.

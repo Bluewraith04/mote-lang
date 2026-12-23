@@ -165,9 +165,14 @@ impl Lowerer<'_, '_> {
                 );
                 Ok(Some(result))
             }
-            Builtin::BrokenPipe => {
+            Builtin::BrokenPipe | Builtin::ContractViolated => {
+                let kind = if builtin == Builtin::BrokenPipe {
+                    FaultKind::BrokenPipe
+                } else {
+                    FaultKind::ContractViolated
+                };
                 let loc = self.loc(span);
-                let block = self.fault_block(FaultKind::BrokenPipe, loc, &[]);
+                let block = self.fault_block(kind, loc, &[]);
                 self.b.br(block, &[]);
                 Err(Diverged)
             }

@@ -202,6 +202,10 @@ fn built_in_call(map: &DefMap, expr: &Expr, def: DefId, types: &[Ty]) -> Option<
         (Lang::Ord, "compare") => call("compare_scalars"),
         (Lang::TotalOrd, "cmp") => call("order_scalars"),
         (Lang::Binary(op), _) => binary(op),
+        (Lang::Wrapping(op), _) => match operands[..] {
+            [lhs, rhs] => Some(ExprKind::Wrapping { op, lhs, rhs }),
+            _ => None,
+        },
         (Lang::Assign(op), _) => match operands[..] {
             [place, value] => Some(ExprKind::Assign {
                 op: Some(op),

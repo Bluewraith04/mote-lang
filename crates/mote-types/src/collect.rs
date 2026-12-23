@@ -957,11 +957,15 @@ impl Collector<'_, '_> {
                     ..
                 }) => def,
                 Ok(Binding {
-                    entity: Entity::Primitive(_),
+                    entity: Entity::Primitive(primitive),
                     ..
                 }) => {
-                    self.foreign_extend(span);
-                    return None;
+                    let owner = self.map.primitive_owner(primitive);
+                    if owner.is_none() || !self.map.is_std(module) {
+                        self.foreign_extend(span);
+                        return None;
+                    }
+                    return owner;
                 }
                 Ok(Binding {
                     entity: Entity::Error | Entity::Unsupported,

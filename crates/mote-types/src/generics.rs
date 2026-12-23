@@ -195,7 +195,7 @@ impl<'db> Site<'_, 'db> {
             }
             return (params, Some(ty));
         }
-        if !matches!(ty, Ty::Adt(..)) {
+        if !matches!(ty, Ty::Adt(..)) && self.map.primitive_owner(ty).is_none() {
             return (params, None);
         }
         for (at, param) in params.iter().enumerate() {

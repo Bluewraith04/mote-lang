@@ -1,7 +1,7 @@
 //! Arithmetic, comparisons and conversions, with the checks that fault.
 
 use mote_base::Span;
-use mote_types::body::BinaryOp;
+use mote_types::body::{BinaryOp, ExprId};
 use mote_types::sig::SigKind;
 use mote_types::{Ty, item_signature};
 
@@ -60,6 +60,23 @@ impl Lowerer<'_, '_> {
 
     fn zero(&mut self, ty: Type) -> ValueId {
         self.b.iconst(ty, 0)
+    }
+
+    /// Integer arithmetic that keeps the low bits of the result.
+    pub(crate) fn wrapping(&mut self, op: BinaryOp, lhs: ExprId, rhs: ExprId) -> Lowered {
+        let ty = self.ty_of(lhs);
+        let (Some(a), Some(b)) = (self.lower_expr(lhs)?, self.lower_expr(rhs)?) else {
+            mote_base::ice!("an integer operand has no value");
+        };
+        let Some(t) = self.value_type(ty) else {
+            mote_base::ice!("an integer has no IR type");
+        };
+        let op = match op {
+            BinaryOp::Add => BinOp::Add,
+            BinaryOp::Subtract => BinOp::Sub,
+            _ => BinOp::Mul,
+        };
+        Ok(Some(self.b.emit1(Op::Binary(op, a, b), t, None)))
     }
 
     /// Arithmetic, bit operations and shifts; comparisons give a `Bool`.

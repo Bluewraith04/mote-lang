@@ -1,0 +1,71 @@
+fn show<T: Debug>(value: T) {
+    println(Shown { value: value })
+}
+
+struct Shown<T> {
+    value: T
+}
+
+extend<T: Debug> Shown<T>: Display {
+    fn fmt(self, var f: Formatter) -> Result<Null, FmtError> {
+        self.value.fmt(var f)
+    }
+}
+
+fn main() {
+    let small: Int8 = -5
+    println(small.abs())
+    println(small.signum())
+    println(Int8.MIN)
+    println(Int8.MAX)
+    println(Int8.BITS)
+    println(UInt64.MAX)
+    println(Int.MIN)
+
+    let a = 7
+    println(a.min(3))
+    println(a.max(3))
+    println(a.clamp(0, 5))
+    println(12.abs())
+
+    let big: Int8 = 127
+    show(big.checked_add(1))
+    show(big.checked_sub(1))
+    show(big.checked_mul(2))
+    show(a.checked_div(0))
+    let least = Int8.MIN
+    show(least.checked_div(-1))
+    println(big.wrapping_add(1))
+    println(least.wrapping_sub(1))
+    println(big.wrapping_mul(2))
+    println(least.wrapping_div(-1))
+
+    let n: UInt8 = 200
+    show(n.checked_add(100))
+    show(n.checked_sub(201))
+    show(n.checked_mul(1))
+    println(n.wrapping_add(100))
+    println(n.wrapping_sub(201))
+
+    let size: USize = 3
+    show(size.checked_sub(4))
+    println(size.max(9))
+    let offset: ISize = -3
+    println(offset.abs())
+    show(offset.checked_mul(-4))
+
+    println('7'.is_ascii_digit())
+    println('x'.is_ascii_hexdigit())
+    println('Q'.is_ascii_uppercase())
+    println('é'.is_ascii())
+    println('!'.is_ascii_punctuation())
+    println(' '.is_ascii_whitespace())
+
+    let text = "héllo"
+    println(text.len())
+    println(text.is_empty())
+    println("".is_empty())
+
+    println(1.eq(1))
+    println(a.clamp(9, 1))
+}

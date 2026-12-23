@@ -10,7 +10,7 @@ use support::{
 };
 
 /// Programs that start and end.
-const PROGRAMS: [&str; 26] = [
+const PROGRAMS: [&str; 27] = [
     "hello",
     "structs",
     "enums",
@@ -36,6 +36,7 @@ const PROGRAMS: [&str; 26] = [
     "iteration",
     "printing",
     "indexing",
+    "builtin_methods",
     "fault_index",
 ];
 
@@ -213,6 +214,23 @@ fn indexing_gives_the_same_on_the_jit_the_executable_and_wasm() {
         "{}",
         jit.stderr
     );
+    assert_eq!(jit, native);
+    assert_eq!(jit, wasm);
+}
+
+#[test]
+fn methods_of_built_in_types_give_the_same_on_the_three_back_ends() {
+    let (jit, native, wasm) = on_all("builtin_methods");
+    let expected = "5 -1 -128 127 8 18446744073709551615 -9223372036854775808 3 7 5 12 \
+                    null 126 null null null -128 127 -2 -128 null null 200 44 255 \
+                    null 9 3 12 true false true false true true 6 false true true";
+    assert_eq!(
+        jit.stdout.split_whitespace().collect::<Vec<_>>(),
+        expected.split_whitespace().collect::<Vec<_>>(),
+        "{}",
+        jit.stderr
+    );
+    assert!(jit.stderr.contains("contract violated"), "{}", jit.stderr);
     assert_eq!(jit, native);
     assert_eq!(jit, wasm);
 }

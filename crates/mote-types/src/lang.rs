@@ -4,7 +4,7 @@ use crate::body::{BinaryOp, UnaryOp};
 use crate::ty::Ty;
 
 /// The files of `std`, by path.
-pub const SOURCES: [(&str, &str); 16] = [
+pub const SOURCES: [(&str, &str); 18] = [
     ("<std>/mod.mote", include_str!("../../../std/mod.mote")),
     ("<std>/array.mote", include_str!("../../../std/array.mote")),
     ("<std>/clone.mote", include_str!("../../../std/clone.mote")),
@@ -32,6 +32,12 @@ pub const SOURCES: [(&str, &str); 16] = [
     ),
     ("<std>/range.mote", include_str!("../../../std/range.mote")),
     ("<std>/sys.mote", include_str!("../../../std/sys.mote")),
+    ("<std>/text.mote", include_str!("../../../std/text.mote")),
+    // Written by the build script of this crate.
+    (
+        "<std>/num.mote",
+        include_str!(concat!(env!("OUT_DIR"), "/num.mote")),
+    ),
     // Written by the build script of this crate.
     (
         "<std>/tuple.mote",
@@ -59,6 +65,8 @@ pub enum Lang {
     Binary(BinaryOp),
     /// The trait of a compound assignment, as in `a += b`.
     Assign(BinaryOp),
+    /// The trait of arithmetic that does not fault, of integers alone.
+    Wrapping(BinaryOp),
 }
 
 const OPERATORS: [(BinaryOp, &str, &str); 10] = [
@@ -102,7 +110,13 @@ impl Lang {
                 (Lang::Assign(op), "ops", format!("{name}Assign")),
             ]
         });
-        named.chain(operators)
+        let wrapping = [
+            (BinaryOp::Add, "WrappingAdd"),
+            (BinaryOp::Subtract, "WrappingSub"),
+            (BinaryOp::Multiply, "WrappingMul"),
+        ]
+        .map(|(op, name)| (Lang::Wrapping(op), "num", name.to_string()));
+        named.chain(operators).chain(wrapping)
     }
 
     /// The trait and the method that a binary operator calls.
@@ -153,6 +167,7 @@ impl Lang {
             Lang::From | Lang::Iter | Lang::IntoIter | Lang::Index | Lang::IndexMut => false,
             Lang::Neg => matches!(of, Ty::Float(_)) || matches!(of, Ty::Int(i) if i.signed()),
             Lang::Not => of == Ty::Bool,
+            Lang::Wrapping(_) => int,
             Lang::BitNot => int,
             Lang::Binary(op) | Lang::Assign(op) => match op {
                 B::ShiftLeft | B::ShiftRight => {

@@ -103,6 +103,7 @@ impl Lowerer<'_, '_> {
                 self.assign(*op, *place, *value, span)?;
                 Ok(None)
             }
+            ExprKind::Wrapping { op, lhs, rhs } => self.wrapping(*op, *lhs, *rhs),
             ExprKind::Cast(operand) => {
                 let from = self.ty_of(*operand);
                 let value = self.lower_expr(*operand)?;

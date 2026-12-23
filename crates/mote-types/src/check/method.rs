@@ -61,7 +61,7 @@ impl Checker<'_, '_> {
     pub(super) fn member_names(&mut self, ty: Ty) -> Vec<&'static str> {
         let own = match ty {
             Ty::Adt(owner, _) => Some(owner),
-            _ => None,
+            _ => self.map.primitive_owner(ty),
         };
         let traits: Vec<DefId> = self
             .map

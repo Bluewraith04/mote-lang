@@ -1,5 +1,5 @@
-//! Writes the tuple module of `std`: a struct for each arity and the
-//! conformances of the small ones.
+//! Writes the generated modules of `std`: tuples, a struct for each arity with
+//! the conformances of the small ones, and the methods of the integer types.
 
 use std::fmt::Write;
 use std::path::PathBuf;
@@ -9,6 +9,176 @@ use std::{env, fs};
 const LONGEST: usize = 64;
 /// The longest tuple with conformances.
 const CONFORMING: usize = 12;
+
+/// Every integer type, with whether it is signed and its width; the width of a
+/// pointer sized type depends on the target.
+const INTEGERS: [(&str, bool, Option<u32>); 12] = [
+    ("Int8", true, Some(8)),
+    ("Int16", true, Some(16)),
+    ("Int32", true, Some(32)),
+    ("Int64", true, Some(64)),
+    ("Int128", true, Some(128)),
+    ("ISize", true, None),
+    ("UInt8", false, Some(8)),
+    ("UInt16", false, Some(16)),
+    ("UInt32", false, Some(32)),
+    ("UInt64", false, Some(64)),
+    ("UInt128", false, Some(128)),
+    ("USize", false, None),
+];
+
+/// A method of an integer type.
+fn method(out: &mut String, head: &str, body: &str) {
+    write!(out, "pub fn {head} {{\n{body}\n}}\n").expect("writing to a string");
+}
+
+/// The methods of one integer type.
+fn integer(out: &mut String, name: &str, signed: bool, width: Option<u32>) {
+    write!(out, "struct Owner{name} {{}}\nextend {name} {{\n").expect("writing to a string");
+    // The least and largest values, as expressions of the type.
+    let (least, largest) = match width {
+        Some(bits) if signed => {
+            let largest = i128::MAX >> (128 - bits);
+            ((-largest - 1).to_string(), largest.to_string())
+        }
+        Some(bits) => ("0".to_string(), (u128::MAX >> (128 - bits)).to_string()),
+        None if signed => (
+            "0 - (WrappingSub.wrapping(0 as USize, 1) >> 1) as ISize - 1".to_string(),
+            "(WrappingSub.wrapping(0 as USize, 1) >> 1) as ISize".to_string(),
+        ),
+        None => (
+            "0".to_string(),
+            "WrappingSub.wrapping(0 as USize, 1)".to_string(),
+        ),
+    };
+    if let Some(bits) = width {
+        write!(
+            out,
+            "pub const MIN: {name} = {least}\npub const MAX: {name} = {largest}\n\
+             pub const BITS: Int = {bits}\n"
+        )
+        .expect("writing to a string");
+    }
+    let pair = |op: &str| format!("{op}(self, other: {name}) -> {name}");
+    method(out, &pair("min"), "if other < self { other } else { self }");
+    method(out, &pair("max"), "if other > self { other } else { self }");
+    method(
+        out,
+        &format!("clamp(self, low: {name}, high: {name}) -> {name}"),
+        "if low > high { sys.contract_violated() }\n\
+         if self < low { low } else if self > high { high } else { self }",
+    );
+    for (op, lang) in [("add", "Add"), ("sub", "Sub"), ("mul", "Mul")] {
+        method(
+            out,
+            &pair(&format!("wrapping_{op}")),
+            &format!("Wrapping{lang}.wrapping(self, other)"),
+        );
+    }
+    if signed {
+        // The one quotient that does not fit wraps to the dividend negated.
+        method(
+            out,
+            &pair("wrapping_div"),
+            "if other == -1 { WrappingSub.wrapping(0, self) } else { self / other }",
+        );
+        method(
+            out,
+            &format!("abs(self) -> {name}"),
+            "if self < 0 { 0 - self } else { self }",
+        );
+        method(
+            out,
+            &format!("signum(self) -> {name}"),
+            "if self > 0 { 1 } else if self < 0 { -1 } else { 0 }",
+        );
+    } else {
+        method(out, &pair("wrapping_div"), "self / other");
+    }
+    let checked = |op: &str| format!("checked_{op}(self, other: {name}) -> {name}?");
+    let bounds = format!("let least: {name} = {least}\nlet largest: {name} = {largest}\n");
+    let upper = format!("let largest: {name} = {largest}\n");
+    let none = String::new();
+    let cases = if signed {
+        [
+            (
+                "add",
+                &bounds,
+                "(other > 0 && self > largest - other) || (other < 0 && self < least - other)",
+                "self + other",
+            ),
+            (
+                "sub",
+                &bounds,
+                "(other < 0 && self > largest + other) || (other > 0 && self < least + other)",
+                "self - other",
+            ),
+            (
+                "mul",
+                &bounds,
+                "if self > 0 {\n\
+                 if other > 0 { self > largest / other } else { other < least / self }\n\
+                 } else {\n\
+                 if other > 0 { self < least / other }\n\
+                 else { self != 0 && other < largest / self }\n\
+                 }",
+                "self * other",
+            ),
+        ]
+    } else {
+        [
+            ("add", &upper, "self > largest - other", "self + other"),
+            ("sub", &none, "self < other", "self - other"),
+            (
+                "mul",
+                &upper,
+                "other != 0 && self > largest / other",
+                "self * other",
+            ),
+        ]
+    };
+    for (op, lets, overflows, value) in cases {
+        method(
+            out,
+            &checked(op),
+            &format!(
+                "{lets}let overflows = {overflows}\nif overflows {{ null }} else {{ {value} }}"
+            ),
+        );
+    }
+    let overflows = if signed {
+        format!(
+            "let least: {name} = {least}\nlet overflows = other == 0 || (other == -1 && self == least)"
+        )
+    } else {
+        "let overflows = other == 0".to_string()
+    };
+    method(
+        out,
+        &checked("div"),
+        &format!("{overflows}\nif overflows {{ null }} else {{ self / other }}"),
+    );
+    out.push_str("}\n");
+}
+
+/// The module of the methods of the integer types.
+fn num() -> String {
+    let mut out = String::from(
+        "//! The methods of the integer types.\n\
+         import pkg.sys\n",
+    );
+    for op in ["Add", "Sub", "Mul"] {
+        write!(
+            out,
+            "trait Wrapping{op} {{\nfn wrapping(self, other: Self) -> Self\n}}\n"
+        )
+        .expect("writing to a string");
+    }
+    for (name, signed, width) in INTEGERS {
+        integer(&mut out, name, signed, width);
+    }
+    out
+}
 
 fn list(arity: usize, part: impl Fn(usize) -> String) -> String {
     (0..arity).map(part).collect::<Vec<_>>().join(", ")
@@ -104,4 +274,5 @@ fn main() {
     }
     let folder = PathBuf::from(env::var("OUT_DIR").expect("set by cargo"));
     fs::write(folder.join("tuple.mote"), out).expect("the output folder is writable");
+    fs::write(folder.join("num.mote"), num()).expect("the output folder is writable");
 }

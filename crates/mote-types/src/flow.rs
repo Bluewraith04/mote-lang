@@ -157,6 +157,10 @@ impl Flow<'_> {
                     self.expr(*value);
                 }
             },
+            ExprKind::Wrapping { lhs, rhs, .. } => {
+                self.expr(*lhs);
+                self.expr(*rhs);
+            }
             ExprKind::Cast(operand) | ExprKind::Borrow(operand) => self.expr(*operand),
             ExprKind::Block { stmts, tail } => {
                 for stmt in stmts {

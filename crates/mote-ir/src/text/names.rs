@@ -58,6 +58,7 @@ table!(
     FaultKind::ShiftOutOfRange => "shift_out_of_range",
     FaultKind::UnwrapNull => "unwrap_null",
     FaultKind::BrokenPipe => "broken_pipe",
+    FaultKind::ContractViolated => "contract_violated",
 );
 
 /// The text of a value of the table.

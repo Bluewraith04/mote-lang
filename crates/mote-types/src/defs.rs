@@ -42,6 +42,8 @@ pub enum Builtin {
     WritePacked,
     /// Faults because standard output could not be written.
     BrokenPipe,
+    /// Faults because a caller broke what a function asks of it.
+    ContractViolated,
 }
 
 impl Builtin {
@@ -52,6 +54,7 @@ impl Builtin {
             Builtin::ByteLength => "std.sys.byte_length",
             Builtin::WritePacked => "std.sys.write_packed",
             Builtin::BrokenPipe => "std.sys.broken_pipe",
+            Builtin::ContractViolated => "std.sys.contract_violated",
         }
     }
 
@@ -65,14 +68,14 @@ impl Builtin {
                 ("bytes", Ty::Int(IntTy::U32)),
                 ("count", Ty::INT),
             ],
-            Builtin::BrokenPipe => &[],
+            Builtin::BrokenPipe | Builtin::ContractViolated => &[],
         }
     }
 
     pub fn ret(self) -> Ty {
         match self {
             Builtin::Write | Builtin::ByteLength | Builtin::WritePacked => Ty::INT,
-            Builtin::Exit | Builtin::BrokenPipe => Ty::Never,
+            Builtin::Exit | Builtin::BrokenPipe | Builtin::ContractViolated => Ty::Never,
         }
     }
 }
@@ -325,6 +328,16 @@ impl DefMap {
         }
     }
 
+    /// The declaration of `std` that the methods of a built-in type belong to.
+    pub fn primitive_owner(&self, ty: Ty) -> Option<DefId> {
+        match ty {
+            Ty::Int(int) => self.std_item("num", &format!("Owner{}", int.name())),
+            Ty::Char => self.std_item("text", "OwnerChar"),
+            Ty::String => self.std_item("text", "OwnerString"),
+            _ => None,
+        }
+    }
+
     /// Which trait the compiler knows `def` is.
     pub fn lang_of(&self, def: DefId) -> Option<Lang> {
         let module = self.def(def)?.module;
@@ -385,6 +398,7 @@ impl DefMap {
                         "byte_length" if !of_std => Builtin::ByteLength,
                         "write_packed" if !of_std => Builtin::WritePacked,
                         "broken_pipe" if !of_std => Builtin::BrokenPipe,
+                        "contract_violated" if !of_std => Builtin::ContractViolated,
                         _ => return Err(PathError::Unsupported),
                     };
                     return Ok(public(Entity::Builtin(builtin)));
@@ -443,7 +457,15 @@ impl DefMap {
                 })
             }
             // Methods of built-in types belong to `std`.
-            Entity::Primitive(_) => Err(PathError::Unsupported),
+            Entity::Primitive(ty) => self
+                .primitive_owner(ty)
+                .and_then(|owner| self.def(owner))
+                .and_then(|data| {
+                    let mut members = data.methods.iter().chain(&data.assoc);
+                    members.find(|(n, _)| *n == name)
+                })
+                .map(|&(_, item)| Ok(public(Entity::Def(item))))
+                .unwrap_or(Err(PathError::Unsupported)),
             Entity::Builtin(_) | Entity::Variant(..) => Err(PathError::NoMembers),
             Entity::Unsupported | Entity::Error => Err(PathError::Silent),
         }

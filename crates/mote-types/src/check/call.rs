@@ -414,6 +414,17 @@ impl Checker<'_, '_> {
             self.stray(args);
             return self.poison(span);
         };
+        // `a[i]` of an `Index` type is a copy, so a change to it would be lost.
+        if convention == Convention::Var && self.writes_through_index(receiver) {
+            let at = self.body.expr(receiver).span;
+            self.report(
+                Code::E2033,
+                at,
+                format!("`{name}` would change a copy"),
+                "`a[i]` gives a copy of the value.",
+                "bind it with `var`, change it and assign it back",
+            );
+        }
         // A temporary may change: it is a place of its own.
         if convention == Convention::Var
             && let Place::Immutable(local) = self.place(receiver)
@@ -554,7 +565,11 @@ impl Checker<'_, '_> {
             }
             _ => {}
         }
-        if let Ty::Adt(def, _) = ty {
+        let owner = match ty {
+            Ty::Adt(def, _) => Some(def),
+            _ => self.map.primitive_owner(ty),
+        };
+        if let Some(def) = owner {
             match self.choose_method(def, name, ty, name_span) {
                 Choice::One(method) => {
                     self.check_method_visibility(method, name, name_span);
@@ -569,6 +584,7 @@ impl Checker<'_, '_> {
             Member::Error => {}
             Member::Missing => match ty {
                 Ty::Adt(..) | Ty::Param(_) | Ty::Proj(..) => self.no_method(ty, name, name_span),
+                _ if owner.is_some() => self.no_method(ty, name, name_span),
                 _ => {
                     let names = self.member_names(ty);
                     if nearest(name.as_str(), names.into_iter()).is_some() {
