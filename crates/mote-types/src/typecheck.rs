@@ -67,7 +67,7 @@ query! {
     {
         let map = def_map(cx, ());
         let checked = body_ast(cx, def).0.map(|green| {
-            check_function(cx, &map, def, SyntaxNode::root(green))
+            check_function(cx, &map, def, SyntaxNode::root(green), None)
         });
         let mut sink = DiagSink::collecting();
         let (typed, imports, placed) = match checked {
@@ -98,8 +98,11 @@ query! {
     recover = instance_cycle
     {
         let (def, args) = key;
-        let checked = typecheck_body(cx, def);
+        let mut checked = typecheck_body(cx, def);
         let map = def_map(cx, ());
+        if checked.typed.dependent && !args.is_empty() {
+            checked = Arc::new(check_dependent(cx, &map, def, args, &checked));
+        }
         if args.is_empty() && !needs_instance(&map, &checked.typed) {
             return checked;
         }
@@ -109,6 +112,41 @@ query! {
             imports: checked.imports.clone(),
             placed: checked.placed.clone(),
         })
+    }
+}
+
+/// Checks the body of one instance, whose errors name it.
+fn check_dependent(
+    cx: &Cx<'_>,
+    map: &DefMap,
+    def: DefId,
+    args: TyList,
+    generic: &CheckedBody,
+) -> CheckedBody {
+    let Some(green) = body_ast(cx, def).0 else {
+        mote_base::ice!("a body that was checked is gone");
+    };
+    let checked = check_function(cx, map, def, SyntaxNode::root(green), Some(args));
+    let names: Vec<String> = args
+        .as_slice()
+        .iter()
+        .map(|&t| crate::generics::type_name(map, t))
+        .collect();
+    let instance = format!("in the instance with `{}`", names.join(", "));
+    let mut sink = DiagSink::collecting();
+    for diag in checked.diags {
+        // The generic check has the warnings.
+        if diag.code().info().severity == Severity::Error {
+            diag.note(instance.clone()).emit(&mut sink);
+        }
+    }
+    let diags = sink.into_diagnostics();
+    crate::comptime::replay(cx, &diags);
+    CheckedBody {
+        typed: checked.body,
+        diags,
+        imports: generic.imports.clone(),
+        placed: checked.placed,
     }
 }
 

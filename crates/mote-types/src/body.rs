@@ -296,6 +296,9 @@ pub struct TypedBody {
     /// Expressions that only compile time runs, from the first to the one
     /// before the second.
     pub staged: Vec<(ExprId, ExprId)>,
+    /// A `comptime if` or `comptime for` depends on a type parameter, so each
+    /// instance is checked on its own.
+    pub dependent: bool,
 }
 
 impl TypedBody {

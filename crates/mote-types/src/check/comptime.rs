@@ -134,6 +134,10 @@ impl Checker<'_, '_> {
         self.body
             .staged
             .push((first, self.body.exprs.len() as ExprId));
+        if self.left_to_instances(first as usize) {
+            return self.poison(span);
+        }
+        let dependent = self.depends(first as usize);
         let at = self.body.expr(condition).span;
         let Some(value) = self.evaluate_now(condition, outer, at) else {
             return self.poison(span);
@@ -141,26 +145,33 @@ impl Checker<'_, '_> {
         let ConstValue::Bool(holds) = value else {
             return self.poison(span);
         };
-        if holds {
-            return match expr.then_branch() {
-                Some(then) => self.block(&then, expected),
-                None => self.poison(span),
-            };
-        }
-        if let Some(chain) = expr.else_if() {
-            let span = self.span(chain.syntax());
-            return self.comptime_if(&chain, span, expected);
-        }
-        match expr.else_block() {
-            Some(block) => self.block(&block, expected),
-            None => self.push(
-                Ty::Null,
-                span,
-                ExprKind::Block {
-                    stmts: Vec::new(),
-                    tail: None,
-                },
-            ),
+        let branch = |this: &mut Self, expected: Option<Ty>| {
+            if holds {
+                return match expr.then_branch() {
+                    Some(then) => this.block(&then, expected),
+                    None => this.poison(span),
+                };
+            }
+            if let Some(chain) = expr.else_if() {
+                let span = this.span(chain.syntax());
+                return this.comptime_if(&chain, span, expected);
+            }
+            match expr.else_block() {
+                Some(block) => this.block(&block, expected),
+                None => this.push(
+                    Ty::Null,
+                    span,
+                    ExprKind::Block {
+                        stmts: Vec::new(),
+                        tail: None,
+                    },
+                ),
+            }
+        };
+        if dependent {
+            self.selected(span, expected, branch)
+        } else {
+            branch(self, expected)
         }
     }
 
@@ -208,12 +219,14 @@ impl Checker<'_, '_> {
         for pat in &mut body.pats {
             pat.ty = self.table.default_of(pat.ty);
         }
-        let body: TypedBody = crate::typecheck::instantiate(self.cx, self.map, &body, &[]);
+        let args = self.instance.unwrap_or(TyList::EMPTY);
+        let body: TypedBody =
+            crate::typecheck::instantiate(self.cx, self.map, &body, args.as_slice());
         let base = crate::sig::declaration_site(self.cx, self.map, self.def)
             .map_or(at, |(file, offset)| Span::new(file, offset, offset));
         let request = Request {
             def: self.def,
-            args: TyList::EMPTY,
+            args,
             body: Arc::new(body),
             base,
         };
@@ -282,76 +295,85 @@ impl Checker<'_, '_> {
         let Some((elements, item)) = walked else {
             return self.poison(span);
         };
-        let scope = self.scope.len();
-        let Some(pattern) = expr.pat() else {
-            return self.poison(span);
-        };
-        let (pat, bindings) = self.pattern(&pattern, item, false);
-        let id = self.next_loop;
-        self.next_loop += 1;
-        let label = expr
-            .label()
-            .and_then(|l| l.name())
-            .and_then(|n| n.ident())
-            .map(|t| intern(t.text()));
-        let mut copies = Vec::new();
-        for element in elements {
-            self.unrolled += 1;
-            if self.unrolled > self.cx.limits().comptime_unroll {
-                let limit = self.cx.limits().comptime_unroll;
-                self.report(
-                    Code::E6005,
-                    span,
-                    format!("`comptime for` makes more than {limit} copies of its body"),
-                    "Unrolling is bounded in one function.",
-                    "use a loop that runs at run time",
-                );
-                break;
-            }
-            self.cx.check_cancelled();
-            self.scope.truncate(scope);
-            let mut values = Vec::new();
-            if !self.destructure(pat, &element, &mut values) {
-                let at = self.span(pattern.syntax());
-                self.unsupported(at, "this pattern in a `comptime for`");
-                break;
-            }
-            for &(name, local) in &bindings {
-                let Some((_, value)) = values.iter().find(|(l, _)| *l == local) else {
-                    continue;
-                };
-                let ty = self.body.local(local).ty;
-                self.constants.push((value.clone(), ty));
-                self.scope
-                    .push((name, Entry::Constant(self.constants.len() - 1)));
-            }
-            self.loops.push(LoopInfo {
-                id,
-                label,
-                kind: LoopKind::Unroll {
-                    branches: self.branches,
-                },
-                join: Join::new(None),
-            });
-            let reported = self.diags.len();
-            if let Some(block) = expr.loop_body() {
-                let body = self.block(&block, None);
-                let ty = self.ty_of(body);
-                if ty != Ty::Never && !self.table.unify(Ty::Null, ty) {
-                    self.coerce(body, Ty::Null, Site::Plain);
+        let dependent = self.depends(first as usize);
+        let copies = move |this: &mut Self, _: Option<Ty>| {
+            let item = this.replaced(item);
+            let scope = this.scope.len();
+            let Some(pattern) = expr.pat() else {
+                return this.poison(span);
+            };
+            let (pat, bindings) = this.pattern(&pattern, item, false);
+            let id = this.next_loop;
+            this.next_loop += 1;
+            let label = expr
+                .label()
+                .and_then(|l| l.name())
+                .and_then(|n| n.ident())
+                .map(|t| intern(t.text()));
+            let mut copies = Vec::new();
+            for element in elements {
+                this.unrolled += 1;
+                if this.unrolled > this.cx.limits().comptime_unroll {
+                    let limit = this.cx.limits().comptime_unroll;
+                    this.report(
+                        Code::E6005,
+                        span,
+                        format!("`comptime for` makes more than {limit} copies of its body"),
+                        "Unrolling is bounded in one function.",
+                        "use a loop that runs at run time",
+                    );
+                    break;
                 }
-                copies.push(body);
+                this.cx.check_cancelled();
+                this.scope.truncate(scope);
+                let mut values = Vec::new();
+                if !this.destructure(pat, &element, &mut values) {
+                    let at = this.span(pattern.syntax());
+                    this.unsupported(at, "this pattern in a `comptime for`");
+                    break;
+                }
+                for &(name, local) in &bindings {
+                    let Some((_, value)) = values.iter().find(|(l, _)| *l == local) else {
+                        continue;
+                    };
+                    let ty = this.body.local(local).ty;
+                    this.constants.push((value.clone(), ty));
+                    this.scope
+                        .push((name, Entry::Constant(this.constants.len() - 1)));
+                }
+                this.loops.push(LoopInfo {
+                    id,
+                    label,
+                    kind: LoopKind::Unroll {
+                        branches: this.branches,
+                    },
+                    join: Join::new(None),
+                });
+                let reported = this.diags.len();
+                if let Some(block) = expr.loop_body() {
+                    let body = this.block(&block, None);
+                    let ty = this.ty_of(body);
+                    if ty != Ty::Never && !this.table.unify(Ty::Null, ty) {
+                        this.coerce(body, Ty::Null, Site::Plain);
+                    }
+                    copies.push(body);
+                }
+                this.loops.pop();
+                let stops = this.jumped.iter().find(|(l, _)| *l == id).map(|&(_, b)| b);
+                this.jumped.retain(|(l, _)| *l != id);
+                // The other copies would report the same errors.
+                if stops == Some(true) || this.diags.len() > reported {
+                    break;
+                }
             }
-            self.loops.pop();
-            let stops = self.jumped.iter().find(|(l, _)| *l == id).map(|&(_, b)| b);
-            self.jumped.retain(|(l, _)| *l != id);
-            // The other copies would report the same errors.
-            if stops == Some(true) || self.diags.len() > reported {
-                break;
-            }
+            this.scope.truncate(scope);
+            this.push(Ty::Null, span, ExprKind::Unroll { id, copies })
+        };
+        if dependent {
+            self.selected(span, None, copies)
+        } else {
+            copies(self, None)
         }
-        self.scope.truncate(scope);
-        self.push(Ty::Null, span, ExprKind::Unroll { id, copies })
     }
 
     /// The values a `comptime for` walks and their type.
@@ -361,6 +383,7 @@ impl Checker<'_, '_> {
             source = paren.inner()?;
         }
         let outer = self.body.locals.len() as u32;
+        let from = self.body.exprs.len();
         if let ast::Expr::RangeExpr(written) = &source {
             let (Some(start), Some(end)) = (written.start(), written.end()) else {
                 let at = self.span(written.syntax());
@@ -381,6 +404,9 @@ impl Checker<'_, '_> {
                 }
                 return None;
             };
+            if self.left_to_instances(from) {
+                return None;
+            }
             let at = self.body.expr(start).span;
             let ConstValue::Int(first) = self.evaluate_now(start, outer, at)? else {
                 return None;
@@ -431,6 +457,9 @@ impl Checker<'_, '_> {
                 item
             }
         };
+        if self.left_to_instances(from) {
+            return None;
+        }
         let (ConstValue::Struct(elements) | ConstValue::List(elements)) =
             self.evaluate_now(value, outer, span)?
         else {
@@ -501,4 +530,78 @@ impl Checker<'_, '_> {
                 && self.jumped.iter().any(|&(id, _)| id == innermost.id)
         })
     }
+}
+
+impl Checker<'_, '_> {
+    /// Whether an expression from `first` on depends on a type parameter.
+    fn depends(&self, first: usize) -> bool {
+        self.body.exprs[first..].iter().any(|expr| {
+            has_param(self.table.default_of(expr.ty))
+                || matches!(&expr.kind, ExprKind::Call { callee: Callee::Function(_, args), .. }
+                    if args.as_slice().iter().any(|&t| has_param(self.table.default_of(t))))
+        })
+    }
+
+    /// Whether what depends on a parameter is left to the instances.
+    fn left_to_instances(&mut self, first: usize) -> bool {
+        let left = self.instance.is_none() && self.depends(first);
+        self.body.dependent |= left;
+        left
+    }
+
+    /// A type as the code being checked names it.
+    pub(super) fn replaced(&self, ty: Ty) -> Ty {
+        match self.instance {
+            Some(args) if self.replacing => ty.substitute(args.as_slice()),
+            _ => ty,
+        }
+    }
+
+    /// Checks what an instance selects with the parameters replaced by the
+    /// instance's arguments.
+    fn selected(
+        &mut self,
+        span: Span,
+        expected: Option<Ty>,
+        check: impl FnOnce(&mut Self, Option<Ty>) -> ExprId,
+    ) -> ExprId {
+        let Some(args) = self.instance.filter(|_| !self.replacing) else {
+            return check(self, expected);
+        };
+        let outer: Vec<Ty> = self.body.locals.iter().map(|l| l.ty).collect();
+        for local in &mut self.body.locals {
+            local.ty = self.table.zonk(local.ty).substitute(args.as_slice());
+        }
+        let ret = self.ret;
+        self.ret = ret.substitute(args.as_slice());
+        self.replacing = true;
+        let found = check(
+            self,
+            expected.map(|t| self.table.zonk(t).substitute(args.as_slice())),
+        );
+        self.replacing = false;
+        self.ret = ret;
+        for (local, ty) in self.body.locals.iter_mut().zip(outer) {
+            local.ty = ty;
+        }
+        match expected {
+            // The code around it names the parameters.
+            Some(expected) if self.ty_of(found) != Ty::Never => self.push(
+                expected,
+                span,
+                ExprKind::Block {
+                    stmts: Vec::new(),
+                    tail: Some(found),
+                },
+            ),
+            _ => found,
+        }
+    }
+}
+
+fn has_param(ty: Ty) -> bool {
+    matches!(ty, Ty::Param(_) | Ty::Proj(..))
+        || ty
+            .arguments()
+            .is_some_and(|list| list.as_slice().iter().any(|&t| has_param(t)))
 }

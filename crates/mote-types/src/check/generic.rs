@@ -47,6 +47,7 @@ impl Checker<'_, '_> {
             projecting: 0,
         }
         .lower(written);
+        let ty = self.replaced(ty);
         let span = self.span(written.syntax());
         self.require_well_formed(ty, span);
         self.normalize(ty, span)
@@ -85,6 +86,7 @@ impl Checker<'_, '_> {
                     projecting: 0,
                 }
                 .argument(&arg);
+                let ty = self.replaced(ty);
                 let span = self.span(arg.syntax());
                 self.require_well_formed(ty, span);
                 self.normalize(ty, span)

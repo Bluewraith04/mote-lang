@@ -145,6 +145,10 @@ pub(crate) struct Checker<'a, 'db> {
     /// The `break` and `continue` found in copies of `comptime for` bodies,
     /// and whether each is a `break`.
     jumped: Vec<(LoopId, bool)>,
+    /// The type arguments of the instance being checked.
+    instance: Option<TyList>,
+    /// The code being checked is that of one instance.
+    replacing: bool,
     /// The copies of `comptime for` bodies made so far.
     unrolled: u64,
     /// The `comptime` expressions being checked, outermost first.
@@ -188,7 +192,15 @@ pub(crate) struct Checked {
     pub placed: Vec<mote_base::Diagnostic>,
 }
 
-pub(crate) fn check_function(cx: &Cx<'_>, map: &DefMap, def: DefId, root: SyntaxNode) -> Checked {
+/// Checks a body; `instance` holds the type arguments of the instance whose
+/// dependent branches are checked.
+pub(crate) fn check_function(
+    cx: &Cx<'_>,
+    map: &DefMap,
+    def: DefId,
+    root: SyntaxNode,
+    instance: Option<TyList>,
+) -> Checked {
     let data = map.def(def);
     let signature = item_signature(cx, def);
     let predicates = predicates_of(cx, def);
@@ -222,6 +234,8 @@ pub(crate) fn check_function(cx: &Cx<'_>, map: &DefMap, def: DefId, root: Syntax
         branches: 0,
         jumped: Vec::new(),
         unrolled: 0,
+        instance,
+        replacing: false,
     };
     if let Some(signature) = signature.as_fn() {
         if let Some(function) = ast::FnItem::cast(root.clone()) {
@@ -610,7 +624,7 @@ impl Checker<'_, '_> {
             .iter()
             .any(|d| d.code().info().severity == mote_base::Severity::Error);
         exhaustive::check(self.cx, self.map, &body, &mut self.diags);
-        if clean {
+        if clean && (self.instance.is_some() || !body.dependent) {
             flow::check(&body, &mut self.diags);
         }
         body.params.shrink_to_fit();
