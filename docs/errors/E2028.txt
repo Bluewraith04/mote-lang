@@ -1,0 +1,24 @@
+TITLE
+    "??" left operand is not optional
+
+RULE
+    The left operand of `??` and `??=` is an optional.
+
+WHY
+    The right operand is used when the left is `null`.
+
+WRONG
+        fn read(value: Int) -> Int {
+            value ?? 0
+        }
+
+RIGHT
+        fn read(value: Int?) -> Int {
+            value ?? 0
+        }
+
+FIXES
+    1. Remove the operator and its right operand.
+
+SEE ALSO
+    E2027

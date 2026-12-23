@@ -1,0 +1,24 @@
+TITLE
+    index has the wrong type
+
+RULE
+    The index of an array is an `Int`.
+
+WHY
+    Every index and length has one type.
+
+WRONG
+        fn read(values: [Int; 3], at: UInt8) -> Int {
+            values[at]
+        }
+
+RIGHT
+        fn read(values: [Int; 3], at: UInt8) -> Int {
+            values[at as Int]
+        }
+
+FIXES
+    1. Convert the index with `as Int`.
+
+SEE ALSO
+    E2051

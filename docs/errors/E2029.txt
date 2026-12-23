@@ -1,0 +1,32 @@
+TITLE
+    "?." on a non-optional value
+
+RULE
+    `?.` follows an optional.
+
+WHY
+    `?.` reads a member only when the value is not `null`.
+
+WRONG
+        struct Point {
+            x: Int
+        }
+
+        fn read(point: Point) -> Int? {
+            point?.x
+        }
+
+RIGHT
+        struct Point {
+            x: Int
+        }
+
+        fn read(point: Point?) -> Int? {
+            point?.x
+        }
+
+FIXES
+    1. Write `.` in place of `?.`.
+
+SEE ALSO
+    E2028

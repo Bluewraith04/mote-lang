@@ -1,0 +1,24 @@
+TITLE
+    "?" operand is not a Result or Option
+
+RULE
+    `?` follows a `Result` or an optional.
+
+WHY
+    `?` returns early on an `Err` or a `null`, and no other value has either.
+
+WRONG
+        fn read(value: Int) -> Int? {
+            value?
+        }
+
+RIGHT
+        fn read(value: Int?) -> Int? {
+            value?
+        }
+
+FIXES
+    1. Remove the `?`.
+
+SEE ALSO
+    E2024

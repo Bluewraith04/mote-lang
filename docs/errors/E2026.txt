@@ -1,0 +1,44 @@
+TITLE
+    no conversion between error types
+
+RULE
+    `?` on an error of another type needs `From` of that type for the returned
+    one.
+
+WHY
+    The function returns one error type.
+
+WRONG
+        struct Reading {
+            code: Int
+        }
+
+        struct Parsing {
+            code: Int
+        }
+
+        fn parse(value: Result<Int, Reading>) -> Result<Int, Parsing> {
+            Result.Ok(value?)
+        }
+
+RIGHT
+        struct Reading {
+            code: Int
+        }
+
+        struct Parsing {
+            code: Int
+        }
+
+        extend Parsing: From<Reading> {
+            fn from(own value: Reading) -> Parsing {
+                Parsing { code: value.code }
+            }
+        }
+
+        fn parse(value: Result<Int, Reading>) -> Result<Int, Parsing> {
+            Result.Ok(value?)
+        }
+
+FIXES
+    1. Write `extend` of the returned error with `From` of the other.

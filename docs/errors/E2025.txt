@@ -1,0 +1,28 @@
+TITLE
+    "?" mixes Option and Result
+
+RULE
+    On an optional `?` needs a function returning an optional, and on a
+    `Result` one returning a `Result`.
+
+WHY
+    A `null` carries no error, and an error is not silently dropped.
+
+WRONG
+        fn read(value: Int?) -> Result<Int, Int> {
+            Result.Ok(value?)
+        }
+
+RIGHT
+        fn read(value: Int?) -> Result<Int, Int> {
+            match value {
+                Some(number) => Result.Ok(number),
+                None => Result.Err(1),
+            }
+        }
+
+FIXES
+    1. Turn the failure into the kind the function returns.
+
+SEE ALSO
+    E2024
