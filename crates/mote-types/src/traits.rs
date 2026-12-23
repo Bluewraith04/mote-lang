@@ -241,7 +241,13 @@ pub fn elaborate(cx: &Cx<'_>, predicates: &[Predicate]) -> Vec<Predicate> {
         for above in &predicates_of(cx, predicate.trait_).list {
             // A bound on `Self` is a supertrait.
             if above.self_ty() == Ty::Param(0) {
-                let above = above.substitute(predicate.args.as_slice());
+                let mut above = above.substitute(predicate.args.as_slice());
+                // What the bound fixes of a supertrait is passed up to it.
+                let inherited = predicate
+                    .bindings
+                    .iter()
+                    .filter(|&&(assoc, _)| owner(cx, assoc) != Some(predicate.trait_));
+                above.bindings.extend(inherited.copied());
                 if above.args.size() < crate::infer::MAX_TYPE_SIZE {
                     pending.push(above);
                 }
@@ -249,7 +255,18 @@ pub fn elaborate(cx: &Cx<'_>, predicates: &[Predicate]) -> Vec<Predicate> {
         }
         found.push(predicate);
     }
+    for predicate in &mut found {
+        let of = Some(predicate.trait_);
+        predicate
+            .bindings
+            .retain(|&(assoc, _)| owner(cx, assoc) == of);
+    }
     found
+}
+
+/// The trait that declares an associated type.
+fn owner(cx: &Cx<'_>, assoc: DefId) -> Option<DefId> {
+    def_map(cx, ()).def(assoc)?.owner
 }
 
 /// Whether a trait is one of its own supertraits.

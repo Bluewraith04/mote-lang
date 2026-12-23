@@ -494,6 +494,49 @@ impl Checker<'_, '_> {
         Some(self.push(ret, span, kind))
     }
 
+    /// The call of `IndexMut.set`, or `None` when the type of `receiver` does
+    /// not have the trait. `value` is left unchecked in that case.
+    pub(super) fn set_call(
+        &mut self,
+        receiver: ExprId,
+        at: ExprId,
+        value: Operand<'_>,
+        span: Span,
+    ) -> Option<ExprId> {
+        let ty = self.ty_of(receiver);
+        let name = intern("set");
+        let &trait_ = self.map.lang.get(&Lang::IndexMut)?;
+        let member = trait_member(self.map, trait_, name)?.def;
+        if !self.implements(ty, trait_, name) {
+            return None;
+        }
+        let item = item_signature(self.cx, member);
+        let signature = item.as_fn()?;
+        let generics = &item.generics;
+        let type_args = self.instantiate(generics, generics.inherited, &[], span, name);
+        self.table.unify(*type_args.first()?, ty);
+        self.register(member, &type_args, span);
+        let mut params = params_of(signature, false);
+        self.at_instance(&mut params, signature.ret, &type_args, None, span);
+        let mut args = Vec::new();
+        for (slot, (operand, param)) in [Operand::Checked(at), value]
+            .into_iter()
+            .zip(&params)
+            .enumerate()
+        {
+            let expected = self.normalize(param.ty, span);
+            let id = self.operand(operand, expected);
+            args.push((slot as u32, self.coerce(id, expected, Site::Borrow)));
+            self.select();
+        }
+        let kind = ExprKind::Call {
+            callee: Callee::Function(member, TyList::new(&type_args)),
+            receiver: Some(receiver),
+            args,
+        };
+        Some(self.push(Ty::Null, span, kind))
+    }
+
     /// The function a value of type `ty` has under `name`: one of its own
     /// `extend` blocks, else one of a trait.
     fn find_method(&mut self, ty: Ty, name: Symbol, name_span: Span, span: Span) -> Option<DefId> {

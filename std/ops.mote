@@ -78,6 +78,17 @@ pub trait Shr<Rhs = Int> {
     fn shr(self, rhs: Rhs) -> Self.Output
 }
 
+/// `a[i]`, which gives a copy.
+pub trait Index<Idx> {
+    type Output
+    fn index(self, i: Idx) -> Self.Output
+}
+
+/// `a[i] = v`.
+pub trait IndexMut<Idx>: Index<Idx> {
+    fn set(var self, i: Idx, v: Self.Output)
+}
+
 /// `a += b`.
 pub trait AddAssign<Rhs = Self> {
     fn add_assign(var self, rhs: Rhs)

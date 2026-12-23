@@ -50,6 +50,8 @@ pub enum Lang {
     From,
     Iter,
     IntoIter,
+    Index,
+    IndexMut,
     Neg,
     Not,
     BitNot,
@@ -72,7 +74,7 @@ const OPERATORS: [(BinaryOp, &str, &str); 10] = [
     (BinaryOp::ShiftRight, "Shr", "shr"),
 ];
 
-const NAMED: [(Lang, &str, &str); 11] = [
+const NAMED: [(Lang, &str, &str); 13] = [
     (Lang::From, "convert", "From"),
     (Lang::Iter, "iter", "Iter"),
     (Lang::IntoIter, "iter", "IntoIter"),
@@ -84,6 +86,8 @@ const NAMED: [(Lang, &str, &str); 11] = [
     (Lang::Neg, "ops", "Neg"),
     (Lang::Not, "ops", "Not"),
     (Lang::BitNot, "ops", "BitNot"),
+    (Lang::Index, "ops", "Index"),
+    (Lang::IndexMut, "ops", "IndexMut"),
 ];
 
 impl Lang {
@@ -146,7 +150,7 @@ impl Lang {
             Lang::TotalOrd => int || matches!(of, Ty::Bool | Ty::Char),
             Lang::Clone | Lang::Default => scalar,
             // `From<T>` of `T` is a block of `std`.
-            Lang::From | Lang::Iter | Lang::IntoIter => false,
+            Lang::From | Lang::Iter | Lang::IntoIter | Lang::Index | Lang::IndexMut => false,
             Lang::Neg => matches!(of, Ty::Float(_)) || matches!(of, Ty::Int(i) if i.signed()),
             Lang::Not => of == Ty::Bool,
             Lang::BitNot => int,

@@ -5,6 +5,7 @@ mod call;
 mod control;
 mod expr;
 mod generic;
+mod index;
 mod iterate;
 mod method;
 mod obligations;

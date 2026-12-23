@@ -4,6 +4,7 @@ use mote_base::{Code, Span};
 use mote_syntax::ast::{self, AstNode};
 use mote_syntax::{SyntaxElement, SyntaxNode, SyntaxToken};
 
+use super::index::Lifted;
 use super::{Checker, Site};
 use crate::body::{BinaryOp, ExprId, ExprKind, Literal, UnaryOp};
 use crate::infer::VarKind;
@@ -113,7 +114,7 @@ impl Checker<'_, '_> {
         }
     }
 
-    fn undefined(&mut self, op: &str, ty: Ty, span: Span, help: &str) {
+    pub(super) fn undefined(&mut self, op: &str, ty: Ty, span: Span, help: &str) {
         if self.long_tuple(ty) {
             self.tuple_arity(ty, span);
             return;
@@ -391,8 +392,13 @@ impl Checker<'_, '_> {
             return self.poison(span);
         };
         let place = self.expr(&target, None);
-        let place_ty = self.ty_of(place);
-        match self.place(place) {
+        let through = self.writes_through_index(place);
+        let held = if through {
+            self.place_through_index(place)
+        } else {
+            self.place(place)
+        };
+        match held {
             Place::Mutable => {}
             // A declaration without a value is assigned once.
             Place::Immutable(local)
@@ -426,11 +432,28 @@ impl Checker<'_, '_> {
             }
         }
         let text = token.text().to_string();
+        if !through {
+            return self.store(place, &text, &value, span);
+        }
+        if let Some((receiver, at)) = self.indexed(place)
+            && text == "="
+        {
+            return self.assign_index(receiver, at, &value, span);
+        }
+        let mut lifted = Lifted::default();
+        let place = self.lift(place, &mut lifted);
+        let write = self.store(place, &text, &value, span);
+        self.written_back(lifted, write, span)
+    }
+
+    /// The assignment `text` of `value` to a place that may change.
+    fn store(&mut self, place: ExprId, text: &str, value: &ast::Expr, span: Span) -> ExprId {
+        let place_ty = self.ty_of(place);
         if text == "??=" {
-            return self.coalesce_assign(place, &value, span);
+            return self.coalesce_assign(place, value, span);
         }
         let (value, op) = if text == "=" {
-            let id = self.expr(&value, Some(place_ty));
+            let id = self.expr(value, Some(place_ty));
             (self.coerce(id, place_ty, Site::Plain), None)
         } else if let Some(op) = binary_op(text.trim_end_matches('=')) {
             if self.class(place_ty) == Class::Other
@@ -438,19 +461,14 @@ impl Checker<'_, '_> {
             {
                 let lang = Lang::Assign(op);
                 if let Some(call) =
-                    self.operator_call(lang, &method, place, Some(Operand::Written(&value)), span)
+                    self.operator_call(lang, &method, place, Some(Operand::Written(value)), span)
                 {
                     return call;
                 }
                 // `a op= b` is `a = a op b` without the compound trait.
                 if let Some((lang, method)) = Lang::of_operator(op)
-                    && let Some(call) = self.operator_call(
-                        lang,
-                        method,
-                        place,
-                        Some(Operand::Written(&value)),
-                        span,
-                    )
+                    && let Some(call) =
+                        self.operator_call(lang, method, place, Some(Operand::Written(value)), span)
                 {
                     let value = self.coerce(call, place_ty, Site::Plain);
                     let kind = ExprKind::Assign {
@@ -462,13 +480,13 @@ impl Checker<'_, '_> {
                 }
             }
             (
-                self.operands(op, &text, place, place_ty, Operand::Written(&value), span)
+                self.operands(op, text, place, place_ty, Operand::Written(value), span)
                     .0,
                 Some(op),
             )
         } else {
             self.unsupported(span, "optional values");
-            (self.expr(&value, None), None)
+            (self.expr(value, None), None)
         };
         self.push(Ty::Null, span, ExprKind::Assign { op, place, value })
     }

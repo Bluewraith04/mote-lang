@@ -10,7 +10,7 @@ use support::{
 };
 
 /// Programs that start and end.
-const PROGRAMS: [&str; 25] = [
+const PROGRAMS: [&str; 26] = [
     "hello",
     "structs",
     "enums",
@@ -35,6 +35,7 @@ const PROGRAMS: [&str; 25] = [
     "arrays",
     "iteration",
     "printing",
+    "indexing",
     "fault_index",
 ];
 
@@ -189,6 +190,22 @@ fn printing_gives_the_same_on_the_jit_the_executable_and_wasm() {
         "true",
         "missing",
         "true",
+    ];
+    assert_eq!(
+        jit.stdout.lines().collect::<Vec<_>>(),
+        expected,
+        "{}",
+        jit.stderr
+    );
+    assert_eq!(jit, native);
+    assert_eq!(jit, wasm);
+}
+
+#[test]
+fn indexing_gives_the_same_on_the_jit_the_executable_and_wasm() {
+    let (jit, native, wasm) = on_all("indexing");
+    let expected = [
+        "2", "20", "33", "60", "1", "7", "6", "4", "9", "3", "1", "2", "1", "101",
     ];
     assert_eq!(
         jit.stdout.lines().collect::<Vec<_>>(),

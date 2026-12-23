@@ -3,9 +3,11 @@
 use mote_base::{Code, Span};
 use mote_syntax::ast::{self, AstNode};
 
+use super::ops::Operand;
 use super::{Checker, Site};
 use crate::body::{ExprId, ExprKind, Literal};
 use crate::infer::VarKind;
+use crate::lang::Lang;
 use crate::lower::{Length, array_length};
 use crate::ty::{Ty, TyList};
 
@@ -140,6 +142,10 @@ impl Checker<'_, '_> {
         let base = self.expr(&receiver, None);
         let ty = self.ty_of(base);
         let Some((element, length)) = self.as_array(ty) else {
+            let right = Some(Operand::Written(&written));
+            if let Some(call) = self.operator_call(Lang::Index, "index", base, right, span) {
+                return call;
+            }
             self.expr(&written, None);
             match self.table.resolve(ty) {
                 Ty::Error | Ty::Never => {}
@@ -150,7 +156,7 @@ impl Checker<'_, '_> {
                     "A string is UTF-8 text, and its characters differ in length.",
                     "iterate over the characters",
                 ),
-                _ => self.unsupported(span, "indexing a value that is not an array"),
+                _ => self.undefined("[]", ty, span, "implement `Index`"),
             }
             return self.poison(span);
         };
