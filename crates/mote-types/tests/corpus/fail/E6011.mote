@@ -1,0 +1,8 @@
+fn ready() -> Bool { //~ E6011
+    comptime if ready() {
+        return true
+    }
+    false
+}
+
+fn main() {}

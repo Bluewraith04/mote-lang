@@ -483,6 +483,7 @@ version = "0.1.0"
 dependencies = [
  "mote-base",
  "mote-db",
+ "mote-ir",
  "mote-syntax",
  "rustc-hash",
 ]

@@ -56,11 +56,14 @@ query! {
     pub struct InstanceCallees as fn instance_callees(cx, key: (DefId, TyList)) -> Arc<Callees> {
         let body = instance_body(cx, key);
         let mut seen = FxHashSet::default();
+        let map = def_map(cx, ());
+        // A named constant is computed while compiling.
+        let constant = |def| map.def(def).is_some_and(|d| d.kind == DefKind::Const);
         let calls = body.typed.exprs.iter().filter_map(|expr| match expr.kind {
             ExprKind::Call {
                 callee: Callee::Function(def, args),
                 ..
-            } => Some(((def, args), expr.span)),
+            } if !constant(def) => Some(((def, args), expr.span)),
             _ => None,
         });
         Arc::new(Callees(calls.filter(|&(callee, _)| seen.insert(callee)).collect()))

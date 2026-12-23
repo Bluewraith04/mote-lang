@@ -1,0 +1,38 @@
+TITLE
+    comptime evaluation cycle between instances
+
+RULE
+    Evaluating at compile time never depends on its own result.
+
+WHY
+    The body cannot be checked before the condition is known, and the condition needs the body.
+
+WRONG
+        fn ready() -> Bool { //~ E6011
+            comptime if ready() {
+                return true
+            }
+            false
+        }
+
+        fn main() {}
+
+RIGHT
+        fn enabled() -> Bool {
+            true
+        }
+
+        fn ready() -> Bool {
+            comptime if enabled() {
+                return true
+            }
+            false
+        }
+
+        fn main() {}
+
+FIXES
+    1. Evaluate a function that does not depend on this one.
+
+SEE ALSO
+    E6010

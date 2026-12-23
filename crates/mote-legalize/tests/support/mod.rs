@@ -36,6 +36,7 @@ impl Package {
                     prelude: true,
                 },
             );
+            mote_types::comptime::set_engine(writer, mote_ir::interp::engine);
         });
         Package { db }
     }

@@ -5,10 +5,10 @@ use mote_types::Ty;
 use mote_types::body::{Callee, ExprId, ExprKind, TypedBody};
 use mote_types::defs::Builtin;
 use mote_types::sig::{Convention, SigKind};
-use mote_types::ty::IntTy;
+use mote_types::ty::{DefKind, IntTy};
 use mote_types::{defaults_of, instance_body, item_signature};
 
-use super::{Diverged, Lowered, Lowerer, instance_name};
+use super::{Diverged, Lowered, Lowerer, Ref, instance_name};
 use crate::ir::{Callee as IrCallee, CalleeRef, FaultKind, Intrinsic, Op, Type, ValueId};
 
 impl Lowerer<'_, '_> {
@@ -32,6 +32,11 @@ impl Lowerer<'_, '_> {
                 self.builtin(builtin, &values, span)
             }
             Callee::Function(def, type_args) => {
+                let constant = self.map.def(def).is_some_and(|d| d.kind == DefKind::Const);
+                if constant {
+                    let ty = self.ty_of(id);
+                    return self.constant(def, type_args, ty, span);
+                }
                 let signature = item_signature(self.cx, def);
                 let SigKind::Fn(sig) = &signature.kind else {
                     mote_base::ice!("a call of something that is not a function");
@@ -66,17 +71,22 @@ impl Lowerer<'_, '_> {
                             mote_base::ice!("a parameter without an argument has no default");
                         };
                         let saved = std::mem::replace(&mut self.body, callee_body.clone());
+                        let outer = self.body_instance;
+                        self.body_instance = defaults_of(self.cx, def, type_args);
                         let was = std::mem::replace(&mut self.in_default, true);
                         let value = self.lower_expr(default);
                         self.in_default = was;
+                        self.body_instance = outer;
                         self.body = saved;
                         values[first + p] = Some(value?);
                     }
                 }
                 let operands: Vec<ValueId> = values.into_iter().flatten().flatten().collect();
                 let map = self.map.clone();
+                let name = instance_name(self.cx, &map, def, type_args);
+                self.refer(name.clone(), Ref::Function((def, type_args)));
                 let target = IrCallee::Direct(CalleeRef {
-                    name: instance_name(self.cx, &map, def, type_args),
+                    name,
                     sig: ir_sig.clone(),
                     suspends: false,
                 });

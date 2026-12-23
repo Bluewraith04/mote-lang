@@ -50,7 +50,8 @@ ExtendItem(HasVisibility HasAttrs HasDocComments HasGenericParams HasWhere) =
 ExtendMemberList = members:Member*
 
 ConstItem(HasName HasVisibility HasAttrs HasDocComments) = ty:Type value:Expr@EQ
-StaticItem(HasName HasVisibility HasAttrs HasDocComments) = ty:Type value:Expr@EQ
+StaticItem(HasName HasVisibility HasAttrs HasDocComments) =
+    var_token:'KW_VAR' ty:Type value:Expr@EQ
 TypeItem(HasName HasVisibility HasAttrs HasDocComments HasGenericParams) = ty:Type@EQ
 ImportItem(HasVisibility HasAttrs HasDocComments) = tree:ImportTree
 ImportTree(HasName) = path:ImportPath list:ImportList underscore_token:'UNDERSCORE'

@@ -137,14 +137,22 @@ pub fn attributes(file: FileId, node: &impl HasAttrs) -> Vec<Diag> {
     node.attrs().map(|attr| attribute(file, &attr)).collect()
 }
 
-fn attribute(file: FileId, attr: &Attr) -> Diag {
+pub(crate) fn attribute(file: FileId, attr: &Attr) -> Diag {
     let span = node_span(file, attr.syntax());
     let name = attr
         .name()
         .and_then(|n| n.ident())
         .map(|t| t.text().to_string())
         .unwrap_or_default();
-    if ATTRIBUTES.contains(&name.as_str()) {
+    if name == "when" {
+        error(
+            Code::E6081,
+            span,
+            "`@when` is not used here",
+            "`@when` removes an item, a member, a field, a variant, an arm or a statement.",
+            "use `comptime if` or separate items",
+        )
+    } else if ATTRIBUTES.contains(&name.as_str()) {
         unsupported(span, &format!("the attribute `@{name}`"))
     } else {
         error(

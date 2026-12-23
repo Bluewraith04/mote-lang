@@ -1,0 +1,13 @@
+fn enabled() -> Bool {
+    true
+}
+
+fn ready() -> Bool {
+    comptime if enabled() {
+        true
+    } else {
+        false
+    }
+}
+
+fn main() {}

@@ -2,6 +2,7 @@
 
 mod array;
 mod call;
+mod comptime;
 mod control;
 mod expr;
 mod generic;
@@ -128,6 +129,10 @@ impl Flags {
 }
 
 pub(crate) struct Checker<'a, 'db> {
+    /// Errors found by evaluating, with spans in their files.
+    placed: Vec<mote_base::Diagnostic>,
+    /// The `comptime` expressions being checked, outermost first.
+    stages: Vec<comptime::Stage>,
     cx: &'a Cx<'db>,
     map: &'a DefMap,
     module: usize,
@@ -164,6 +169,7 @@ pub(crate) struct Checked {
     pub body: TypedBody,
     pub diags: Vec<Diag>,
     pub imports: Vec<u32>,
+    pub placed: Vec<mote_base::Diagnostic>,
 }
 
 pub(crate) fn check_function(cx: &Cx<'_>, map: &DefMap, def: DefId, root: SyntaxNode) -> Checked {
@@ -194,6 +200,8 @@ pub(crate) fn check_function(cx: &Cx<'_>, map: &DefMap, def: DefId, root: Syntax
         pending: Vec::new(),
         spine: Vec::new(),
         links: Vec::new(),
+        stages: Vec::new(),
+        placed: Vec::new(),
     };
     if let Some(signature) = signature.as_fn() {
         if let Some(function) = ast::FnItem::cast(root.clone()) {
@@ -201,7 +209,7 @@ pub(crate) fn check_function(cx: &Cx<'_>, map: &DefMap, def: DefId, root: Syntax
             if checker.table.overflowed {
                 checker.too_many_variables(&function);
             }
-        } else if let Some(constant) = ast::AssocConst::cast(root) {
+        } else if let Some(constant) = Constant::cast(root) {
             checker.constant(&constant, signature);
         }
     }
@@ -226,13 +234,35 @@ impl Checker<'_, '_> {
     }
 
     /// Checks the value of an associated constant, a body without parameters.
-    fn constant(&mut self, constant: &ast::AssocConst, signature: &FnSig) {
+    fn constant(&mut self, constant: &Constant, signature: &FnSig) {
+        if let Some(token) = constant.var_token() {
+            self.report(
+                Code::E2081,
+                crate::report::token_span(self.file, &token),
+                "a static cannot be mutable",
+                "Shared mutable state is an atomic in a static.",
+                "remove `var`",
+            );
+        }
         let Some(value) = constant.value() else {
             return;
         };
         let span = self.span(value.syntax());
         self.ret = self.normalize(signature.ret, span);
         let ret = self.ret;
+        if !crate::comptime::is_static_type(self.cx, ret) {
+            let span = constant
+                .ty()
+                .map_or(span, |written| self.span(written.syntax()));
+            let name = self.name_of_ty(ret);
+            self.report(
+                Code::E2080,
+                span,
+                format!("a constant cannot have the type `{name}`"),
+                "A constant has a type whose values can be put in the program.",
+                "use an array, or compute the value at run time",
+            );
+        }
         let id = self.expr(&value, Some(ret));
         self.body.root = self.coerce(id, ret, Site::Plain);
     }
@@ -301,6 +331,14 @@ impl Checker<'_, '_> {
                 "end with an expression or a `return`",
             );
         }
+    }
+
+    /// Whether `@when` keeps a node, reporting what is wrong with its attributes.
+    fn admits(&mut self, node: &SyntaxNode) -> bool {
+        let (keep, diags) =
+            crate::when::admit(crate::config::build_config(self.cx), self.file, node);
+        self.diags.extend(diags);
+        keep
     }
 
     fn span(&self, node: &SyntaxNode) -> Span {
@@ -562,6 +600,7 @@ impl Checker<'_, '_> {
             body,
             diags: self.diags,
             imports: self.used,
+            placed: self.placed,
         }
     }
 
@@ -709,5 +748,47 @@ impl Checker<'_, '_> {
     fn pat_id(&mut self, ty: Ty, span: Span, kind: PatKind) -> PatId {
         self.body.pats.push(crate::body::Pat { ty, span, kind });
         self.body.pats.len() as u32 - 1
+    }
+}
+
+/// A declaration of a constant or a static.
+enum Constant {
+    Associated(ast::AssocConst),
+    Item(ast::ConstItem),
+    Static(ast::StaticItem),
+}
+
+impl Constant {
+    fn cast(node: SyntaxNode) -> Option<Constant> {
+        if let Some(found) = ast::AssocConst::cast(node.clone()) {
+            Some(Constant::Associated(found))
+        } else if let Some(found) = ast::ConstItem::cast(node.clone()) {
+            Some(Constant::Item(found))
+        } else {
+            ast::StaticItem::cast(node).map(Constant::Static)
+        }
+    }
+
+    fn value(&self) -> Option<ast::Expr> {
+        match self {
+            Constant::Associated(c) => c.value(),
+            Constant::Item(c) => c.value(),
+            Constant::Static(c) => c.value(),
+        }
+    }
+
+    fn ty(&self) -> Option<ast::Type> {
+        match self {
+            Constant::Associated(c) => c.ty(),
+            Constant::Item(c) => c.ty(),
+            Constant::Static(c) => c.ty(),
+        }
+    }
+
+    fn var_token(&self) -> Option<mote_syntax::SyntaxToken> {
+        match self {
+            Constant::Static(c) => c.var_token(),
+            _ => None,
+        }
     }
 }

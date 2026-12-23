@@ -10,6 +10,7 @@ use mote_types::{Ty, adt_instance};
 
 use super::ops::Class;
 use super::{Diverged, LoopCtx, Lowered, Lowerer, Storage, Val};
+use crate::interp::string_object;
 use crate::ir::{
     BinOp, BlockId, FaultKind, FieldKind, Global, GlobalId, GlobalKind, IntPred, Op, Type, ValueId,
 };
@@ -185,6 +186,18 @@ impl Lowerer<'_, '_> {
                 self.b.br(cont, &[]);
                 Err(Diverged)
             }
+            ExprKind::Const(value) => self.materialize(value, expr.ty, span),
+            ExprKind::Comptime { value, .. } => {
+                if self.refs.is_some() {
+                    self.lower_expr(*value)
+                } else {
+                    self.computed(id, expr.ty, span)
+                }
+            }
+            ExprKind::Unroll {
+                id: loop_id,
+                copies,
+            } => self.unrolled(*loop_id, copies),
             ExprKind::UnwrappedNull => {
                 let loc = self.loc(span);
                 let block = self.fault_block(FaultKind::UnwrapNull, loc, &[]);
@@ -238,21 +251,14 @@ impl Lowerer<'_, '_> {
 
     /// The object of a string literal: a header, the length, the capacity and
     /// the bytes.
-    fn string_global(&mut self, text: &Arc<str>) -> GlobalId {
+    pub(crate) fn string_global(&mut self, text: &Arc<str>) -> GlobalId {
         if let Some(&at) = self.strings.get(text) {
             return GlobalId(at);
         }
         let mut hasher = StableHasher::new();
         hasher.write_bytes(text.as_bytes());
         let hash = hasher.finish();
-        let mut bytes = Vec::new();
-        // The immortal flag is the second bit of the upper half of word 0.
-        bytes.extend_from_slice(&(1u64 << 33).to_le_bytes());
-        bytes.extend_from_slice(&0u64.to_le_bytes());
-        let length = text.len() as u64;
-        bytes.extend_from_slice(&length.to_le_bytes());
-        bytes.extend_from_slice(&length.to_le_bytes());
-        bytes.extend_from_slice(text.as_bytes());
+        let bytes = string_object(text);
         self.b.f.globals.push(Global {
             symbol: format!(".str{:016x}", hash.low64()),
             kind: GlobalKind::StringLiteral,
@@ -264,7 +270,7 @@ impl Lowerer<'_, '_> {
         GlobalId(at)
     }
 
-    fn pointer_offset(&mut self, bytes: u64) -> ValueId {
+    pub(crate) fn pointer_offset(&mut self, bytes: u64) -> ValueId {
         let ty = self.b.f.pointer_int();
         self.b.iconst(ty, u128::from(bytes))
     }

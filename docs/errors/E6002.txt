@@ -1,0 +1,28 @@
+TITLE
+    comptime step limit exceeded
+
+RULE
+    Compile time evaluation is bounded.
+
+WHY
+    A loop that does not end would stop the compiler.
+
+WRONG
+        fn spin() -> Int {
+            loop {}
+        }
+
+        const VALUE: Int = spin()
+
+RIGHT
+        fn one() -> Int {
+            1
+        }
+
+        const VALUE: Int = one()
+
+FIXES
+    1. End the loop, or raise `--comptime-steps`.
+
+SEE ALSO
+    E6004

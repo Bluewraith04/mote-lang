@@ -21,6 +21,8 @@ use mote_ir::text::{parse_module, print_module};
 use mote_ir::{Loc, Module};
 use mote_legalize::legalize;
 use mote_legalize::{LegalizedIr, legalized_ir};
+use mote_types::comptime::set_engine;
+use mote_types::config::{BuildConfig, Profile, set_build_config};
 use mote_types::entry::{MainForm, main_form, main_function};
 use mote_types::ty::DefKind;
 use mote_types::{PackageSources, TyList, def_map, generics_of, set_package};
@@ -67,6 +69,7 @@ fn add_start(cx: &Cx<'_>, target: Target, module: &mut Module) {
 /// What a package is checked and lowered for.
 pub(crate) struct Settings<'c> {
     pub target: Target,
+    pub profile: Profile,
     pub levels: Vec<(String, Level)>,
     pub deny_warnings: bool,
     pub error_limit: Option<usize>,
@@ -168,6 +171,14 @@ fn load(root: &Path, s: &Settings<'_>) -> Result<Loaded, Rendered> {
                 prelude: true,
             },
         );
+        set_build_config(
+            w,
+            BuildConfig {
+                target: s.target,
+                profile: s.profile,
+            },
+        );
+        set_engine(w, mote_ir::interp::engine);
     });
     Ok(Loaded {
         db,
@@ -194,6 +205,7 @@ fn collect(folder: &Path, found: &mut Vec<PathBuf>) -> std::io::Result<()> {
 fn lowered_key(inputs: &[(String, Vec<u8>)], s: &Settings<'_>) -> mote_base::Fingerprint {
     let mut key = KeyBuilder::new("lowered")
         .text(s.target.spec().triple)
+        .text(s.profile.name())
         .text(&format!("{}", s.deny_warnings));
     for (name, level) in &s.levels {
         key = key.text(name).text(&format!("{level:?}"));

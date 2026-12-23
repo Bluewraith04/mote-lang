@@ -37,6 +37,7 @@ pub fn check_with(files: &[(String, String)], limits: Limits) -> Vec<Found> {
                 prelude: true,
             },
         );
+        mote_types::comptime::set_engine(writer, mote_ir::interp::engine);
     });
     let mut levels = LintLevels::default();
     levels

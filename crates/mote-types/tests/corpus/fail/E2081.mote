@@ -1,0 +1,3 @@
+static var COUNT: Int = 0 //~ E2081
+
+fn main() {}

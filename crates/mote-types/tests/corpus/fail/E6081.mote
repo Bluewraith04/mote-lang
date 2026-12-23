@@ -1,0 +1,3 @@
+fn run(@when(os = "linux") size: Int) {} //~ E6081
+
+fn main() {}

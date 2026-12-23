@@ -7,6 +7,7 @@ use std::sync::Arc;
 
 use mote_base::{Span, Symbol};
 
+use crate::comptime::ConstValue;
 use crate::defs::Builtin;
 use crate::ty::{DefId, Ty, TyList};
 
@@ -195,6 +196,19 @@ pub enum ExprKind {
     },
     /// The length of a fixed array.
     Len(ExprId),
+    /// An expression evaluated at compile time. The locals before `outer` are
+    /// not part of it.
+    Comptime {
+        value: ExprId,
+        outer: u32,
+    },
+    /// A value known at compile time.
+    Const(ConstValue),
+    /// A `comptime for`: one copy of the body per element.
+    Unroll {
+        id: LoopId,
+        copies: Vec<ExprId>,
+    },
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]

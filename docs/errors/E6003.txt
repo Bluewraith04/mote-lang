@@ -1,0 +1,30 @@
+TITLE
+    comptime memory limit exceeded
+
+RULE
+    Compile time evaluation is bounded.
+
+WHY
+    A value of any size would stop the compiler.
+
+WRONG
+        fn size() -> Int {
+            let buffer: [UInt8; 1000000000] = [0; 1000000000]
+            buffer.len()
+        }
+
+        const SIZE: Int = size()
+
+RIGHT
+        fn size() -> Int {
+            let buffer: [UInt8; 1000] = [0; 1000]
+            buffer.len()
+        }
+
+        const SIZE: Int = size()
+
+FIXES
+    1. Build smaller values at compile time.
+
+SEE ALSO
+    E6002

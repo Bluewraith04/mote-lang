@@ -1,0 +1,24 @@
+TITLE
+    static cannot be mutable
+
+RULE
+    A `static` has one value for the whole run.
+
+WHY
+    A value that every part of a program could change has no one owner.
+
+WRONG
+        static var COUNT: Int = 0 //~ E2081
+
+        fn main() {}
+
+RIGHT
+        static COUNT: Int = 0
+
+        fn main() {}
+
+FIXES
+    1. Remove `var`.
+
+SEE ALSO
+    E2080

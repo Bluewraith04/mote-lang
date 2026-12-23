@@ -2,6 +2,7 @@
 
 mod array;
 mod call;
+mod constant;
 mod expr;
 mod ops;
 mod pat;
@@ -14,6 +15,7 @@ use std::sync::Arc;
 use mote_base::{Code, Diag, Span, Target};
 use mote_db::Cx;
 use mote_types::body::{ExprId, ExprKind, LocalId, LoopId};
+use mote_types::comptime::Request;
 use mote_types::sig::{Convention, FnSig, SigKind};
 use mote_types::traits::conformance;
 use mote_types::ty::{DefId, DefKind};
@@ -26,6 +28,7 @@ use rustc_hash::FxHashMap;
 use crate::builder::{Builder, Variable};
 use crate::ir::{BlockId, FaultKind, Function, Level, LocId, Op, Signature, Type, ValueId};
 use crate::layouts::Types;
+use crate::mono::Instance;
 
 /// The code after this point cannot run.
 pub(crate) struct Diverged;
@@ -56,6 +59,11 @@ struct LoopCtx {
 }
 
 pub(crate) struct Lowerer<'a, 'cx> {
+    /// What the names called by compile time code stand for; `None` in code
+    /// for run time.
+    refs: Option<Vec<(String, Ref)>>,
+    /// The instance whose body is being lowered.
+    body_instance: (DefId, TyList),
     cx: &'a Cx<'cx>,
     map: Arc<DefMap>,
     types: Types<'a, 'cx>,
@@ -93,6 +101,68 @@ pub fn qualified_name(map: &DefMap, def: DefId) -> String {
 pub struct Lowering {
     pub function: Option<Function>,
     pub diags: Vec<Diag>,
+}
+
+/// What a name called by compile time code stands for.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Ref {
+    Function(Instance),
+    /// A named constant of this type.
+    Constant(Instance, Ty),
+}
+
+impl<'a, 'cx> Lowerer<'a, 'cx> {
+    /// A lowerer for a body whose spans are relative to `at`.
+    fn new(
+        cx: &'a Cx<'cx>,
+        target: Target,
+        name: &str,
+        body: Arc<CheckedBody>,
+        body_instance: Instance,
+        at: Span,
+    ) -> Self {
+        let skeleton = Function::new(
+            name,
+            Level::L0,
+            target.spec().pointer_width,
+            Signature::default(),
+        );
+        Lowerer {
+            cx,
+            map: def_map(cx, ()),
+            types: Types::new(cx, target),
+            b: Builder::new(skeleton),
+            refs: None,
+            body_instance,
+            body,
+            file: at.file.index(),
+            offset: at.lo(),
+            locals: Vec::new(),
+            loops: Vec::new(),
+            faults: FxHashMap::default(),
+            strings: FxHashMap::default(),
+            in_default: false,
+            failed: false,
+            diags: Vec::new(),
+        }
+    }
+
+    /// The function, unless something in it could not be lowered.
+    fn finish(mut self) -> (Lowering, Vec<(String, Ref)>) {
+        let failed = self.failed || self.types.too_large;
+        let diags = std::mem::take(&mut self.diags);
+        let refs = self.refs.take().unwrap_or_default();
+        let function = (!failed).then(|| self.b.finish());
+        (Lowering { function, diags }, refs)
+    }
+
+    pub(crate) fn refer(&mut self, name: String, to: Ref) {
+        if let Some(refs) = &mut self.refs
+            && !refs.iter().any(|(known, _)| *known == name)
+        {
+            refs.push((name, to));
+        }
+    }
 }
 
 /// The name of an instance: that of its function, with its type arguments.
@@ -191,42 +261,85 @@ pub fn lower_function(cx: &Cx<'_>, def: DefId, args: TyList, target: Target) -> 
         return empty;
     };
     let name = instance_name(cx, &map, def, args);
-    let skeleton = Function::new(
-        &name,
-        Level::L0,
-        target.spec().pointer_width,
-        Signature::default(),
-    );
-    let mut lowerer = Lowerer {
-        cx,
-        map,
-        types: Types::new(cx, target),
-        b: Builder::new(skeleton),
-        body,
-        file: file.index(),
-        offset,
-        locals: Vec::new(),
-        loops: Vec::new(),
-        faults: FxHashMap::default(),
-        strings: FxHashMap::default(),
-        in_default: false,
-        failed: false,
-        diags: Vec::new(),
-    };
+    let at = Span::new(file, offset, offset);
+    let mut lowerer = Lowerer::new(cx, target, &name, body, (def, args), at);
     lowerer.run(&concrete(cx, sig.substitute(args.as_slice())));
-    let failed = lowerer.failed || lowerer.types.too_large;
-    let diags = std::mem::take(&mut lowerer.diags);
-    if failed {
-        return Lowering {
-            function: None,
-            diags,
-        };
+    lowerer.finish().0
+}
+
+/// Lowers one instance of a function as compile time code runs it, with what
+/// each name it calls stands for.
+pub fn lower_for_comptime(
+    cx: &Cx<'_>,
+    def: DefId,
+    args: TyList,
+    target: Target,
+) -> (Lowering, Vec<(String, Ref)>) {
+    let empty = || {
+        (
+            Lowering {
+                function: None,
+                diags: Vec::new(),
+            },
+            Vec::new(),
+        )
+    };
+    let map = def_map(cx, ());
+    let Some(data) = map.def(def) else {
+        return empty();
+    };
+    if !data.kind.has_body() {
+        return empty();
     }
-    let function = lowerer.b.finish();
-    Lowering {
-        function: Some(function),
-        diags,
+    let signature = item_signature(cx, def);
+    let SigKind::Fn(sig) = &signature.kind else {
+        return empty();
+    };
+    let body = instance_body(cx, (def, args));
+    if mote_types::comptime::broken(&body) {
+        return empty();
     }
+    let Some((file, offset)) = mote_types::sig::declaration_site(cx, &map, def) else {
+        return empty();
+    };
+    let name = instance_name(cx, &map, def, args);
+    let at = Span::new(file, offset, offset);
+    let mut lowerer = Lowerer::new(cx, target, &name, body, (def, args), at);
+    lowerer.refs = Some(Vec::new());
+    lowerer.run(&concrete(cx, sig.substitute(args.as_slice())));
+    lowerer.finish()
+}
+
+/// Lowers an expression to a function that computes it.
+pub fn lower_thunk(
+    cx: &Cx<'_>,
+    request: &Request,
+    target: Target,
+) -> (Lowering, Vec<(String, Ref)>) {
+    let body = Arc::new(CheckedBody {
+        typed: (*request.body).clone(),
+        imports: Vec::new(),
+        diags: Vec::new(),
+        placed: Vec::new(),
+    });
+    let ret = body.typed.expr(body.typed.root).ty;
+    let map = def_map(cx, ());
+    let name = format!("comptime|{}", qualified_name(&map, request.def));
+    let mut lowerer = Lowerer::new(
+        cx,
+        target,
+        &name,
+        body,
+        (request.def, request.args),
+        request.base,
+    );
+    lowerer.refs = Some(Vec::new());
+    lowerer.run(&FnSig {
+        receiver: None,
+        params: Vec::new(),
+        ret,
+    });
+    lowerer.finish()
 }
 
 impl Lowerer<'_, '_> {

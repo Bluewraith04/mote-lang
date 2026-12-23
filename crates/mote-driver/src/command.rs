@@ -1,6 +1,7 @@
 //! What `check`, `build` and `run` do before they part ways.
 
 use mote_codegen_cranelift::Opt;
+use mote_types::config::Profile;
 
 use crate::args::CompileFlags;
 use crate::cache::Cache;
@@ -32,6 +33,11 @@ pub(crate) fn prepare<'c>(
 ) -> Result<Prepared<'c>, u8> {
     let settings = Settings {
         target: flags.target,
+        profile: match flags.opt.unwrap_or(default_opt) {
+            Opt::Debug => Profile::Debug,
+            Opt::Speed => Profile::Speed,
+            Opt::Size => Profile::Size,
+        },
         levels: flags.levels.clone(),
         deny_warnings: flags.deny_warnings,
         error_limit: flags.error_limit,

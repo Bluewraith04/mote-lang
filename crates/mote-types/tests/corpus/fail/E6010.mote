@@ -1,0 +1,4 @@
+const A: Int = B + 1 //~ E6010
+const B: Int = A + 1
+
+fn main() {}

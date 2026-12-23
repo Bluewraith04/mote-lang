@@ -1,0 +1,4 @@
+@when(feature = "tls") //~ E6070
+fn connect() {}
+
+fn main() {}

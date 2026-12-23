@@ -7,7 +7,7 @@
 use std::sync::Arc;
 
 use mote_base::{DiagSink, Diagnostic, Severity, Span, StableHash, StableHasher};
-use mote_db::{Cx, query};
+use mote_db::{Cx, Participant, query};
 use mote_syntax::{GreenNode, SyntaxNode};
 
 use crate::body::{BinaryOp, Callee, Expr, ExprId, ExprKind, Literal, TypedBody, UnaryOp};
@@ -42,6 +42,8 @@ pub struct CheckedBody {
     pub diags: Vec<Diagnostic>,
     /// The imports the body uses.
     pub imports: Vec<u32>,
+    /// Errors found by evaluating, with spans in their files.
+    pub placed: Vec<Diagnostic>,
 }
 
 impl StableHash for CheckedBody {
@@ -60,13 +62,15 @@ query! {
 
 query! {
     /// The types and meanings of one function body.
-    pub struct TypecheckBody as fn typecheck_body(cx, def: DefId) -> Arc<CheckedBody> {
+    pub struct TypecheckBody as fn typecheck_body(cx, def: DefId) -> Arc<CheckedBody>,
+    recover = body_cycle
+    {
         let map = def_map(cx, ());
         let checked = body_ast(cx, def).0.map(|green| {
             check_function(cx, &map, def, SyntaxNode::root(green))
         });
         let mut sink = DiagSink::collecting();
-        let (typed, imports) = match checked {
+        let (typed, imports, placed) = match checked {
             Some(checked) => {
                 for diag in checked.diags {
                     if diag.code().info().severity == Severity::Error {
@@ -75,21 +79,24 @@ query! {
                         diag.emit_warning(&mut sink);
                     }
                 }
-                (checked.body, checked.imports)
+                (checked.body, checked.imports, checked.placed)
             }
-            None => (TypedBody::default(), Vec::new()),
+            None => (TypedBody::default(), Vec::new(), Vec::new()),
         };
         Arc::new(CheckedBody {
             typed,
             diags: sink.into_diagnostics(),
             imports,
+            placed,
         })
     }
 }
 
 query! {
     /// The body of one instance of a function.
-    pub struct InstanceBody as fn instance_body(cx, key: (DefId, TyList)) -> Arc<CheckedBody> {
+    pub struct InstanceBody as fn instance_body(cx, key: (DefId, TyList)) -> Arc<CheckedBody>,
+    recover = instance_cycle
+    {
         let (def, args) = key;
         let checked = typecheck_body(cx, def);
         let map = def_map(cx, ());
@@ -100,6 +107,7 @@ query! {
             typed: instantiate(cx, &map, &checked.typed, args.as_slice()),
             diags: checked.diags.clone(),
             imports: checked.imports.clone(),
+            placed: checked.placed.clone(),
         })
     }
 }
@@ -124,7 +132,7 @@ fn needs_instance(map: &DefMap, body: &TypedBody) -> bool {
 
 /// The body at concrete type arguments, with associated types replaced and
 /// calls of trait members pointed at the conformance that runs.
-fn instantiate(cx: &Cx<'_>, map: &DefMap, typed: &TypedBody, args: &[Ty]) -> TypedBody {
+pub(crate) fn instantiate(cx: &Cx<'_>, map: &DefMap, typed: &TypedBody, args: &[Ty]) -> TypedBody {
     let mut body = typed.substitute(args);
     let normal = |ty: &mut Ty| *ty = normalize_concrete(cx, *ty);
     for at in 0..body.exprs.len() {
@@ -295,6 +303,7 @@ query! {
     /// Reports what checking a body found, at its place in the file.
     pub struct BodyDiagnostics as fn body_diagnostics(cx, def: DefId) -> () {
         let checked = typecheck_body(cx, def);
+        crate::comptime::replay(cx, &checked.placed);
         if checked.diags.is_empty() {
             return;
         }
@@ -311,4 +320,27 @@ query! {
             }
         });
     }
+}
+
+/// What a body is while the constants in it depend on it.
+fn empty_body(cx: &Cx<'_>, def: DefId, participants: &[Participant]) -> Arc<CheckedBody> {
+    crate::comptime::evaluation_cycle(cx, def, participants);
+    Arc::new(CheckedBody {
+        typed: TypedBody::default(),
+        diags: Vec::new(),
+        imports: Vec::new(),
+        placed: Vec::new(),
+    })
+}
+
+fn body_cycle(cx: &Cx<'_>, def: DefId, participants: &[Participant]) -> Arc<CheckedBody> {
+    empty_body(cx, def, participants)
+}
+
+fn instance_cycle(
+    cx: &Cx<'_>,
+    (def, _): (DefId, TyList),
+    participants: &[Participant],
+) -> Arc<CheckedBody> {
+    empty_body(cx, def, participants)
 }

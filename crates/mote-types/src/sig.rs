@@ -9,11 +9,13 @@ use mote_syntax::ast::{self, *};
 use mote_syntax::{SyntaxKind, SyntaxNode, literals};
 
 use crate::collect::{name_of, visibility};
+use crate::config::build_config;
 use crate::defs::{DefData, DefMap, Vis, def_map};
 use crate::generics::{Generics, generics_of};
 use crate::lower::TypeScope;
 use crate::report::{attributes, error, first_token, node_span, unsupported};
 use crate::ty::{DefId, IntTy, Ty};
+use crate::when;
 
 /// How a parameter is passed.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -76,6 +78,8 @@ pub struct VariantSig {
     pub shape: Shape,
     pub fields: Vec<FieldSig>,
     pub discriminant: i128,
+    /// The named fields that `@when` removed.
+    pub removed: Vec<Symbol>,
 }
 
 /// The layout-relevant shape of a struct or enum; a struct has one variant.
@@ -148,6 +152,7 @@ impl StableHash for AdtSig {
             v.name.stable_hash(hasher);
             hasher.write_u8(v.shape as u8);
             hasher.write_u128(v.discriminant as u128);
+            v.removed.iter().for_each(|name| name.stable_hash(hasher));
             hasher.write_u64(v.fields.len() as u64);
             for f in &v.fields {
                 f.name.stable_hash(hasher);
@@ -288,7 +293,9 @@ query! {
 
 query! {
     /// The signature of a function, struct or enum.
-    pub struct ItemSignature as fn item_signature(cx, def: DefId) -> Arc<Signature> {
+    pub struct ItemSignature as fn item_signature(cx, def: DefId) -> Arc<Signature>,
+    recover = signature_cycle
+    {
         let map = def_map(cx, ());
         let mut diags = Vec::new();
         let mut imports = Vec::new();
@@ -361,24 +368,35 @@ fn lower_item(
         let Some(constant) = ast::AssocConst::cast(node) else {
             return SigKind::Missing;
         };
-        let ret = constant.ty().map_or(Ty::Error, |written| {
-            let ty = scope.lower(&written);
-            let span = node_span(file, written.syntax());
-            private_in_public(scope.map, data.vis, ty, span, scope.diags);
-            ty
-        });
-        return SigKind::Fn(FnSig {
-            receiver: None,
-            params: Vec::new(),
-            ret,
-        });
+        return constant_signature(&mut scope, data, constant.ty());
     };
     match item {
         ast::Item::FnItem(f) => SigKind::Fn(function(&mut scope, data, &f)),
         ast::Item::StructItem(s) => SigKind::Adt(structure(&mut scope, data, &s)),
         ast::Item::EnumItem(e) => SigKind::Adt(enumeration(&mut scope, data, &e)),
+        ast::Item::ConstItem(c) => constant_signature(&mut scope, data, c.ty()),
+        ast::Item::StaticItem(s) => constant_signature(&mut scope, data, s.ty()),
         _ => SigKind::Missing,
     }
+}
+
+/// The signature of a constant of the written type.
+fn constant_signature(
+    scope: &mut TypeScope<'_, '_>,
+    data: &DefData,
+    written: Option<ast::Type>,
+) -> SigKind {
+    let ret = written.map_or(Ty::Error, |written| {
+        let ty = scope.lower(&written);
+        let span = node_span(scope.file, written.syntax());
+        private_in_public(scope.map, data.vis, ty, span, scope.diags);
+        ty
+    });
+    SigKind::Fn(FnSig {
+        receiver: None,
+        params: Vec::new(),
+        ret,
+    })
 }
 
 fn duplicate(name: Symbol, span: Span, what: &str) -> Diag {
@@ -510,16 +528,27 @@ fn convention(var: bool, own: bool) -> Convention {
     }
 }
 
+/// Whether `@when` keeps a node, reporting what is wrong with its attributes.
+fn admits(scope: &mut TypeScope<'_, '_>, node: &SyntaxNode) -> bool {
+    let (keep, diags) = when::admit(build_config(scope.cx), scope.file, node);
+    scope.diags.extend(diags);
+    keep
+}
+
 fn named_fields(
     scope: &mut TypeScope<'_, '_>,
     fields: impl Iterator<Item = ast::Field>,
     outer: Vis,
     inherit: bool,
+    removed: &mut Vec<Symbol>,
 ) -> Vec<FieldSig> {
     let file = scope.file;
     let mut out: Vec<FieldSig> = Vec::new();
     for field in fields {
-        scope.diags.extend(attributes(file, &field));
+        if !admits(scope, field.syntax()) {
+            removed.extend(name_of(file, &field).map(|(name, _)| name));
+            continue;
+        }
         let Some((name, span)) = name_of(file, &field) else {
             continue;
         };
@@ -542,15 +571,18 @@ fn named_fields(
 }
 
 fn structure(scope: &mut TypeScope<'_, '_>, data: &DefData, s: &ast::StructItem) -> AdtSig {
-    let file = scope.file;
+    let mut removed = Vec::new();
     let (shape, fields) = if let Some(list) = s.fields() {
         (
             Shape::Named,
-            named_fields(scope, list.fields(), data.vis, false),
+            named_fields(scope, list.fields(), data.vis, false, &mut removed),
         )
     } else if let Some(list) = s.tuple_fields() {
-        let fields = list.fields().enumerate().map(|(at, field)| {
-            scope.diags.extend(attributes(file, &field));
+        let written: Vec<_> = list
+            .fields()
+            .filter(|f| admits(scope, f.syntax()))
+            .collect();
+        let fields = written.into_iter().enumerate().map(|(at, field)| {
             let vis = visibility(&field);
             FieldSig {
                 name: intern(&at.to_string()),
@@ -569,6 +601,7 @@ fn structure(scope: &mut TypeScope<'_, '_>, data: &DefData, s: &ast::StructItem)
             shape,
             fields,
             discriminant: 0,
+            removed,
         }],
     }
 }
@@ -579,7 +612,10 @@ fn enumeration(scope: &mut TypeScope<'_, '_>, data: &DefData, e: &ast::EnumItem)
     let mut explicit: Vec<Span> = Vec::new();
     let mut next: i128 = 0;
     for variant in e.variants().into_iter().flat_map(|l| l.variants()) {
-        scope.diags.extend(attributes(file, &variant));
+        let mut removed = Vec::new();
+        if !admits(scope, variant.syntax()) {
+            continue;
+        }
         let Some((name, span)) = name_of(file, &variant) else {
             continue;
         };
@@ -600,7 +636,10 @@ fn enumeration(scope: &mut TypeScope<'_, '_>, data: &DefData, e: &ast::EnumItem)
                 let named =
                     first_token(list.syntax()).is_some_and(|t| t.kind() == SyntaxKind::L_BRACE);
                 let shape = if named { Shape::Named } else { Shape::Tuple };
-                (shape, named_fields(scope, list.fields(), data.vis, true))
+                (
+                    shape,
+                    named_fields(scope, list.fields(), data.vis, true, &mut removed),
+                )
             }
         };
         let mut value = next;
@@ -645,6 +684,7 @@ fn enumeration(scope: &mut TypeScope<'_, '_>, data: &DefData, e: &ast::EnumItem)
             shape,
             fields,
             discriminant: value,
+            removed,
         });
     }
     if variants.iter().any(|v| v.shape != Shape::Unit) {
@@ -680,4 +720,14 @@ fn constant_integer(expr: &ast::Expr) -> Option<i128> {
         }
         _ => None,
     }
+}
+
+/// What a signature is while the constants in it depend on it.
+fn signature_cycle(cx: &Cx<'_>, def: DefId, participants: &[Participant]) -> Arc<Signature> {
+    crate::comptime::evaluation_cycle(cx, def, participants);
+    Arc::new(Signature {
+        generics: Arc::new(Generics::default()),
+        kind: SigKind::Missing,
+        imports: Vec::new(),
+    })
 }

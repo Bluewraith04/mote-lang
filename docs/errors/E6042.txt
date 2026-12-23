@@ -1,0 +1,26 @@
+TITLE
+    comptime condition is not a constant Bool
+
+RULE
+    A `comptime if` takes one `Bool` condition.
+
+WHY
+    The condition decides which branch is part of the program.
+
+WRONG
+        fn main() {
+            comptime if 1 { //~ E6042
+            }
+        }
+
+RIGHT
+        fn main() {
+            comptime if 1 > 0 {
+            }
+        }
+
+FIXES
+    1. Write one expression of type `Bool`.
+
+SEE ALSO
+    E6040

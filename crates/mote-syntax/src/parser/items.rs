@@ -206,7 +206,9 @@ impl Parser<'_> {
                 CONST_ITEM
             }
             KW_STATIC => {
-                self.constant(true);
+                self.bump();
+                self.eat(KW_VAR);
+                self.constant_rest(true);
                 STATIC_ITEM
             }
             KW_TYPE => self.type_alias(),
@@ -555,6 +557,10 @@ impl Parser<'_> {
     /// `const` or `static` with its type and value.
     fn constant(&mut self, needs_value: bool) {
         self.bump();
+        self.constant_rest(needs_value);
+    }
+
+    fn constant_rest(&mut self, needs_value: bool) {
         self.name();
         self.expect(COLON);
         self.ty();
