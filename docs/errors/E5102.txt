@@ -1,0 +1,33 @@
+TITLE
+    Result value discarded (must use)
+
+RULE
+    A `Result` is not left as a statement.
+
+WHY
+    An error passes silently only when that is written.
+
+WRONG
+        fn save() -> Result<Null, Int> {
+            Result.Ok(null)
+        }
+
+        fn run() {
+            save()
+        }
+
+RIGHT
+        fn save() -> Result<Null, Int> {
+            Result.Ok(null)
+        }
+
+        fn run() {
+            let _ = save()
+        }
+
+FIXES
+    1. Handle it with `?` or `match`.
+    2. Discard it on purpose with `let _ =`.
+
+SEE ALSO
+    E2024

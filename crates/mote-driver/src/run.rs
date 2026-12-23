@@ -12,7 +12,7 @@ use crate::build::wasm_module;
 use crate::cache::Cache;
 use crate::command::{FAILED, prepare};
 use crate::output::{Output, render_diag};
-use crate::pipeline::{ENTRY, at_root, place};
+use crate::pipeline::{at_root, entry, place};
 
 pub fn command(flags: &CompileFlags, out: &mut Output<'_>) -> u8 {
     let cache = Cache::open();
@@ -47,7 +47,7 @@ pub fn command(flags: &CompileFlags, out: &mut Output<'_>) -> u8 {
         }
     };
     out.finish();
-    match program.run(ENTRY) {
+    match program.run(entry(module)) {
         Ok(()) => 0,
         Err(error) => {
             out.error_text(&format!("{error}\n"));

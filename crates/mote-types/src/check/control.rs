@@ -81,6 +81,16 @@ impl Checker<'_, '_> {
                     if is_tail {
                         tail = Some(id);
                     } else {
+                        if self.as_result(self.ty_of(id)).is_some() {
+                            let span = self.body.expr(id).span;
+                            self.report(
+                                Code::E5102,
+                                span,
+                                "this `Result` is discarded",
+                                "An error passes silently only when that is written.",
+                                "handle it with `?` or `match`, or write `let _ = ..`",
+                            );
+                        }
                         stmts.push(Stmt::Expr(id));
                     }
                 }

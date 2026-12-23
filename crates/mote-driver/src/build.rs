@@ -15,7 +15,7 @@ use crate::args::CompileFlags;
 use crate::cache::{Cache, KeyBuilder};
 use crate::command::{FAILED, Prepared, prepare};
 use crate::output::{Output, Rendered, json_string, render_diag};
-use crate::pipeline::{Analysis, ENTRY, at_root, place};
+use crate::pipeline::{Analysis, at_root, entry, place};
 use mote_codegen_cranelift::Opt;
 
 pub fn command(flags: &CompileFlags, out: &mut Output<'_>) -> u8 {
@@ -64,7 +64,7 @@ pub(crate) fn wasm_module(
     analysis: &Analysis,
     render: RenderOptions,
 ) -> Result<Vec<u8>, Rendered> {
-    mote_codegen_wasm::compile(module, ENTRY, &|loc| place(&analysis.sources, loc)).map_err(
+    mote_codegen_wasm::compile(module, entry(module), &|loc| place(&analysis.sources, loc)).map_err(
         |errors| {
             let mut all = Rendered::default();
             for error in errors {
@@ -150,8 +150,8 @@ fn native_objects(
         KeyBuilder::new("runtime")
             .text(triple)
             .text(opt)
-            .text(ENTRY),
-        &|| runtime_object(target, ENTRY).map_err(|e| vec![e]),
+            .text(entry(module)),
+        &|| runtime_object(target, entry(module)).map_err(|e| vec![e]),
     )?;
     inputs.push(Input {
         name: "runtime".to_string(),

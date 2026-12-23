@@ -19,3 +19,6 @@ RIGHT
 
 FIXES
     1. Keep the characters in an array.
+
+SEE ALSO
+    E2050

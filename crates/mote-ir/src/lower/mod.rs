@@ -5,6 +5,9 @@ mod call;
 mod expr;
 mod ops;
 mod pat;
+mod start;
+
+pub use start::{START, lower_start};
 
 use std::sync::Arc;
 

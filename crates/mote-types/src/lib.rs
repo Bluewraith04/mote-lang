@@ -9,6 +9,7 @@ mod check;
 mod coherence;
 mod collect;
 pub mod defs;
+pub mod entry;
 mod exhaustive;
 mod flow;
 pub mod generics;

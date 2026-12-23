@@ -42,3 +42,6 @@ RIGHT
 
 FIXES
     1. Write `extend` of the returned error with `From` of the other.
+
+SEE ALSO
+    E2024

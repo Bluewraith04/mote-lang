@@ -20,3 +20,6 @@ RIGHT
 FIXES
     1. Walk an array or a range.
     2. Implement `Iter` for the type.
+
+SEE ALSO
+    E3001

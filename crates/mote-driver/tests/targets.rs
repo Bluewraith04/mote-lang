@@ -10,7 +10,7 @@ use support::{
 };
 
 /// Programs that start and end.
-const PROGRAMS: [&str; 27] = [
+const PROGRAMS: [&str; 28] = [
     "hello",
     "structs",
     "enums",
@@ -37,6 +37,7 @@ const PROGRAMS: [&str; 27] = [
     "printing",
     "indexing",
     "builtin_methods",
+    "main_result",
     "fault_index",
 ];
 
@@ -231,6 +232,16 @@ fn methods_of_built_in_types_give_the_same_on_the_three_back_ends() {
         jit.stderr
     );
     assert!(jit.stderr.contains("contract violated"), "{}", jit.stderr);
+    assert_eq!(jit, native);
+    assert_eq!(jit, wasm);
+}
+
+#[test]
+fn an_error_from_main_is_reported_the_same_on_the_three_back_ends() {
+    let (jit, native, wasm) = on_all("main_result");
+    assert_eq!(jit.stdout, "10\n20\n");
+    assert_eq!(jit.stderr, "error: nothing at 7\n");
+    assert_eq!(jit.status, Some(1));
     assert_eq!(jit, native);
     assert_eq!(jit, wasm);
 }

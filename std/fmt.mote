@@ -1,5 +1,6 @@
 //! Text output: the formatter, `Display`, `Debug`, `print` and `println`.
 
+import pkg.error.Error
 import pkg.sys
 
 /// A write that did not give all its bytes.
@@ -317,6 +318,26 @@ fn wrote(result: Result<Null, FmtError>) {
         Result.Ok(_) => {}
         Result.Err(_) => sys.broken_pipe(),
     }
+}
+
+/// Ends a program whose `main` returned an `Err`: reports it on standard error
+/// and exits with status 1.
+fn finish<E: Error>(result: Result<Null, E>) {
+    match result {
+        Result.Ok(_) => {}
+        Result.Err(error) => {
+            var f = Formatter { fd: 2 }
+            // There is nowhere left to report a report that cannot be written.
+            let _ = report(var f, error)
+            sys.exit(1)
+        }
+    }
+}
+
+fn report<E: Display>(var f: Formatter, error: E) -> Result<Null, FmtError> {
+    f.write("error: ")?
+    Display.fmt(error, var f)?
+    f.write("\n")
 }
 
 /// Writes `value` to standard output.

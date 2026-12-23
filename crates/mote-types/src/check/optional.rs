@@ -82,7 +82,7 @@ impl Checker<'_, '_> {
         }
     }
 
-    fn as_result(&self, ty: Ty) -> Option<(Ty, Ty)> {
+    pub(super) fn as_result(&self, ty: Ty) -> Option<(Ty, Ty)> {
         match self.table.resolve(ty) {
             Ty::Adt(def, args) if Some(def) == self.result_def() => match *args.as_slice() {
                 [ok, error] => Some((ok, error)),
