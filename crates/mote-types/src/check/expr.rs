@@ -121,7 +121,7 @@ impl Checker<'_, '_> {
             E::UnwrapExpr(e) => return self.unwrap(e, span, expected),
             E::OptChainExpr(e) => return self.opt_field(e, span),
             E::IndexExpr(e) => return self.index(e, span),
-            E::RangeExpr(_) => "a range outside `for`",
+            E::RangeExpr(e) => return self.range_value(e, span, expected),
             // The parser reports a `let` outside a condition.
             E::LetCond(_) => return self.poison(span),
         };

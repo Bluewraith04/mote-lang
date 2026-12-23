@@ -144,6 +144,18 @@ pub enum ExprKind {
         conditions: Vec<Condition>,
         body: ExprId,
     },
+    /// A `for` over an iterator: `init` is stored in `iter`, then the body
+    /// runs while the value of `next` matches `some`.
+    ForEach {
+        id: LoopId,
+        iter: LocalId,
+        init: ExprId,
+        next: ExprId,
+        some: PatId,
+        /// The pattern inside `some`.
+        pat: PatId,
+        body: ExprId,
+    },
     For {
         id: LoopId,
         pat: PatId,

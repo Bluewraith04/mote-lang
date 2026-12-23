@@ -4,7 +4,7 @@ use crate::body::{BinaryOp, UnaryOp};
 use crate::ty::Ty;
 
 /// The files of `std`, by path.
-pub(crate) const SOURCES: [(&str, &str); 11] = [
+pub(crate) const SOURCES: [(&str, &str); 13] = [
     ("<std>/mod.mote", include_str!("../../../std/mod.mote")),
     ("<std>/array.mote", include_str!("../../../std/array.mote")),
     ("<std>/clone.mote", include_str!("../../../std/clone.mote")),
@@ -13,6 +13,7 @@ pub(crate) const SOURCES: [(&str, &str); 11] = [
         "<std>/convert.mote",
         include_str!("../../../std/convert.mote"),
     ),
+    ("<std>/iter.mote", include_str!("../../../std/iter.mote")),
     ("<std>/ops.mote", include_str!("../../../std/ops.mote")),
     (
         "<std>/option.mote",
@@ -26,6 +27,7 @@ pub(crate) const SOURCES: [(&str, &str); 11] = [
         "<std>/result.mote",
         include_str!("../../../std/result.mote"),
     ),
+    ("<std>/range.mote", include_str!("../../../std/range.mote")),
     ("<std>/sys.mote", include_str!("../../../std/sys.mote")),
     // Written by the build script of this crate.
     (
@@ -43,6 +45,8 @@ pub enum Lang {
     Clone,
     Default,
     From,
+    Iter,
+    IntoIter,
     Neg,
     Not,
     BitNot,
@@ -65,8 +69,10 @@ const OPERATORS: [(BinaryOp, &str, &str); 10] = [
     (BinaryOp::ShiftRight, "Shr", "shr"),
 ];
 
-const NAMED: [(Lang, &str, &str); 9] = [
+const NAMED: [(Lang, &str, &str); 11] = [
     (Lang::From, "convert", "From"),
+    (Lang::Iter, "iter", "Iter"),
+    (Lang::IntoIter, "iter", "IntoIter"),
     (Lang::Eq, "cmp", "Eq"),
     (Lang::Ord, "cmp", "Ord"),
     (Lang::TotalOrd, "cmp", "TotalOrd"),
@@ -137,7 +143,7 @@ impl Lang {
             Lang::TotalOrd => int || matches!(of, Ty::Bool | Ty::Char),
             Lang::Clone | Lang::Default => scalar,
             // `From<T>` of `T` is a block of `std`.
-            Lang::From => false,
+            Lang::From | Lang::Iter | Lang::IntoIter => false,
             Lang::Neg => matches!(of, Ty::Float(_)) || matches!(of, Ty::Int(i) if i.signed()),
             Lang::Not => of == Ty::Bool,
             Lang::BitNot => int,

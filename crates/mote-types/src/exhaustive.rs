@@ -545,7 +545,9 @@ impl Matrix<'_, '_> {
             ExprKind::If { conditions, .. } | ExprKind::While { conditions, .. } => {
                 self.conditions(conditions, out)
             }
-            ExprKind::For { pat, .. } => self.require_irrefutable(*pat, out),
+            ExprKind::For { pat, .. } | ExprKind::ForEach { pat, .. } => {
+                self.require_irrefutable(*pat, out)
+            }
             ExprKind::Block { stmts, .. } => {
                 for stmt in stmts {
                     if let Stmt::Let {

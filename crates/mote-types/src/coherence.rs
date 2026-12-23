@@ -8,6 +8,7 @@ use mote_syntax::ast::{self, AstNode, HasBody};
 use crate::defs::{DefData, DefMap, Entity};
 use crate::generics::{default_at, generics_of, mentions};
 use crate::infer::{InferTable, VarKind};
+use crate::lang::Lang;
 use crate::lower::TypeScope;
 use crate::report::{error, node_span, warning};
 use crate::sig::{FnSig, declaration, emit_all, item_signature, name_span};
@@ -171,9 +172,9 @@ fn overlaps(cx: &Cx<'_>, map: &DefMap, diags: &mut Vec<Diag>) {
         }
         let blocks = impls_of(cx, data.def);
         for (at, &later) in blocks.0.iter().enumerate() {
-            let first = blocks.0[..at]
-                .iter()
-                .find(|&&first| unify(cx, first, later));
+            let first = blocks.0[..at].iter().find(|&&first| {
+                unify(cx, first, later) && !apart_by_next(cx, map, data.def, first, later)
+            });
             let Some(&first) = first else {
                 continue;
             };
@@ -194,6 +195,50 @@ fn overlaps(cx: &Cx<'_>, map: &DefMap, diags: &mut Vec<Diag>) {
             );
         }
     }
+}
+
+/// Whether one block is the `IntoIter` of every `Iter` and the other covers
+/// types with no `Iter` block.
+fn apart_by_next(cx: &Cx<'_>, map: &DefMap, trait_: DefId, a: DefId, b: DefId) -> bool {
+    if map.lang.get(&Lang::IntoIter) != Some(&trait_) {
+        return false;
+    }
+    let (Some(x), Some(y)) = (conformance(cx, a), conformance(cx, b)) else {
+        return false;
+    };
+    let other = match (x.self_ty(), y.self_ty()) {
+        (Ty::Param(_), ty) | (ty, Ty::Param(_)) if !matches!(ty, Ty::Param(_)) => {
+            if matches!(x.self_ty(), Ty::Param(_)) {
+                b
+            } else {
+                a
+            }
+        }
+        _ => return false,
+    };
+    let Some(&iter) = map.lang.get(&Lang::Iter) else {
+        return false;
+    };
+    let blocks = impls_of(cx, iter);
+    !blocks
+        .0
+        .iter()
+        .any(|&block| self_types_unify(cx, block, other))
+}
+
+/// Whether some type is the implementing type of both conformances.
+fn self_types_unify(cx: &Cx<'_>, a: DefId, b: DefId) -> bool {
+    let (Some(x), Some(y)) = (conformance(cx, a), conformance(cx, b)) else {
+        return false;
+    };
+    let mut table = InferTable::new(u32::MAX);
+    let mut open = |def: DefId, ty: Ty| {
+        let count = generics_of(cx, def).params.len();
+        let vars: Vec<Ty> = (0..count).map(|_| table.fresh(VarKind::Any)).collect();
+        ty.substitute(&vars)
+    };
+    let (x, y) = (open(a, x.self_ty()), open(b, y.self_ty()));
+    table.unify(x, y)
 }
 
 /// Whether some types are covered by both conformances.

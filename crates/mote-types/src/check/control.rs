@@ -552,6 +552,7 @@ impl Checker<'_, '_> {
         }
         let scope = self.scope.len();
         let mut range = None;
+        let mut walk = None;
         let mut item = Ty::Error;
         match source {
             Some(ast::Expr::RangeExpr(written)) => match (written.start(), written.end()) {
@@ -581,9 +582,9 @@ impl Checker<'_, '_> {
             },
             Some(other) => {
                 let id = self.expr(&other, None);
-                if self.ty_of(id) != Ty::Error {
-                    let at = self.body.expr(id).span;
-                    self.unsupported(at, "`for` over anything but a range");
+                walk = self.walk(id);
+                if let Some(walk) = &walk {
+                    item = self.item_of(walk);
                 }
             }
             None => {}
@@ -604,6 +605,19 @@ impl Checker<'_, '_> {
         });
         let (info, body) = self.loop_body(expr, LoopKind::For, None);
         self.scope.truncate(scope);
+        if let (Some(walk), Some(body), Some(pat)) = (&walk, body, pat) {
+            let some = self.some_of(walk, pat, span);
+            let kind = ExprKind::ForEach {
+                id: info.id,
+                iter: walk.iter,
+                init: walk.init,
+                next: walk.next,
+                some,
+                pat,
+                body,
+            };
+            return self.push(Ty::Null, span, kind);
+        }
         let (Some((start, end, inclusive)), Some(body), Some(pat)) = (range, body, pat) else {
             return self.poison(span);
         };

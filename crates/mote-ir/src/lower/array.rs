@@ -51,6 +51,11 @@ impl Lowerer<'_, '_> {
         let loc = self.loc(span);
         let kind = FaultKind::IndexOutOfBounds(length as u32);
         self.fault_if(outside, kind, loc, &[index]);
+        // No index is inside an empty array.
+        if length == 0 {
+            self.b.emit(Op::Unreachable, &[], None);
+            return Err(Diverged);
+        }
         let base = match base {
             Place::Mem { addr, .. } => *addr,
             Place::Zst => return Ok(Place::Zst),

@@ -10,7 +10,7 @@ use support::{
 };
 
 /// Programs that start and end.
-const PROGRAMS: [&str; 23] = [
+const PROGRAMS: [&str; 24] = [
     "hello",
     "structs",
     "enums",
@@ -33,6 +33,7 @@ const PROGRAMS: [&str; 23] = [
     "fault_unwrap_null",
     "tuples",
     "arrays",
+    "iteration",
     "fault_index",
 ];
 
@@ -143,6 +144,14 @@ fn an_index_out_of_bounds_faults_the_same_on_the_three_back_ends() {
         "{}",
         jit.stderr
     );
+    assert_eq!(jit, native);
+    assert_eq!(jit, wasm);
+}
+
+#[test]
+fn iteration_gives_the_same_on_the_jit_the_executable_and_wasm() {
+    let (jit, native, wasm) = on_all("iteration");
+    assert_eq!(jit.stdout, "iteration ok\n", "{}", jit.stderr);
     assert_eq!(jit, native);
     assert_eq!(jit, wasm);
 }

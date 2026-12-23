@@ -202,6 +202,17 @@ impl Flow<'_> {
                 conditions,
                 body,
             } => self.repeat(*id, Some(conditions), *body),
+            ExprKind::ForEach {
+                id,
+                init,
+                next,
+                body,
+                ..
+            } => {
+                self.expr(*init);
+                self.expr(*next);
+                self.repeat(*id, Some(&[]), *body);
+            }
             ExprKind::For {
                 id,
                 start,

@@ -2,6 +2,34 @@
 
 struct Array<T, N>
 
+/// The elements of an array, in order.
+pub struct ArrayIter<T, N> {
+    items: Array<T, N>,
+    at: Int
+}
+
+extend<T, N> ArrayIter<T, N>: Iter {
+    type Item = T
+
+    fn next(var self) -> T? {
+        if self.at >= self.items.len() {
+            return null
+        }
+        let at = self.at
+        self.at += 1
+        self.items[at]
+    }
+}
+
+extend<T, N> Array<T, N>: IntoIter {
+    type Item = T
+    type Iter = ArrayIter<T, N>
+
+    fn into_iter(own self) -> ArrayIter<T, N> {
+        ArrayIter { items: self, at: 0 }
+    }
+}
+
 extend<T: Eq, N> Array<T, N>: Eq {
     fn eq(self, other: Self) -> Bool {
         var at = 0

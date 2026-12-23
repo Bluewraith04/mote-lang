@@ -1,0 +1,46 @@
+struct Countdown {
+    left: Int
+}
+
+extend Countdown: Iter {
+    type Item = Int
+
+    fn next(var self) -> Int? {
+        if self.left == 0 {
+            return null
+        }
+        self.left -= 1
+        self.left
+    }
+}
+
+struct Bag {
+    count: Int
+}
+
+extend Bag: IntoIter {
+    type Item = Int
+    type Iter = Countdown
+
+    fn into_iter(own self) -> Countdown {
+        Countdown { left: self.count }
+    }
+}
+
+fn walk(bag: Bag, values: [Int; 3]) -> Int {
+    var sum = 0
+    for value in bag {
+        sum += value
+    }
+    for value in values {
+        sum += value
+    }
+    for value in 0..=3 {
+        sum += value
+    }
+    let through = 0..3
+    for value in through {
+        sum += value
+    }
+    sum
+}

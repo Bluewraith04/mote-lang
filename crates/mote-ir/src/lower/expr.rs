@@ -132,6 +132,15 @@ impl Lowerer<'_, '_> {
                 conditions,
                 body,
             } => self.while_expr(*loop_id, conditions, *body),
+            ExprKind::ForEach {
+                id: loop_id,
+                iter,
+                init,
+                next,
+                some,
+                body,
+                ..
+            } => self.for_each(*loop_id, *iter, *init, *next, *some, *body),
             ExprKind::For {
                 id: loop_id,
                 pat,
@@ -922,6 +931,36 @@ impl Lowerer<'_, '_> {
             }
             self.loops.pop();
         }
+        self.b.seal(header);
+        self.finish_join(exit, None)
+    }
+
+    fn for_each(
+        &mut self,
+        loop_id: LoopId,
+        iter: LocalId,
+        init: ExprId,
+        next: ExprId,
+        some: PatId,
+        body: ExprId,
+    ) -> Lowered {
+        let walked = self.lower_expr(init)?;
+        self.write_local(iter, walked);
+        let header = self.b.create_block();
+        let exit = self.b.create_block();
+        self.b.br(header, &[]);
+        self.b.switch_to(header);
+        let value = self.lower_expr(next)?;
+        self.test_pat(some, value, exit);
+        self.loops.push(LoopCtx {
+            id: loop_id,
+            cont: header,
+            exit,
+        });
+        if self.lower_expr(body).is_ok() {
+            self.b.br(header, &[]);
+        }
+        self.loops.pop();
         self.b.seal(header);
         self.finish_join(exit, None)
     }

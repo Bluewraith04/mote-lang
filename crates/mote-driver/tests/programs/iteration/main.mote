@@ -1,0 +1,114 @@
+import std.sys
+
+struct Countdown {
+    left: Int
+}
+
+extend Countdown: Iter {
+    type Item = Int
+
+    fn next(var self) -> Int? {
+        if self.left == 0 {
+            return null
+        }
+        self.left -= 1
+        self.left
+    }
+}
+
+struct Bag {
+    items: [Int; 3]
+}
+
+extend Bag: IntoIter {
+    type Item = Int
+    type Iter = Countdown
+
+    fn into_iter(own self) -> Countdown {
+        Countdown { left: self.items[0] }
+    }
+}
+
+fn check(passed: Bool) {
+    if !passed {
+        let zero = 0
+        let unused = 1 / zero
+    }
+}
+
+fn total<I: IntoIter<Item = Int>>(source: I) -> Int
+{
+    var sum = 0
+    for value in source {
+        sum += value
+    }
+    sum
+}
+
+fn main() {
+    var sum = 0
+    let countdown = Countdown { left: 4 }
+    for value in countdown {
+        sum += value
+    }
+    check(sum == 6)
+
+    let bag = Bag { items: [3, 0, 0] }
+    for value in bag {
+        sum += value
+    }
+    check(sum == 9)
+
+
+    let numbers: [Int; 4] = [1, 2, 3, 4]
+    var product = 1
+    for number in numbers {
+        product *= number
+    }
+    check(product == 24)
+
+    var pairs: [(Int, Int); 2] = [(1, 2), (3, 4)]
+    var crossed = 0
+    for (a, b) in pairs {
+        crossed += a * b
+    }
+    check(crossed == 14)
+
+    let range = 0..5
+    var counted = 0
+    for i in range {
+        counted += i
+    }
+    check(counted == 10)
+    check(range.start == 0)
+
+    let through: RangeInclusive<UInt8> = 250..=255
+    var steps = 0
+    for byte in through {
+        steps += 1
+    }
+    check(steps == 6)
+
+    var seen = 0
+    for value in numbers {
+        if value == 2 {
+            continue
+        }
+        if value == 4 {
+            break
+        }
+        seen += value
+    }
+    check(seen == 4)
+
+    let empty: [Int; 0] = []
+    for value in empty {
+        check(false)
+    }
+
+    check(total(numbers) == 10)
+    check(total(1..4) == 6)
+    check(total(Countdown { left: 3 }) == 3)
+
+    let _ = sys.write(1, "iteration ok\n")
+}

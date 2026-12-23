@@ -58,7 +58,7 @@ pub(super) fn has_opt_chain(nodes: &[SyntaxNode]) -> bool {
 }
 
 impl Checker<'_, '_> {
-    fn option_def(&self) -> Option<DefId> {
+    pub(super) fn option_def(&self) -> Option<DefId> {
         self.map.std_item("option", "Option")
     }
 
@@ -180,15 +180,27 @@ impl Checker<'_, '_> {
     ) -> (PatId, LocalId) {
         let local = self.local(intern("value"), inner, false, span);
         let bind = self.pat_id(inner, span, PatKind::Binding { local, sub: None });
+        (self.variant_pat(adt, ty, variant, bind, span), local)
+    }
+
+    /// A variant of one field, matched by `field`.
+    pub(super) fn variant_pat(
+        &mut self,
+        adt: Option<DefId>,
+        ty: Ty,
+        variant: u32,
+        field: PatId,
+        span: Span,
+    ) -> PatId {
         let kind = match adt {
             Some(adt) => PatKind::Variant {
                 adt,
                 variant,
-                fields: vec![bind],
+                fields: vec![field],
             },
             None => PatKind::Error,
         };
-        (self.pat_id(ty, span, kind), local)
+        self.pat_id(ty, span, kind)
     }
 
     fn read(&mut self, local: LocalId, span: Span) -> ExprId {
