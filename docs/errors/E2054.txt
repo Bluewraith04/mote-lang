@@ -1,0 +1,24 @@
+TITLE
+    invalid array length
+
+RULE
+    An array has from 0 to 4294967295 elements.
+
+WHY
+    A length outside this range has no layout.
+
+WRONG
+        struct Table {
+            cells: [Int; 5000000000]
+        }
+
+RIGHT
+        struct Table {
+            cells: [Int; 5000]
+        }
+
+FIXES
+    1. Write a smaller, positive length.
+
+SEE ALSO
+    E2053

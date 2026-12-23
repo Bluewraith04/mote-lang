@@ -195,7 +195,7 @@ impl<'db> Site<'_, 'db> {
             }
             return (params, Some(ty));
         }
-        if !matches!(ty, Ty::Adt(..)) {
+        if !matches!(ty, Ty::Adt(..)) && self.map.primitive_owner(ty).is_none() {
             return (params, None);
         }
         for (at, param) in params.iter().enumerate() {
@@ -583,6 +583,9 @@ query! {
 
 /// The name of a type as it is written from the package root.
 pub fn type_name(map: &DefMap, ty: Ty) -> String {
+    if let Ty::Len(length) = ty {
+        return length.to_string();
+    }
     let Ty::Adt(def, args) = ty else {
         return ty
             .builtin_name()

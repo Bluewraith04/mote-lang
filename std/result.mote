@@ -1,0 +1,98 @@
+//! A value or an error.
+
+pub enum Result<T, E> {
+    Ok(T),
+    Err(E),
+}
+
+extend<T, E> Result<T, E> {
+    pub fn is_ok(self) -> Bool {
+        match self {
+            Result.Ok(_) => true,
+            Result.Err(_) => false,
+        }
+    }
+
+    pub fn is_err(self) -> Bool {
+        !self.is_ok()
+    }
+
+    /// The value, `null` for an `Err`.
+    pub fn ok(own self) -> T? {
+        match self {
+            Result.Ok(value) => Some(value),
+            Result.Err(_) => None,
+        }
+    }
+
+    /// The error, `null` for an `Ok`.
+    pub fn err(own self) -> E? {
+        match self {
+            Result.Ok(_) => None,
+            Result.Err(error) => Some(error),
+        }
+    }
+
+    /// The value, or `other` for an `Err`.
+    pub fn unwrap_or(own self, own other: T) -> T {
+        match self {
+            Result.Ok(value) => value,
+            Result.Err(_) => other,
+        }
+    }
+}
+
+extend<T: Eq, E: Eq> Result<T, E>: Eq {
+    fn eq(self, other: Result<T, E>) -> Bool {
+        match self {
+            Result.Ok(a) => match other {
+                Result.Ok(b) => a == b,
+                Result.Err(_) => false,
+            },
+            Result.Err(a) => match other {
+                Result.Ok(_) => false,
+                Result.Err(b) => a == b,
+            },
+        }
+    }
+}
+
+extend<T: Debug, E: Debug> Result<T, E>: Debug {
+    fn fmt(self, var f: Formatter) -> Result<Null, FmtError> {
+        match self {
+            Result.Ok(value) => {
+                f.write("Ok(")?
+                value.fmt(var f)?
+            }
+            Result.Err(error) => {
+                f.write("Err(")?
+                error.fmt(var f)?
+            }
+        }
+        f.write(")")
+    }
+}
+
+extend<T: Hash, E: Hash> Result<T, E>: Hash {
+    fn hash<H: Hasher>(self, var h: H) {
+        match self {
+            Result.Ok(value) => {
+                h.write_u8(0)
+                value.hash(var h)
+            }
+            Result.Err(error) => {
+                h.write_u8(1)
+                error.hash(var h)
+            }
+        }
+    }
+}
+
+extend<T: Clone, E: Clone> Result<T, E>: Clone {
+    fn clone(self) -> Result<T, E> {
+        match self {
+            Result.Ok(value) => Result.Ok(value.clone()),
+            Result.Err(error) => Result.Err(error.clone()),
+        }
+    }
+}

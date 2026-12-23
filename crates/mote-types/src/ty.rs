@@ -157,6 +157,8 @@ pub enum Ty {
     /// that no conformance fixes.
     Proj(DefId, TyList),
     Var(u32),
+    /// The length of a fixed array, its second type argument.
+    Len(u64),
     /// Stands for a type that was reported; it matches every type.
     Error,
 }
@@ -192,7 +194,9 @@ impl Ty {
             Ty::Float(FloatTy::F64) => "Float64",
             Ty::String => "String",
             Ty::StrSlice => "StrSlice",
-            Ty::Adt(..) | Ty::Param(_) | Ty::Proj(..) | Ty::Var(_) | Ty::Error => return None,
+            Ty::Adt(..) | Ty::Param(_) | Ty::Proj(..) | Ty::Var(_) | Ty::Len(_) | Ty::Error => {
+                return None;
+            }
         })
     }
 
@@ -245,6 +249,11 @@ impl StableHash for Ty {
             args.stable_hash(hasher);
             return;
         }
+        if let Ty::Len(length) = *self {
+            hasher.write_u8(13);
+            hasher.write_u64(length);
+            return;
+        }
         let (tag, extra) = match *self {
             Ty::Null => (0, 0),
             Ty::Never => (1, 0),
@@ -259,6 +268,7 @@ impl StableHash for Ty {
             Ty::Error => (10, 0),
             Ty::Param(at) => (11, at),
             Ty::Proj(def, _) => (12, def.index()),
+            Ty::Len(_) => (13, 0),
         };
         hasher.write_u8(tag);
         hasher.write_u32(extra);

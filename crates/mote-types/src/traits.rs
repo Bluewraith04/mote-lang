@@ -241,7 +241,13 @@ pub fn elaborate(cx: &Cx<'_>, predicates: &[Predicate]) -> Vec<Predicate> {
         for above in &predicates_of(cx, predicate.trait_).list {
             // A bound on `Self` is a supertrait.
             if above.self_ty() == Ty::Param(0) {
-                let above = above.substitute(predicate.args.as_slice());
+                let mut above = above.substitute(predicate.args.as_slice());
+                // What the bound fixes of a supertrait is passed up to it.
+                let inherited = predicate
+                    .bindings
+                    .iter()
+                    .filter(|&&(assoc, _)| owner(cx, assoc) != Some(predicate.trait_));
+                above.bindings.extend(inherited.copied());
                 if above.args.size() < crate::infer::MAX_TYPE_SIZE {
                     pending.push(above);
                 }
@@ -249,7 +255,18 @@ pub fn elaborate(cx: &Cx<'_>, predicates: &[Predicate]) -> Vec<Predicate> {
         }
         found.push(predicate);
     }
+    for predicate in &mut found {
+        let of = Some(predicate.trait_);
+        predicate
+            .bindings
+            .retain(|&(assoc, _)| owner(cx, assoc) == of);
+    }
     found
+}
+
+/// The trait that declares an associated type.
+fn owner(cx: &Cx<'_>, assoc: DefId) -> Option<DefId> {
+    def_map(cx, ()).def(assoc)?.owner
 }
 
 /// Whether a trait is one of its own supertraits.
@@ -432,6 +449,31 @@ fn std_trait(
     })
 }
 
+/// Reports a conformance written where neither the trait nor the type is
+/// declared.
+fn orphan(
+    map: &DefMap,
+    module: usize,
+    file: FileId,
+    written: &ast::PathType,
+    self_ty: Ty,
+    trait_: DefId,
+) -> Option<Diag> {
+    let in_std = |def| map.def(def).is_some_and(|d| map.is_std(d.module));
+    let own_type = matches!(self_ty, Ty::Adt(def, _) if !in_std(def));
+    if map.is_std(module) || !in_std(trait_) || own_type {
+        return None;
+    }
+    let name = map.def(trait_)?.name;
+    Some(error(
+        Code::E3050,
+        node_span(file, written.syntax()),
+        format!("neither `{name}` nor the type is declared in this package"),
+        "A conformance is written where the trait or the type is declared.",
+        "wrap the type in a struct of this package",
+    ))
+}
+
 fn compute_conformance(cx: &Cx<'_>, def: DefId) -> Option<Conformance> {
     let map = def_map(cx, ());
     let data = map.def(def)?;
@@ -491,6 +533,10 @@ fn compute_conformance(cx: &Cx<'_>, def: DefId) -> Option<Conformance> {
     if predicate.args.as_slice().iter().any(|&a| mentions_error(a)) {
         return None;
     }
+    if let Some(diag) = orphan(&map, data.module, file, &written, self_ty, predicate.trait_) {
+        emit_all(cx, vec![diag]);
+        return None;
+    }
     imports.sort_unstable();
     imports.dedup();
     Some(Conformance {
@@ -514,14 +560,42 @@ query! {
     }
 }
 
-/// The `extend` blocks that give one trait.
+/// The `extend` blocks that give one trait, indexed by the head of the type
+/// each gives it to.
 #[derive(PartialEq, Eq, Default)]
-pub struct Impls(pub Vec<DefId>);
+pub struct Impls(pub Vec<DefId>, Vec<Option<Ty>>);
+
+impl Impls {
+    /// The blocks whose header could be a type with this head, in module
+    /// order: those of the same head and those for any type.
+    pub fn at(&self, head: Ty) -> impl Iterator<Item = DefId> {
+        let blocks = self.0.iter().zip(&self.1);
+        blocks
+            .filter(move |&(_, &of)| of.is_none_or(|of| of == head))
+            .map(|(&def, _)| def)
+    }
+}
 
 impl StableHash for Impls {
     fn stable_hash(&self, hasher: &mut StableHasher) {
         hasher.write_u64(self.0.len() as u64);
         self.0.iter().for_each(|def| hasher.write_u32(def.index()));
+        for head in &self.1 {
+            hasher.write_u8(u8::from(head.is_some()));
+            if let Some(head) = head {
+                head.stable_hash(hasher);
+            }
+        }
+    }
+}
+
+/// The constructor of a type, without its arguments; `None` for a type that
+/// is not yet one constructor.
+pub(crate) fn head(ty: Ty) -> Option<Ty> {
+    match ty {
+        Ty::Adt(def, _) => Some(Ty::adt(def)),
+        Ty::Param(_) | Ty::Proj(..) | Ty::Var(_) | Ty::Error => None,
+        other => Some(other),
     }
 }
 
@@ -529,9 +603,18 @@ query! {
     /// The conformances of a trait, in module order.
     pub struct ImplsOf as fn impls_of(cx, trait_: DefId) -> Arc<Impls> {
         let map = def_map(cx, ());
-        let blocks = map.conformances().map(|d| d.def);
-        let found = blocks.filter(|&def| conformance(cx, def).is_some_and(|c| c.trait_ == trait_));
-        Arc::new(Impls(found.collect()))
+        let mut blocks = Vec::new();
+        let mut heads = Vec::new();
+        for def in map.conformances().map(|d| d.def) {
+            let Some(header) = conformance(cx, def) else {
+                continue;
+            };
+            if header.trait_ == trait_ {
+                blocks.push(def);
+                heads.push(header.args.as_slice().first().and_then(|&ty| head(ty)));
+            }
+        }
+        Arc::new(Impls(blocks, heads))
     }
 }
 

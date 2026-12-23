@@ -5,6 +5,7 @@ use std::sync::Arc;
 use mote_base::{Code, Diag, Span, StableHash, StableHasher};
 use mote_db::{Cx, query};
 use mote_types::body::{Callee, ExprKind};
+use mote_types::entry::{MainForm, main_form, main_function};
 use mote_types::sig::declaration_site;
 use mote_types::ty::DefKind;
 use mote_types::{DefId, DefMap, Ty, TyList, def_map, generics_of, instance_body};
@@ -91,16 +92,24 @@ query! {
         let roots: Vec<Instance> = map
             .defs
             .iter()
-            .filter(|d| d.kind == DefKind::Function)
+            // Those of `std` are compiled when something calls them.
+            .filter(|d| d.kind == DefKind::Function && !map.is_std(d.module))
             .filter(|d| generics_of(cx, d.def).params.is_empty())
             .map(|d| (d.def, TyList::EMPTY))
             .collect();
+        let mut roots: Vec<Instance> = roots;
+        // A `main` that returns a `Result` also needs what reports it.
+        if let Some(main) = main_function(&map)
+            && let MainForm::Reports { finish, error } = main_form(cx, main)
+        {
+            roots.push((finish, TyList::new(&[error])));
+        }
         let mut seen: FxHashSet<Instance> = roots.iter().copied().collect();
         let mut found = roots.clone();
         for root in roots {
             let mut stack = vec![Frame::new(cx, root)];
             // The frames of the stack that have type arguments.
-            let mut depth = 0;
+            let mut depth = u32::from(!root.1.is_empty());
             while let Some(frame) = stack.last_mut() {
                 cx.check_cancelled();
                 let Some(&(callee, _)) = frame.callees.0.get(frame.next) else {

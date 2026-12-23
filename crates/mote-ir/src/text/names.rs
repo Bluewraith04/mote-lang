@@ -56,6 +56,9 @@ table!(
     FaultKind::OverflowDiv => "overflow_div", FaultKind::OverflowRem => "overflow_rem",
     FaultKind::DivideByZero => "divide_by_zero", FaultKind::RemainderByZero => "remainder_by_zero",
     FaultKind::ShiftOutOfRange => "shift_out_of_range",
+    FaultKind::UnwrapNull => "unwrap_null",
+    FaultKind::BrokenPipe => "broken_pipe",
+    FaultKind::ContractViolated => "contract_violated",
 );
 
 /// The text of a value of the table.
@@ -72,6 +75,23 @@ pub fn lookup<T: Copy>(table: &[(T, &'static str)], text: &str) -> Option<T> {
         .iter()
         .find(|(_, name)| *name == text)
         .map(|(v, _)| *v)
+}
+
+/// The index fault carries the length in its name.
+const INDEX_FAULT: &str = "index_out_of_bounds_";
+
+pub fn fault_name(kind: FaultKind) -> String {
+    match kind {
+        FaultKind::IndexOutOfBounds(length) => format!("{INDEX_FAULT}{length}"),
+        kind => name_of(FAULTS, kind).to_string(),
+    }
+}
+
+pub fn fault_kind(text: &str) -> Option<FaultKind> {
+    match text.strip_prefix(INDEX_FAULT) {
+        Some(length) => length.parse().ok().map(FaultKind::IndexOutOfBounds),
+        None => lookup(FAULTS, text),
+    }
 }
 
 pub fn intrinsic(text: &str) -> Option<Intrinsic> {

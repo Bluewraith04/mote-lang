@@ -98,7 +98,11 @@ impl<'a, 'cx> Types<'a, 'cx> {
             self.aggs.insert(ty, None);
             return None;
         }
-        let (name, variants) = self.shape(ty);
+        let (name, variants) = match self.array(ty) {
+            // Elements are reached by address, so an array lists no field.
+            Some(_) => (self.array_name(ty), vec![Vec::new()]),
+            None => self.shape(ty),
+        };
         let class = match layout.abi {
             Abi::Scalar(a) => AggClass::Regs(vec![(0, scalar_type(a))]),
             Abi::ScalarPair(a, b) => {
@@ -120,7 +124,11 @@ impl<'a, 'cx> Types<'a, 'cx> {
                 variants,
             } => Tag::Niche {
                 offset: niche.offset,
-                ty: scalar_type(niche.scalar),
+                // A tag is compared as an integer, a pointer one too.
+                ty: match scalar_type(niche.scalar) {
+                    Type::Ptr => f.pointer_int(),
+                    ty => ty,
+                },
                 untagged: *untagged,
                 marks: variants.iter().map(|v| v.tag).collect(),
             },
@@ -146,6 +154,26 @@ impl<'a, 'cx> Types<'a, 'cx> {
         let id = AggId(f.aggs.len() as u32 - 1);
         self.aggs.insert(ty, Some(id));
         Some(id)
+    }
+
+    /// The element type and length of a fixed array.
+    pub fn array(&self, ty: Ty) -> Option<(Ty, u64)> {
+        let Ty::Adt(def, args) = ty else {
+            return None;
+        };
+        match *args.as_slice() {
+            [element, Ty::Len(length)] if def_map(self.cx, ()).array_def() == Some(def) => {
+                Some((element, length))
+            }
+            _ => None,
+        }
+    }
+
+    fn array_name(&self, ty: Ty) -> String {
+        match ty {
+            Ty::Adt(def, args) => self.name_of(def, args),
+            _ => mote_base::ice!("the type {ty:?} is not an array"),
+        }
     }
 
     fn field_kind(&mut self, f: &mut Function, ty: Ty) -> FieldKind {

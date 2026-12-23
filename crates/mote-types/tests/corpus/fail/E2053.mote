@@ -1,0 +1,3 @@
+struct Table {
+    cells: [Int; true] //~ E2053
+}

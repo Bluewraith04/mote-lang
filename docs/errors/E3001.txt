@@ -1,0 +1,26 @@
+TITLE
+    trait not implemented for tuple of this arity
+
+RULE
+    Tuples of 2 to 12 elements implement the traits of `std` their elements do.
+
+WHY
+    A conformance is declared for each arity.
+
+WRONG
+        fn same() -> Bool {
+            let row = (1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13)
+            row == row
+        }
+
+RIGHT
+        fn same() -> Bool {
+            let row = (1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12)
+            row == row
+        }
+
+FIXES
+    1. Use a struct.
+
+SEE ALSO
+    E3081

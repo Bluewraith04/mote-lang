@@ -1,0 +1,7 @@
+fn result(value: Int?) -> Result<Int, Int> {
+    Result.Ok(value?) //~ E2025
+}
+
+fn optional(value: Result<Int, Int>) -> Int? {
+    value? //~ E2025
+}

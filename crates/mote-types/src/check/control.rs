@@ -7,7 +7,7 @@ use mote_syntax::{SyntaxElement, SyntaxKind};
 use super::{BlockImport, Checker, Entry, Join, LoopInfo, LoopKind, Site};
 use crate::body::{Arm, Condition, ExprId, ExprKind, PatId, Stmt};
 use crate::collect::{alias_of, name_ref};
-use crate::defs::{Entity, StdModule};
+use crate::defs::Entity;
 use crate::report::{attributes, node_span, token_span};
 use crate::ty::{DefKind, Ty};
 
@@ -81,6 +81,16 @@ impl Checker<'_, '_> {
                     if is_tail {
                         tail = Some(id);
                     } else {
+                        if self.as_result(self.ty_of(id)).is_some() {
+                            let span = self.body.expr(id).span;
+                            self.report(
+                                Code::E5102,
+                                span,
+                                "this `Result` is discarded",
+                                "An error passes silently only when that is written.",
+                                "handle it with `?` or `match`, or write `let _ = ..`",
+                            );
+                        }
                         stmts.push(Stmt::Expr(id));
                     }
                 }
@@ -205,7 +215,7 @@ impl Checker<'_, '_> {
             return Entity::Error;
         };
         let mut entity = match first.as_str() {
-            "std" => Entity::Std(StdModule::Root),
+            "std" => Entity::Module(self.map.modules[self.map.std_root].def),
             "pkg" => Entity::Module(self.map.modules[0].def),
             "self" => Entity::Module(self.map.modules[self.module].def),
             "super" => match self.map.modules[self.module].parent {
@@ -552,6 +562,7 @@ impl Checker<'_, '_> {
         }
         let scope = self.scope.len();
         let mut range = None;
+        let mut walk = None;
         let mut item = Ty::Error;
         match source {
             Some(ast::Expr::RangeExpr(written)) => match (written.start(), written.end()) {
@@ -581,9 +592,9 @@ impl Checker<'_, '_> {
             },
             Some(other) => {
                 let id = self.expr(&other, None);
-                if self.ty_of(id) != Ty::Error {
-                    let at = self.body.expr(id).span;
-                    self.unsupported(at, "`for` over anything but a range");
+                walk = self.walk(id);
+                if let Some(walk) = &walk {
+                    item = self.item_of(walk);
                 }
             }
             None => {}
@@ -604,6 +615,19 @@ impl Checker<'_, '_> {
         });
         let (info, body) = self.loop_body(expr, LoopKind::For, None);
         self.scope.truncate(scope);
+        if let (Some(walk), Some(body), Some(pat)) = (&walk, body, pat) {
+            let some = self.some_of(walk, pat, span);
+            let kind = ExprKind::ForEach {
+                id: info.id,
+                iter: walk.iter,
+                init: walk.init,
+                next: walk.next,
+                some,
+                pat,
+                body,
+            };
+            return self.push(Ty::Null, span, kind);
+        }
         let (Some((start, end, inclusive)), Some(body), Some(pat)) = (range, body, pat) else {
             return self.poison(span);
         };

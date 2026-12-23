@@ -1,0 +1,122 @@
+//! Ranges of integers, `a..b` and `a..=b`.
+
+/// The integers from `start` up to but not including `end`.
+pub struct Range<T> {
+    pub start: T,
+    pub end: T
+}
+
+/// The integers from `start` to `end`, both included.
+pub struct RangeInclusive<T> {
+    pub start: T,
+    pub end: T,
+    /// Set when `end` has been given.
+    done: Bool
+}
+
+/// An integer a range walks.
+pub trait Step: TotalOrd {
+    fn successor(self) -> Self
+}
+
+extend Int8: Step {
+    fn successor(self) -> Int8 {
+        self + 1
+    }
+}
+
+extend Int16: Step {
+    fn successor(self) -> Int16 {
+        self + 1
+    }
+}
+
+extend Int32: Step {
+    fn successor(self) -> Int32 {
+        self + 1
+    }
+}
+
+extend Int: Step {
+    fn successor(self) -> Int {
+        self + 1
+    }
+}
+
+extend Int128: Step {
+    fn successor(self) -> Int128 {
+        self + 1
+    }
+}
+
+extend ISize: Step {
+    fn successor(self) -> ISize {
+        self + 1
+    }
+}
+
+extend UInt8: Step {
+    fn successor(self) -> UInt8 {
+        self + 1
+    }
+}
+
+extend UInt16: Step {
+    fn successor(self) -> UInt16 {
+        self + 1
+    }
+}
+
+extend UInt32: Step {
+    fn successor(self) -> UInt32 {
+        self + 1
+    }
+}
+
+extend UInt64: Step {
+    fn successor(self) -> UInt64 {
+        self + 1
+    }
+}
+
+extend UInt128: Step {
+    fn successor(self) -> UInt128 {
+        self + 1
+    }
+}
+
+extend USize: Step {
+    fn successor(self) -> USize {
+        self + 1
+    }
+}
+
+extend<T: Step> Range<T>: Iter {
+    type Item = T
+
+    fn next(var self) -> T? {
+        if self.start >= self.end {
+            return null
+        }
+        let at = self.start
+        self.start = at.successor()
+        at
+    }
+}
+
+extend<T: Step> RangeInclusive<T>: Iter {
+    type Item = T
+
+    fn next(var self) -> T? {
+        if self.done || self.start > self.end {
+            return null
+        }
+        let at = self.start
+        if at == self.end {
+            self.done = true
+        } else {
+            self.start = at.successor()
+        }
+        at
+    }
+}

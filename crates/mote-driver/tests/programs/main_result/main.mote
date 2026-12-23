@@ -1,0 +1,43 @@
+struct Missing {
+    code: Int
+}
+
+extend Missing: Display {
+    fn fmt(self, var f: Formatter) -> Result<Null, FmtError> {
+        f.write("nothing at ")?
+        self.code.fmt_code(var f)
+    }
+}
+
+extend Missing: Debug {
+    fn fmt(self, var f: Formatter) -> Result<Null, FmtError> {
+        f.write("Missing")
+    }
+}
+
+extend Missing: Error {}
+
+trait Coded {
+    fn fmt_code(self, var f: Formatter) -> Result<Null, FmtError>
+}
+
+extend Int: Coded {
+    fn fmt_code(self, var f: Formatter) -> Result<Null, FmtError> {
+        Display.fmt(self, var f)
+    }
+}
+
+fn find(code: Int) -> Result<Int, Missing> {
+    if code > 3 {
+        return Result.Err(Missing { code: code })
+    }
+    Result.Ok(code * 10)
+}
+
+fn main() -> Result<Null, Missing> {
+    println(find(1)?)
+    println(find(2)?)
+    println(find(7)?)
+    println("not reached")
+    Result.Ok(null)
+}

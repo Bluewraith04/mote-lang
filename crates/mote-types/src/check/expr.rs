@@ -11,7 +11,7 @@ use super::generic::Written;
 use super::{Checker, Entry, Site};
 use crate::body::{Callee, ExprId, ExprKind, Literal};
 use crate::collect::name_ref;
-use crate::defs::{Entity, PathError, StdModule, nearest};
+use crate::defs::{Entity, PathError, nearest};
 use crate::infer::VarKind;
 use crate::report::first_token;
 use crate::sig::{AdtSig, Shape, alias_type, item_signature};
@@ -74,8 +74,14 @@ impl Checker<'_, '_> {
 
     fn expr_inner(&mut self, expr: &ast::Expr, span: Span, expected: Option<Ty>) -> ExprId {
         use ast::Expr as E;
+        if !self.spine.contains(expr.syntax()) {
+            let spine = super::optional::spine(expr);
+            if super::optional::has_opt_chain(&spine) {
+                return self.chain(expr, spine, span, expected);
+            }
+        }
         let what = match expr {
-            E::Literal(literal) => return self.literal(literal, span),
+            E::Literal(literal) => return self.literal(literal, span, expected),
             E::PathExpr(_) | E::FieldExpr(_) => return self.path_or_field(expr, expected),
             E::ParenExpr(paren) => {
                 return match paren.inner() {
@@ -100,8 +106,9 @@ impl Checker<'_, '_> {
             E::BreakExpr(e) => return self.break_expr(e, span),
             E::ContinueExpr(e) => return self.continue_expr(e, span),
             E::ReturnExpr(e) => return self.return_expr(e, span),
-            E::TupleExpr(_) => "tuples",
-            E::ArrayExpr(_) | E::RepeatExpr(_) => "arrays",
+            E::TupleExpr(tuple) => return self.tuple(tuple, span, expected),
+            E::ArrayExpr(e) => return self.array_literal(e, span, expected),
+            E::RepeatExpr(e) => return self.repeat(e, span, expected),
             E::MapExpr(_) => "map literals",
             E::Closure(_) => "closures",
             E::FstringExpr(_) => "f-strings",
@@ -110,11 +117,11 @@ impl Checker<'_, '_> {
             E::ComptimeExpr(_) => "`comptime`",
             E::UnsafeExpr(_) => "`unsafe`",
             E::BuiltinCall(_) => "built-in calls",
-            E::TryExpr(_) => "the `?` operator",
-            E::UnwrapExpr(_) => "the `!` operator",
-            E::OptChainExpr(_) => "optional chaining",
-            E::IndexExpr(_) => "indexing",
-            E::RangeExpr(_) => "a range outside `for`",
+            E::TryExpr(e) => return self.try_expr(e, span),
+            E::UnwrapExpr(e) => return self.unwrap(e, span, expected),
+            E::OptChainExpr(e) => return self.opt_field(e, span),
+            E::IndexExpr(e) => return self.index(e, span),
+            E::RangeExpr(e) => return self.range_value(e, span, expected),
             // The parser reports a `let` outside a condition.
             E::LetCond(_) => return self.poison(span),
         };
@@ -122,7 +129,7 @@ impl Checker<'_, '_> {
         self.poison(span)
     }
 
-    fn literal(&mut self, literal: &ast::Literal, span: Span) -> ExprId {
+    fn literal(&mut self, literal: &ast::Literal, span: Span, expected: Option<Ty>) -> ExprId {
         let Some(token) = first_token(literal.syntax()) else {
             return self.poison(span);
         };
@@ -192,7 +199,13 @@ impl Checker<'_, '_> {
             },
             SyntaxKind::KW_TRUE => (Ty::Bool, Literal::Bool(true)),
             SyntaxKind::KW_FALSE => (Ty::Bool, Literal::Bool(false)),
-            SyntaxKind::KW_NULL => (Ty::Null, Literal::Null),
+            SyntaxKind::KW_NULL => {
+                // Where an optional is expected, `null` is its `None`.
+                if let Some(ty) = expected.filter(|&ty| self.as_option(ty).is_some()) {
+                    return self.none(ty, span);
+                }
+                (Ty::Null, Literal::Null)
+            }
             _ => {
                 self.unsupported(span, "byte strings");
                 return self.poison(span);
@@ -503,8 +516,7 @@ impl Checker<'_, '_> {
                 Some(_) => "variant with fields",
                 None => return self.poison(span),
             },
-            Entity::Module(_) | Entity::Std(StdModule::Root | StdModule::Sys) => "module",
-            Entity::Std(StdModule::Prelude) => "module",
+            Entity::Module(_) => "module",
             Entity::Primitive(Ty::Param(_)) => {
                 self.report(
                     Code::E3020,
@@ -664,6 +676,61 @@ impl Checker<'_, '_> {
             ),
             (None, None) => return self.poison(span),
         };
+        self.field_of(base, name, name_span, field.index().is_some(), span)
+    }
+
+    /// `(a, b)`.
+    fn tuple(&mut self, tuple: &ast::TupleExpr, span: Span, expected: Option<Ty>) -> ExprId {
+        let elements: Vec<ast::Expr> = tuple.elements().collect();
+        let Some(def) = self.map.tuple_def(elements.len()) else {
+            self.unsupported(span, "tuples of more than 64 elements");
+            return self.poison(span);
+        };
+        let wanted = match expected {
+            Some(Ty::Adt(d, args)) if d == def => args.as_slice().to_vec(),
+            _ => Vec::new(),
+        };
+        let mut types = Vec::new();
+        let mut fields = Vec::new();
+        for (at, element) in elements.iter().enumerate() {
+            let hint = wanted.get(at).copied();
+            let mut value = self.expr(element, hint);
+            if let Some(hint) = hint {
+                value = self.coerce(value, hint, Site::Plain);
+            }
+            types.push(hint.unwrap_or_else(|| self.ty_of(value)));
+            fields.push((at as u32, value));
+        }
+        let ty = Self::adt_type(def, &types);
+        let kind = ExprKind::Construct {
+            adt: def,
+            variant: 0,
+            fields,
+            base: None,
+        };
+        self.push(ty, span, kind)
+    }
+
+    /// `a?.name`.
+    fn opt_field(&mut self, opt: &ast::OptChainExpr, span: Span) -> ExprId {
+        let Some(base) = self.chain_receiver(opt, span) else {
+            return self.poison(span);
+        };
+        let Some((name, name_span)) = opt.name().and_then(|n| name_ref(self.file, &n)) else {
+            return self.poison(span);
+        };
+        self.field_of(base, name, name_span, false, span)
+    }
+
+    /// The field `name` of `base`; `indexed` when it was written as a number.
+    fn field_of(
+        &mut self,
+        base: ExprId,
+        name: Symbol,
+        name_span: Span,
+        indexed: bool,
+        span: Span,
+    ) -> ExprId {
         self.select();
         let ty = self.ty_of(base);
         let (def, args) = match ty {
@@ -705,7 +772,7 @@ impl Checker<'_, '_> {
                 };
                 return self.push(fields[at].ty, span, kind);
             }
-            if adt.variants[0].shape == Shape::Tuple && field.index().is_some() {
+            if adt.variants[0].shape == Shape::Tuple && indexed {
                 self.report(
                     Code::E2015,
                     name_span,

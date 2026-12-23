@@ -1,4 +1,16 @@
+struct Count {
+    value: Int
+}
+
+extend Count: Eq {
+    fn eq(self, other: Count) -> Bool {
+        self.value == other.value
+    }
+}
+
 fn main() {
+    let same = Count { value: 1 } == Count { value: 2 }
+    let differs = Count { value: 1 } != Count { value: 2 }
     let a = true & false
     let b = 'a' < 'b'
     let c = !true

@@ -12,11 +12,16 @@ use mote_base::{
 use mote_db::syntax::Sources;
 use mote_db::{Cx, Db, DbOptions, Durability, Root};
 use mote_ir::lower::instance_name;
+use mote_ir::lower::{START, lower_start};
 use mote_ir::mono::{MonoSet, mono_set};
+use mote_ir::ownership::InsertOwnership;
+use mote_ir::pass::run_pipeline;
 use mote_ir::queries::{ir_of_instance, owned_ir};
 use mote_ir::text::{parse_module, print_module};
 use mote_ir::{Loc, Module};
+use mote_legalize::legalize;
 use mote_legalize::{LegalizedIr, legalized_ir};
+use mote_types::entry::{MainForm, main_form, main_function};
 use mote_types::ty::DefKind;
 use mote_types::{PackageSources, TyList, def_map, generics_of, set_package};
 
@@ -26,6 +31,38 @@ use crate::output::{Rendered, render_diag, render_report};
 
 /// The name of the function a program starts in.
 pub(crate) const ENTRY: &str = "pkg.main";
+
+/// The function the program of `module` starts in.
+pub(crate) fn entry(module: &Module) -> &'static str {
+    if module.get(START).is_some() {
+        START
+    } else {
+        ENTRY
+    }
+}
+
+/// Adds the function a program starts in when its `main` returns a `Result`.
+fn add_start(cx: &Cx<'_>, target: Target, module: &mut Module) {
+    let map = def_map(cx, ());
+    let Some(main) = main_function(&map) else {
+        return;
+    };
+    if !generics_of(cx, main).params.is_empty() {
+        return;
+    }
+    let MainForm::Reports { finish, error } = main_form(cx, main) else {
+        return;
+    };
+    let Some(mut start) = lower_start(cx, main, finish, error, target) else {
+        mote_base::ice!("`main` has no signature");
+    };
+    let finished = run_pipeline(&[&InsertOwnership], &mut start, |_, _| {})
+        .and_then(|()| legalize(&mut start, |_, _| {}));
+    if let Err(error) = finished {
+        mote_base::ice!("the start of the program is invalid: {error:?}");
+    }
+    module.insert(start);
+}
 
 /// What a package is checked and lowered for.
 pub(crate) struct Settings<'c> {
@@ -266,6 +303,7 @@ fn lower(cx: &Cx<'_>, s: &Settings<'_>) -> (Rendered, Option<Module>) {
             ),
         }
     }
+    add_start(cx, s.target, &mut module);
     (render_report(&report, &sources, s.render), Some(module))
 }
 
@@ -327,6 +365,8 @@ fn generic_main(analysis: &Analysis) -> bool {
             let map = def_map(cx, ());
             map.defs.iter().any(|d| {
                 d.kind == DefKind::Function
+                    && d.owner.is_none()
+                    && !map.is_std(d.module)
                     && instance_name(cx, &map, d.def, TyList::EMPTY) == ENTRY
                     && !generics_of(cx, d.def).params.is_empty()
             })
@@ -334,7 +374,16 @@ fn generic_main(analysis: &Analysis) -> bool {
         .unwrap_or(false)
 }
 
-/// The program needs a `main` that takes and gives nothing.
+fn form_of_main(analysis: &Analysis) -> Option<MainForm> {
+    let form = analysis.db.run(|cx| {
+        let main = main_function(&def_map(cx, ()))?;
+        Some(main_form(cx, main))
+    });
+    form.ok().flatten()
+}
+
+/// The program needs a `main` that takes nothing and gives nothing or a
+/// `Result` of an error.
 pub(crate) fn check_main(
     module: &Module,
     analysis: &Analysis,
@@ -343,8 +392,8 @@ pub(crate) fn check_main(
     let problem = match module.get(ENTRY) {
         None if generic_main(analysis) => Some("`main` takes no type parameters"),
         None => Some("the program has no `main` function"),
-        Some(main) if !main.sig.params.is_empty() || !main.sig.rets.is_empty() => {
-            Some("`main` takes no parameters and gives no value")
+        Some(_) if form_of_main(analysis) == Some(MainForm::Invalid) => {
+            Some("`main` takes no parameters and gives nothing or a `Result<Null, E>` of an error")
         }
         Some(_) => None,
     };

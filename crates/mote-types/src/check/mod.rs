@@ -1,12 +1,16 @@
 //! Checks one function: the context, coercions and the final pass over types.
 
+mod array;
 mod call;
 mod control;
 mod expr;
 mod generic;
+mod index;
+mod iterate;
 mod method;
 mod obligations;
 mod ops;
+mod optional;
 mod pat;
 
 use std::sync::Arc;
@@ -149,6 +153,10 @@ pub(crate) struct Checker<'a, 'db> {
     env: Vec<Predicate>,
     /// The bounds still to be shown.
     pending: Vec<obligations::Obligation>,
+    /// The nodes of the postfix chain with a `?.` being checked.
+    spine: Vec<SyntaxNode>,
+    /// Its `?.` met so far.
+    links: Vec<optional::Link>,
 }
 
 /// The body of a function and what it took to check it.
@@ -184,6 +192,8 @@ pub(crate) fn check_function(cx: &Cx<'_>, map: &DefMap, def: DefId, root: Syntax
         negated: FxHashSet::default(),
         env,
         pending: Vec::new(),
+        spine: Vec::new(),
+        links: Vec::new(),
     };
     if let Some(signature) = signature.as_fn() {
         if let Some(function) = ast::FnItem::cast(root.clone()) {
@@ -277,7 +287,7 @@ impl Checker<'_, '_> {
             ExprKind::Block { tail: Some(_), .. }
         );
         if has_tail {
-            self.coerce(root, ret, Site::Plain);
+            self.body.root = self.coerce(root, ret, Site::Plain);
         } else if !matches!(found, Ty::Never | Ty::Error) && !self.table.unify(ret, found) {
             let span = function
                 .ret_type()
@@ -363,7 +373,29 @@ impl Checker<'_, '_> {
             Ty::Float(crate::ty::FloatTy::F64) => "Float".into(),
             Ty::String => "String".into(),
             Ty::StrSlice => "StrSlice".into(),
-            Ty::Adt(def, args) => {
+            ty @ Ty::Adt(def, args) => {
+                if let Some((element, length)) = self.as_array(ty) {
+                    let element = self.name_within(element, depth.saturating_sub(1));
+                    return format!("[{element}; {}]", self.name_within(length, depth));
+                }
+                if let Some(inner) = self.as_option(ty) {
+                    return match depth.checked_sub(1) {
+                        Some(depth) => format!("{}?", self.name_within(inner, depth)),
+                        None => "..?".into(),
+                    };
+                }
+                if self.map.is_tuple(def) {
+                    let Some(depth) = depth.checked_sub(1) else {
+                        return "(..)".into();
+                    };
+                    let names: Vec<String> = args
+                        .as_slice()
+                        .iter()
+                        .map(|&t| self.name_within(t, depth))
+                        .collect();
+                    let comma = if names.len() == 1 { "," } else { "" };
+                    return format!("({}{comma})", names.join(", "));
+                }
                 let mut name = self.name_of_def(def).to_string();
                 if !args.is_empty() {
                     let inside = match depth.checked_sub(1) {
@@ -396,6 +428,7 @@ impl Checker<'_, '_> {
                 let of = self.name_within(self_ty, depth.saturating_sub(1));
                 format!("{of}.{}", self.name_of_def(assoc))
             }
+            Ty::Len(length) => length.to_string(),
             Ty::Error => "{unknown}".into(),
         }
     }
@@ -425,6 +458,9 @@ impl Checker<'_, '_> {
         if site == Site::Borrow && expected == Ty::StrSlice && found == Ty::String {
             let span = self.body.expr(id).span;
             return self.push(Ty::StrSlice, span, ExprKind::Borrow(id));
+        }
+        if let Some(wrapped) = self.wrap(id, expected, site, code, message) {
+            return wrapped;
         }
         if !self.table.unify(expected, found) {
             self.mismatch(id, expected, found, code, message);

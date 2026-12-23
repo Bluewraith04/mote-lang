@@ -1,0 +1,116 @@
+//! Fixed arrays, `[T; N]`.
+
+struct Array<T, N>
+
+/// The elements of an array, in order.
+pub struct ArrayIter<T, N> {
+    items: Array<T, N>,
+    at: Int
+}
+
+extend<T, N> ArrayIter<T, N>: Iter {
+    type Item = T
+
+    fn next(var self) -> T? {
+        if self.at >= self.items.len() {
+            return null
+        }
+        let at = self.at
+        self.at += 1
+        self.items[at]
+    }
+}
+
+extend<T, N> Array<T, N>: IntoIter {
+    type Item = T
+    type Iter = ArrayIter<T, N>
+
+    fn into_iter(own self) -> ArrayIter<T, N> {
+        ArrayIter { items: self, at: 0 }
+    }
+}
+
+extend<T: Eq, N> Array<T, N>: Eq {
+    fn eq(self, other: Self) -> Bool {
+        var at = 0
+        while at < self.len() {
+            if self[at] != other[at] {
+                return false
+            }
+            at += 1
+        }
+        true
+    }
+}
+
+extend<T: Ord, N> Array<T, N>: Ord {
+    /// The order of the first elements that are not equal.
+    fn compare(self, other: Self) -> Ordering? {
+        var at = 0
+        while at < self.len() {
+            match self[at].compare(other[at]) {
+                Some(Ordering.Equal) => {}
+                result => return result,
+            }
+            at += 1
+        }
+        Some(Ordering.Equal)
+    }
+}
+
+extend<T: TotalOrd, N> Array<T, N>: TotalOrd {
+    fn cmp(self, other: Self) -> Ordering {
+        var at = 0
+        while at < self.len() {
+            match self[at].cmp(other[at]) {
+                Ordering.Equal => {}
+                result => return result,
+            }
+            at += 1
+        }
+        Ordering.Equal
+    }
+}
+
+extend<T: Clone, N> Array<T, N>: Clone {
+    fn clone(self) -> Self {
+        var out = self
+        var at = 0
+        while at < self.len() {
+            out[at] = self[at].clone()
+            at += 1
+        }
+        out
+    }
+}
+
+extend<T: Debug, N> Array<T, N>: Debug {
+    fn fmt(self, var f: Formatter) -> Result<Null, FmtError> {
+        f.write("[")?
+        var at = 0
+        while at < self.len() {
+            if at > 0 {
+                f.write(", ")?
+            }
+            self[at].fmt(var f)?
+            at += 1
+        }
+        f.write("]")
+    }
+}
+
+extend<T: Hash, N> Array<T, N>: Hash {
+    fn hash<H: Hasher>(self, var h: H) {
+        var at = 0
+        while at < self.len() {
+            self[at].hash(var h)
+            at += 1
+        }
+    }
+}
+
+extend<T: Default, N> Array<T, N>: Default {
+    fn default() -> Self {
+        [T.default(); N]
+    }
+}

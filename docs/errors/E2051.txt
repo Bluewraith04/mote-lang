@@ -1,0 +1,24 @@
+TITLE
+    constant index out of bounds
+
+RULE
+    A constant index of an array is at least 0 and less than its length.
+
+WHY
+    Such an access always faults.
+
+WRONG
+        fn read(values: [Int; 3]) -> Int {
+            values[3]
+        }
+
+RIGHT
+        fn read(values: [Int; 3]) -> Int {
+            values[2]
+        }
+
+FIXES
+    1. Use an index inside the array.
+
+SEE ALSO
+    E2050

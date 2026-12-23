@@ -4,9 +4,11 @@ use mote_base::{Code, Span};
 use mote_syntax::ast::{self, AstNode};
 use mote_syntax::{SyntaxElement, SyntaxNode, SyntaxToken};
 
+use super::index::Lifted;
 use super::{Checker, Site};
 use crate::body::{BinaryOp, ExprId, ExprKind, Literal, UnaryOp};
 use crate::infer::VarKind;
+use crate::lang::Lang;
 use crate::ty::{DefKind, Ty};
 
 /// The kind of value an operator looks at.
@@ -27,6 +29,18 @@ impl Class {
     fn integer(self) -> bool {
         matches!(self, Class::Signed | Class::Unsigned)
     }
+}
+
+/// The right operand of an operator: as written, or checked already.
+#[derive(Clone, Copy)]
+pub(super) enum Operand<'a> {
+    Written(&'a ast::Expr),
+    Checked(ExprId),
+}
+
+/// Whether the expression is the literal `null`.
+pub(super) fn is_null(expr: &ast::Expr) -> bool {
+    matches!(expr, ast::Expr::Literal(l) if l.syntax().text().to_string().trim() == "null")
 }
 
 /// Whether a place can be changed.
@@ -75,6 +89,13 @@ fn binary_op(text: &str) -> Option<BinaryOp> {
 }
 
 impl Checker<'_, '_> {
+    pub(super) fn operand(&mut self, operand: Operand<'_>, expected: Ty) -> ExprId {
+        match operand {
+            Operand::Written(expr) => self.expr(expr, Some(expected)),
+            Operand::Checked(id) => id,
+        }
+    }
+
     fn class(&self, ty: Ty) -> Class {
         match self.table.resolve(ty) {
             Ty::Int(int) if int.signed() => Class::Signed,
@@ -88,20 +109,24 @@ impl Checker<'_, '_> {
                 Some(VarKind::Float) => Class::Float,
                 _ => Class::Unknown,
             },
-            Ty::Error | Ty::Never => Class::Unknown,
+            Ty::Error | Ty::Never | Ty::Len(_) => Class::Unknown,
             Ty::Null | Ty::Adt(..) | Ty::Param(_) | Ty::Proj(..) => Class::Other,
         }
     }
 
-    fn undefined(&mut self, op: &str, ty: Ty, span: Span, help: &str) {
+    pub(super) fn undefined(&mut self, op: &str, ty: Ty, span: Span, help: &str) {
+        if self.long_tuple(ty) {
+            self.tuple_arity(ty, span);
+            return;
+        }
         let name = self.name_of_ty(ty);
         if self.is_param(ty) {
             self.report(
                 Code::E3020,
                 span,
                 format!("`{name}` does not support `{op}`"),
-                "A type parameter has only what every type has.",
-                "use a concrete type",
+                "A type parameter has only what its bounds promise.",
+                "bound it by the trait of the operator",
             );
             return;
         }
@@ -109,7 +134,7 @@ impl Checker<'_, '_> {
             Code::E2005,
             span,
             format!("`{op}` is not defined for `{name}`"),
-            "Operators work on the built-in number, character and boolean types.",
+            "An operator works on the scalar types and on types that implement its trait.",
             help,
         );
     }
@@ -134,6 +159,12 @@ impl Checker<'_, '_> {
             "!" => (UnaryOp::Not, class == Class::Bool),
             _ => (UnaryOp::BitNot, class.integer()),
         };
+        if class == Class::Other {
+            let (lang, method) = Lang::of_unary(op);
+            if let Some(call) = self.operator_call(lang, method, id, None, span) {
+                return call;
+            }
+        }
         if op == UnaryOp::Negate
             && matches!(self.body.expr(id).kind, ExprKind::Literal(Literal::Int(_)))
             && !self.negated.insert(id)
@@ -165,10 +196,7 @@ impl Checker<'_, '_> {
         };
         let text = token.text().to_string();
         let Some(op) = binary_op(&text) else {
-            self.expr(&lhs, None);
-            self.expr(&rhs, None);
-            self.unsupported(span, "optional values");
-            return self.poison(span);
+            return self.coalesce(&lhs, &rhs, span, expected);
         };
         if matches!(op, BinaryOp::And | BinaryOp::Or) {
             let side = |this: &mut Self, value: &ast::Expr| {
@@ -189,9 +217,56 @@ impl Checker<'_, '_> {
                 | BinaryOp::GreaterEqual
         );
         let hint = expected.filter(|_| !compares);
+        let equality = matches!(op, BinaryOp::Equal | BinaryOp::NotEqual);
+        let equal = op == BinaryOp::Equal;
+        // `null == x`.
+        if equality && is_null(&lhs) && !is_null(&rhs) {
+            let right = self.expr(&rhs, None);
+            self.select();
+            let right_ty = self.ty_of(right);
+            if self.as_option(right_ty).is_some() {
+                return self.is_null(right, equal, span);
+            }
+            if right_ty != Ty::Error {
+                self.undefined(
+                    &text,
+                    right_ty,
+                    span,
+                    "only an optional is compared with `null`",
+                );
+            }
+            return self.poison(span);
+        }
         let left = self.expr(&lhs, hint);
         let left_ty = self.ty_of(left);
-        let (right, result) = self.operands(op, &text, left, left_ty, &rhs, span);
+        let optional = self.as_option(left_ty).is_some();
+        if equality && optional && is_null(&rhs) {
+            return self.is_null(left, equal, span);
+        }
+        let mut written = Operand::Written(&rhs);
+        // `==` also compares a `T` with a `T?`.
+        if equality && !optional && !is_null(&rhs) && self.class(left_ty) != Class::Unknown {
+            let right = self.expr(&rhs, Some(left_ty));
+            self.select();
+            written = Operand::Checked(right);
+            let right_ty = self.ty_of(right);
+            if self.as_option(right_ty).is_some() {
+                let left = self.coerce(left, right_ty, Site::Plain);
+                if let Some((lang, method)) = Lang::of_operator(op)
+                    && let Some(call) = self.operator_call(lang, method, left, Some(written), span)
+                {
+                    return call;
+                }
+            }
+        }
+        let left_ty = self.ty_of(left);
+        if self.class(left_ty) == Class::Other
+            && let Some((lang, method)) = Lang::of_operator(op)
+            && let Some(call) = self.operator_call(lang, method, left, Some(written), span)
+        {
+            return call;
+        }
+        let (right, result) = self.operands(op, &text, left, left_ty, written, span);
         let result = if compares && result != Ty::Error {
             Ty::Bool
         } else {
@@ -213,12 +288,15 @@ impl Checker<'_, '_> {
         text: &str,
         left: ExprId,
         left_ty: Ty,
-        rhs: &ast::Expr,
+        rhs: Operand<'_>,
         span: Span,
     ) -> (ExprId, Ty) {
         use BinaryOp as B;
         if matches!(op, B::ShiftLeft | B::ShiftRight) {
-            let right = self.expr(rhs, None);
+            let right = match rhs {
+                Operand::Written(expr) => self.expr(expr, None),
+                Operand::Checked(id) => id,
+            };
             let right_ty = self.ty_of(right);
             for (ty, class) in [
                 (left_ty, self.class(left_ty)),
@@ -231,7 +309,7 @@ impl Checker<'_, '_> {
             }
             return (right, left_ty);
         }
-        let right = self.expr(rhs, Some(left_ty));
+        let right = self.operand(rhs, left_ty);
         let right_ty = self.ty_of(right);
         if right_ty != Ty::Never && !self.table.unify(left_ty, right_ty) {
             if let Some(ty) = [left_ty, right_ty]
@@ -300,7 +378,7 @@ impl Checker<'_, '_> {
                     Place::Immutable(local)
                 }
             }
-            ExprKind::Field { base, .. } => self.place(base),
+            ExprKind::Field { base, .. } | ExprKind::Index { base, .. } => self.place(base),
             // A reported expression is not reported again.
             ExprKind::Error => Place::Mutable,
             _ => Place::Temporary,
@@ -314,8 +392,13 @@ impl Checker<'_, '_> {
             return self.poison(span);
         };
         let place = self.expr(&target, None);
-        let place_ty = self.ty_of(place);
-        match self.place(place) {
+        let through = self.writes_through_index(place);
+        let held = if through {
+            self.place_through_index(place)
+        } else {
+            self.place(place)
+        };
+        match held {
             Place::Mutable => {}
             // A declaration without a value is assigned once.
             Place::Immutable(local)
@@ -349,17 +432,61 @@ impl Checker<'_, '_> {
             }
         }
         let text = token.text().to_string();
+        if !through {
+            return self.store(place, &text, &value, span);
+        }
+        if let Some((receiver, at)) = self.indexed(place)
+            && text == "="
+        {
+            return self.assign_index(receiver, at, &value, span);
+        }
+        let mut lifted = Lifted::default();
+        let place = self.lift(place, &mut lifted);
+        let write = self.store(place, &text, &value, span);
+        self.written_back(lifted, write, span)
+    }
+
+    /// The assignment `text` of `value` to a place that may change.
+    fn store(&mut self, place: ExprId, text: &str, value: &ast::Expr, span: Span) -> ExprId {
+        let place_ty = self.ty_of(place);
+        if text == "??=" {
+            return self.coalesce_assign(place, value, span);
+        }
         let (value, op) = if text == "=" {
-            let id = self.expr(&value, Some(place_ty));
+            let id = self.expr(value, Some(place_ty));
             (self.coerce(id, place_ty, Site::Plain), None)
         } else if let Some(op) = binary_op(text.trim_end_matches('=')) {
+            if self.class(place_ty) == Class::Other
+                && let Some(method) = Lang::assign_method(op)
+            {
+                let lang = Lang::Assign(op);
+                if let Some(call) =
+                    self.operator_call(lang, &method, place, Some(Operand::Written(value)), span)
+                {
+                    return call;
+                }
+                // `a op= b` is `a = a op b` without the compound trait.
+                if let Some((lang, method)) = Lang::of_operator(op)
+                    && let Some(call) =
+                        self.operator_call(lang, method, place, Some(Operand::Written(value)), span)
+                {
+                    let value = self.coerce(call, place_ty, Site::Plain);
+                    let kind = ExprKind::Assign {
+                        op: None,
+                        place,
+                        value,
+                    };
+                    return self.push(Ty::Null, span, kind);
+                }
+            }
             (
-                self.operands(op, &text, place, place_ty, &value, span).0,
+                self.operands(op, text, place, place_ty, Operand::Written(value), span)
+                    .0,
                 Some(op),
             )
         } else {
             self.unsupported(span, "optional values");
-            (self.expr(&value, None), None)
+            (self.expr(value, None), None)
         };
         self.push(Ty::Null, span, ExprKind::Assign { op, place, value })
     }

@@ -2,8 +2,8 @@
 
 use mote_base::{Code, Diag, FileId, Span, Symbol};
 use mote_db::Cx;
-use mote_syntax::SyntaxNode;
 use mote_syntax::ast::{self, *};
+use mote_syntax::{SyntaxKind, SyntaxNode};
 
 use crate::collect::name_ref;
 use crate::defs::{DefMap, Entity, PathError};
@@ -15,6 +15,36 @@ use crate::traits::{
     written_bounds,
 };
 use crate::ty::{DefId, DefKind, Ty, TyList};
+
+/// What is written as the length of an array.
+pub(crate) enum Length {
+    Known(u64),
+    /// Negative or too large.
+    Invalid,
+    /// A literal of another kind.
+    NotInteger,
+    /// Not a literal.
+    Other,
+}
+
+pub(crate) fn array_length(expr: &ast::Expr) -> Length {
+    match expr {
+        ast::Expr::Literal(literal) => {
+            let Some(token) = first_token(literal.syntax()) else {
+                return Length::Other;
+            };
+            if token.kind() != SyntaxKind::INT {
+                return Length::NotInteger;
+            }
+            match mote_syntax::literals::int_value(token.text()) {
+                Some(value) if value <= u128::from(u32::MAX) => Length::Known(value as u64),
+                _ => Length::Invalid,
+            }
+        }
+        ast::Expr::PrefixExpr(_) => Length::Invalid,
+        _ => Length::Other,
+    }
+}
 
 /// Where a type is written.
 pub struct TypeScope<'a, 'db> {
@@ -45,16 +75,106 @@ impl TypeScope<'_, '_> {
             }
             // `()` is reported by the parser.
             Type::TupleType(tuple) if tuple.types().next().is_none() => return Ty::Error,
-            Type::TupleType(_) => "tuples",
-            Type::ArrayType(_) => "arrays",
+            Type::TupleType(tuple) => return self.tuple(tuple),
+            Type::ArrayType(array) => return self.array(array),
             Type::FnType(_) => "function types",
             Type::QualPathType(path) => return self.qualified(path),
             Type::DynType(_) => "trait objects",
-            Type::OptionType(_) => "optional types",
+            Type::OptionType(optional) => return self.optional(optional),
             Type::InferType(_) => "`_` as a type",
         };
         self.diags.push(unsupported(span, what));
         Ty::Error
+    }
+
+    /// `[T; N]`, the struct `Array<T, N>` of `std`.
+    fn array(&mut self, array: &ArrayType) -> Ty {
+        let element = array.elem().map_or(Ty::Error, |t| self.lower(&t));
+        let Some(written) = array.len() else {
+            return Ty::Error;
+        };
+        let span = node_span(self.file, written.syntax());
+        let length = match array_length(&written) {
+            Length::Known(length) => length,
+            Length::Invalid => {
+                self.diags.push(error(
+                    Code::E2054,
+                    span,
+                    "this is not a length an array can have",
+                    "An array has from 0 to 4294967295 elements.",
+                    "write a smaller, positive length",
+                ));
+                return Ty::Error;
+            }
+            Length::NotInteger => {
+                self.diags.push(error(
+                    Code::E2053,
+                    span,
+                    "an array length is a constant integer",
+                    "The length of an array is known when the program is compiled.",
+                    "write an integer",
+                ));
+                return Ty::Error;
+            }
+            Length::Other => {
+                self.diags
+                    .push(unsupported(span, "array lengths other than a literal"));
+                return Ty::Error;
+            }
+        };
+        if element == Ty::StrSlice {
+            self.diags.push(error(
+                Code::E2018,
+                span,
+                "a type argument cannot be a `StrSlice`",
+                "A borrow type is not a type argument.",
+                "use a `String`",
+            ));
+            return Ty::Error;
+        }
+        self.map.array_def().map_or(Ty::Error, |def| {
+            Ty::Adt(def, TyList::new(&[element, Ty::Len(length)]))
+        })
+    }
+
+    /// `(A, B)`, a struct of `std`.
+    fn tuple(&mut self, tuple: &TupleType) -> Ty {
+        let span = node_span(self.file, tuple.syntax());
+        let elements: Vec<Ty> = tuple.types().map(|t| self.lower(&t)).collect();
+        let Some(def) = self.map.tuple_def(elements.len()) else {
+            self.diags
+                .push(unsupported(span, "tuples of more than 64 elements"));
+            return Ty::Error;
+        };
+        if elements.contains(&Ty::StrSlice) {
+            self.diags.push(error(
+                Code::E2018,
+                span,
+                "a type argument cannot be a `StrSlice`",
+                "A borrow type is not a type argument.",
+                "use a `String`",
+            ));
+            return Ty::Error;
+        }
+        Ty::Adt(def, TyList::new(&elements))
+    }
+
+    /// `T?`, which is `Option<T>`.
+    fn optional(&mut self, optional: &OptionType) -> Ty {
+        let inner = optional.inner().map_or(Ty::Error, |t| self.lower(&t));
+        if inner == Ty::StrSlice {
+            self.diags.push(error(
+                Code::E2018,
+                node_span(self.file, optional.syntax()),
+                "a type argument cannot be a `StrSlice`",
+                "A borrow type is not a type argument.",
+                "use a `String`",
+            ));
+            return Ty::Error;
+        }
+        self.map
+            .std_item("option", "Option")
+            .map_or(Ty::Error, |def| Ty::Adt(def, TyList::new(&[inner])))
     }
 
     fn wrong_count(&mut self, span: Span, what: &str, takes: usize, given: usize) {
@@ -248,7 +368,7 @@ impl TypeScope<'_, '_> {
                 Some(kind) => kind.describe(),
                 None => return Ty::Error,
             },
-            Entity::Module(_) | Entity::Std(_) => "module",
+            Entity::Module(_) => "module",
             Entity::Variant(..) => "variant",
             Entity::Builtin(_) => "function",
             Entity::Unsupported => {

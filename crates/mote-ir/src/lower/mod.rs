@@ -1,11 +1,14 @@
 //! Lowering of a checked function body to a function at level L0.
 
+mod array;
 mod call;
 mod expr;
 mod ops;
 mod pat;
+mod start;
 
-use std::collections::BTreeMap;
+pub use start::{START, lower_start};
+
 use std::sync::Arc;
 
 use mote_base::{Code, Diag, Span, Target};
@@ -62,7 +65,7 @@ pub(crate) struct Lowerer<'a, 'cx> {
     offset: u32,
     locals: Vec<Storage>,
     loops: Vec<LoopCtx>,
-    faults: BTreeMap<(u8, LocId), BlockId>,
+    faults: FxHashMap<(FaultKind, LocId), BlockId>,
     strings: FxHashMap<Arc<str>, u32>,
     /// A default value is being lowered, in the body of the callee.
     in_default: bool,
@@ -204,7 +207,7 @@ pub fn lower_function(cx: &Cx<'_>, def: DefId, args: TyList, target: Target) -> 
         offset,
         locals: Vec::new(),
         loops: Vec::new(),
-        faults: BTreeMap::new(),
+        faults: FxHashMap::default(),
         strings: FxHashMap::default(),
         in_default: false,
         failed: false,
@@ -360,6 +363,10 @@ impl Lowerer<'_, '_> {
         let typed = self.typed();
         let mut taken = vec![false; typed.typed.locals.len()];
         for expr in &typed.typed.exprs {
+            // Elements are reached through the address of the array.
+            if let ExprKind::Index { base, .. } = expr.kind {
+                mark_root(&typed.typed, base, &mut taken);
+            }
             let ExprKind::Call {
                 callee: mote_types::body::Callee::Function(def, _),
                 receiver,
@@ -406,8 +413,13 @@ impl Lowerer<'_, '_> {
     }
 
     /// The branch to the fault block of a kind and place, with its operands.
-    fn fault_block(&mut self, kind: FaultKind, loc: LocId, operands: &[Type]) -> BlockId {
-        let key = (kind as u8, loc);
+    pub(crate) fn fault_block(
+        &mut self,
+        kind: FaultKind,
+        loc: LocId,
+        operands: &[Type],
+    ) -> BlockId {
+        let key = (kind, loc);
         if let Some(&block) = self.faults.get(&key) {
             return block;
         }
@@ -448,7 +460,7 @@ fn declared_params(sig: &FnSig) -> Vec<(Convention, Ty)> {
 fn mark_root(body: &mote_types::body::TypedBody, expr: ExprId, taken: &mut [bool]) {
     match body.expr(expr).kind {
         ExprKind::Local(local) => taken[local as usize] = true,
-        ExprKind::Field { base, .. } => mark_root(body, base, taken),
+        ExprKind::Field { base, .. } | ExprKind::Index { base, .. } => mark_root(body, base, taken),
         _ => {}
     }
 }

@@ -1,0 +1,106 @@
+import std.ops.Index
+import std.ops.IndexMut
+
+struct Point {
+    x: Int
+    y: Int
+}
+
+struct Row {
+    cells: [Int; 4]
+}
+
+struct Grid {
+    rows: [Row; 3]
+}
+
+struct Points {
+    items: [Point; 3]
+    writes: Int
+}
+
+extend Row: Index<Int> {
+    type Output = Int
+    fn index(self, i: Int) -> Int {
+        self.cells[i]
+    }
+}
+
+extend Row: IndexMut<Int> {
+    fn set(var self, i: Int, v: Int) {
+        self.cells[i] = v
+    }
+}
+
+extend Grid: Index<Int> {
+    type Output = Row
+    fn index(self, i: Int) -> Row {
+        self.rows[i]
+    }
+}
+
+extend Grid: IndexMut<Int> {
+    fn set(var self, i: Int, v: Row) {
+        self.rows[i] = v
+    }
+}
+
+extend Points: Index<Int> {
+    type Output = Point
+    fn index(self, i: Int) -> Point {
+        self.items[i]
+    }
+}
+
+extend Points: IndexMut<Int> {
+    fn set(var self, i: Int, v: Point) {
+        self.items[i] = v
+        self.writes += 1
+    }
+}
+
+fn next(var counter: Int) -> Int {
+    counter += 1
+    counter
+}
+
+fn first<T: Index<Int, Output = Int>>(row: T) -> Int {
+    row[0]
+}
+
+fn replace<T: IndexMut<Int, Output = Int>>(var row: T) {
+    row[0] += 100
+}
+
+fn main() {
+    var row = Row { cells: [1, 2, 3, 4] }
+    println(row[1])
+    row[1] = 20
+    row[2] += 30
+    println(row[1])
+    println(row[2])
+
+    var counter = 0
+    row[next(var counter)] *= 3
+    println(row[1])
+    println(counter)
+
+    var grid = Grid { rows: [row, row, row] }
+    grid[1][3] = 7
+    grid[2][0] += 5
+    println(grid[1][3])
+    println(grid[2][0])
+    println(grid[0][3])
+
+    var points = Points { items: [Point { x: 1, y: 2 }; 3], writes: 0 }
+    points[1].x = 9
+    points[1].y += 1
+    println(points[1].x)
+    println(points[1].y)
+    println(points[0].x)
+    println(points.writes)
+
+    println(first(row))
+    replace(var row)
+    println(row[0])
+}

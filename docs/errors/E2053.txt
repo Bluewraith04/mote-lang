@@ -1,0 +1,24 @@
+TITLE
+    array length is not a constant USize
+
+RULE
+    The length of an array is a constant integer.
+
+WHY
+    The length is known when the program is compiled.
+
+WRONG
+        struct Table {
+            cells: [Int; true]
+        }
+
+RIGHT
+        struct Table {
+            cells: [Int; 4]
+        }
+
+FIXES
+    1. Write an integer.
+
+SEE ALSO
+    E2054

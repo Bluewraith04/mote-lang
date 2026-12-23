@@ -1,0 +1,33 @@
+struct Point {
+    x: Int
+}
+
+struct Failure {
+    code: Int
+}
+
+struct Wrapped {
+    code: Int
+}
+
+extend Wrapped: From<Failure> {
+    fn from(own value: Failure) -> Wrapped {
+        Wrapped { code: value.code }
+    }
+}
+
+fn converted(value: Result<Int, Failure>) -> Result<Int, Wrapped> {
+    Result.Ok(value?)
+}
+
+fn generic<T, E>(value: Result<T, E>) -> Result<T, E> {
+    Result.Ok(value?)
+}
+
+fn optional(point: Point?) -> Int? {
+    var held: Int? = point?.x
+    held ??= 0
+    let value = held?
+    let other = point ?? return null
+    value + other.x + held! + (held ?? 1)
+}

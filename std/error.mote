@@ -1,0 +1,44 @@
+//! The trait of errors.
+
+import pkg.fmt.Debug
+import pkg.fmt.Display
+import pkg.fmt.FmtError
+
+/// A coarse kind of failure.
+pub enum ErrorKind {
+    NotFound,
+    PermissionDenied,
+    AlreadyExists,
+    InvalidInput,
+    InvalidData,
+    TimedOut,
+    Interrupted,
+    UnexpectedEof,
+    WouldBlock,
+    BrokenPipe,
+    ConnectionRefused,
+    ConnectionReset,
+    AddrInUse,
+    Unsupported,
+    OutOfMemory,
+    Other
+}
+
+/// A failure that can be shown: `Display` to people, `Debug` to programmers.
+pub trait Error: Debug + Display {
+    /// The category, if any.
+    fn kind(self) -> ErrorKind? {
+        null
+    }
+
+    /// An identifier for tools, such as `io.not_found`.
+    fn code(self) -> String? {
+        null
+    }
+}
+
+extend FmtError: Error {
+    fn code(self) -> String? {
+        "fmt.fmt_error"
+    }
+}

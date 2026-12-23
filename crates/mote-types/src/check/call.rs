@@ -1,20 +1,22 @@
 //! Calls, methods, arguments and the `var` and `own` markers.
 
-use mote_base::{Code, Span, Symbol};
+use mote_base::{Code, Span, Symbol, intern};
 use mote_syntax::ast::{self, AstNode};
 use mote_syntax::{SyntaxKind, SyntaxNode};
 
 use super::expr::Resolved;
 use super::generic::{Choice, Written};
 use super::method::Member;
-use super::ops::Place;
+use super::ops::{Operand, Place};
 use super::{Checker, Site};
 use crate::body::{Callee, ExprId, ExprKind};
 use crate::collect::name_ref;
 use crate::defs::{Entity, nearest};
 use crate::generics::{Generics, generics_of};
 use crate::infer::VarKind;
+use crate::lang::Lang;
 use crate::sig::{Convention, FnSig, Shape, item_signature};
+use crate::traits::trait_member;
 use crate::ty::{DefId, DefKind, Ty, TyList};
 
 /// A `var` or `own` written before an argument.
@@ -127,6 +129,9 @@ impl Checker<'_, '_> {
             self.stray(args);
             return self.poison(span);
         };
+        if let ast::Expr::OptChainExpr(opt) = &callee {
+            return self.opt_method(opt, args, span, expected);
+        }
         match self.resolve_value(&callee) {
             Resolved::Entity(entity, at, name, written) => {
                 let target = Target {
@@ -338,6 +343,34 @@ impl Checker<'_, '_> {
         }
     }
 
+    /// `a?.name(..)`.
+    fn opt_method(
+        &mut self,
+        opt: &ast::OptChainExpr,
+        args: Vec<Argument>,
+        span: Span,
+        expected: Option<Ty>,
+    ) -> ExprId {
+        let receiver = self.chain_receiver(opt, span);
+        let name = opt.name().and_then(|n| name_ref(self.file, &n));
+        let (Some(receiver), Some((name, at))) = (receiver, name) else {
+            self.stray(args);
+            return self.poison(span);
+        };
+        let written = Written {
+            own: self.written(opt.generic_args()),
+            ..Written::default()
+        };
+        let target = Target {
+            name,
+            at,
+            written,
+            span,
+            expected,
+        };
+        self.method(receiver, target, args)
+    }
+
     fn method(&mut self, receiver: ExprId, target: Target, args: Vec<Argument>) -> ExprId {
         let Target {
             name,
@@ -353,6 +386,12 @@ impl Checker<'_, '_> {
             let default = self.table.default_of(ty);
             self.table.unify(ty, default);
             ty = default;
+        }
+        if name.as_str() == "len"
+            && args.is_empty()
+            && let Some(len) = self.array_len(receiver, span)
+        {
+            return len;
         }
         let Some(method) = self.find_method(ty, name, name_span, span) else {
             self.stray(args);
@@ -375,15 +414,33 @@ impl Checker<'_, '_> {
             self.stray(args);
             return self.poison(span);
         };
-        // A temporary may change: it is a place of its own.
-        if convention == Convention::Var && matches!(self.place(receiver), Place::Immutable(_)) {
+        // `a[i]` of an `Index` type is a copy, so a change to it would be lost.
+        if convention == Convention::Var && self.writes_through_index(receiver) {
             let at = self.body.expr(receiver).span;
+            self.report(
+                Code::E2033,
+                at,
+                format!("`{name}` would change a copy"),
+                "`a[i]` gives a copy of the value.",
+                "bind it with `var`, change it and assign it back",
+            );
+        }
+        // A temporary may change: it is a place of its own.
+        if convention == Convention::Var
+            && let Place::Immutable(local) = self.place(receiver)
+        {
+            let at = self.body.expr(receiver).span;
+            let help = if self.links.iter().any(|link| link.local == local) {
+                "take the value out with `match`"
+            } else {
+                "declare the variable with `var`"
+            };
             self.report(
                 Code::E2033,
                 at,
                 format!("`{name}` changes its receiver, which cannot change"),
                 "A `var self` method is called on a value that can change.",
-                "declare the variable with `var`",
+                help,
             );
         }
         let generics = &item.generics;
@@ -404,6 +461,93 @@ impl Checker<'_, '_> {
         self.push(ret, span, kind)
     }
 
+    /// The call of a trait method that an operator on `left` stands for, or
+    /// `None` when the type of `left` does not have the trait. `right` is left
+    /// unchecked in that case.
+    pub(super) fn operator_call(
+        &mut self,
+        lang: Lang,
+        method: &str,
+        left: ExprId,
+        right: Option<Operand<'_>>,
+        span: Span,
+    ) -> Option<ExprId> {
+        let ty = self.ty_of(left);
+        let name = intern(method);
+        let &trait_ = self.map.lang.get(&lang)?;
+        let member = trait_member(self.map, trait_, name)?.def;
+        if !self.implements(ty, trait_, name) {
+            return None;
+        }
+        let item = item_signature(self.cx, member);
+        let signature = item.as_fn()?;
+        let generics = &item.generics;
+        let type_args = self.instantiate(generics, generics.inherited, &[], span, name);
+        self.table.unify(*type_args.first()?, ty);
+        self.register(member, &type_args, span);
+        let mut params = params_of(signature, false);
+        let ret = self.at_instance(&mut params, signature.ret, &type_args, None, span);
+        let args = match (right, params.first()) {
+            (Some(right), Some(param)) => {
+                let id = self.operand(right, param.ty);
+                let id = self.coerce(id, param.ty, Site::Borrow);
+                self.select();
+                vec![(0, id)]
+            }
+            _ => Vec::new(),
+        };
+        let kind = ExprKind::Call {
+            callee: Callee::Function(member, TyList::new(&type_args)),
+            receiver: Some(left),
+            args,
+        };
+        let ret = self.normalize(ret, span);
+        Some(self.push(ret, span, kind))
+    }
+
+    /// The call of `IndexMut.set`, or `None` when the type of `receiver` does
+    /// not have the trait. `value` is left unchecked in that case.
+    pub(super) fn set_call(
+        &mut self,
+        receiver: ExprId,
+        at: ExprId,
+        value: Operand<'_>,
+        span: Span,
+    ) -> Option<ExprId> {
+        let ty = self.ty_of(receiver);
+        let name = intern("set");
+        let &trait_ = self.map.lang.get(&Lang::IndexMut)?;
+        let member = trait_member(self.map, trait_, name)?.def;
+        if !self.implements(ty, trait_, name) {
+            return None;
+        }
+        let item = item_signature(self.cx, member);
+        let signature = item.as_fn()?;
+        let generics = &item.generics;
+        let type_args = self.instantiate(generics, generics.inherited, &[], span, name);
+        self.table.unify(*type_args.first()?, ty);
+        self.register(member, &type_args, span);
+        let mut params = params_of(signature, false);
+        self.at_instance(&mut params, signature.ret, &type_args, None, span);
+        let mut args = Vec::new();
+        for (slot, (operand, param)) in [Operand::Checked(at), value]
+            .into_iter()
+            .zip(&params)
+            .enumerate()
+        {
+            let expected = self.normalize(param.ty, span);
+            let id = self.operand(operand, expected);
+            args.push((slot as u32, self.coerce(id, expected, Site::Borrow)));
+            self.select();
+        }
+        let kind = ExprKind::Call {
+            callee: Callee::Function(member, TyList::new(&type_args)),
+            receiver: Some(receiver),
+            args,
+        };
+        Some(self.push(Ty::Null, span, kind))
+    }
+
     /// The function a value of type `ty` has under `name`: one of its own
     /// `extend` blocks, else one of a trait.
     fn find_method(&mut self, ty: Ty, name: Symbol, name_span: Span, span: Span) -> Option<DefId> {
@@ -421,7 +565,11 @@ impl Checker<'_, '_> {
             }
             _ => {}
         }
-        if let Ty::Adt(def, _) = ty {
+        let owner = match ty {
+            Ty::Adt(def, _) => Some(def),
+            _ => self.map.primitive_owner(ty),
+        };
+        if let Some(def) = owner {
             match self.choose_method(def, name, ty, name_span) {
                 Choice::One(method) => {
                     self.check_method_visibility(method, name, name_span);
@@ -436,6 +584,7 @@ impl Checker<'_, '_> {
             Member::Error => {}
             Member::Missing => match ty {
                 Ty::Adt(..) | Ty::Param(_) | Ty::Proj(..) => self.no_method(ty, name, name_span),
+                _ if owner.is_some() => self.no_method(ty, name, name_span),
                 _ => {
                     let names = self.member_names(ty);
                     if nearest(name.as_str(), names.into_iter()).is_some() {

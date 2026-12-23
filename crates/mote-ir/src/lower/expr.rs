@@ -11,7 +11,7 @@ use mote_types::{Ty, adt_instance};
 use super::ops::Class;
 use super::{Diverged, LoopCtx, Lowered, Lowerer, Storage, Val};
 use crate::ir::{
-    BinOp, BlockId, FieldKind, Global, GlobalId, GlobalKind, IntPred, Op, Type, ValueId,
+    BinOp, BlockId, FaultKind, FieldKind, Global, GlobalId, GlobalKind, IntPred, Op, Type, ValueId,
 };
 
 /// A piece of storage an expression names.
@@ -74,12 +74,36 @@ impl Lowerer<'_, '_> {
                 receiver,
                 args,
             } => self.lower_call(id, callee, *receiver, args),
+            ExprKind::Index { base, index } => {
+                let place = if self.is_place(*base) {
+                    self.lower_place(id)?
+                } else {
+                    let base_ty = self.ty_of(*base);
+                    let spilled = self.spill(*base)?;
+                    self.element_place(&spilled, base_ty, *index, span)?
+                };
+                Ok(self.read_place(&place))
+            }
+            ExprKind::Array { elements } => self.array(expr.ty, elements),
+            ExprKind::Repeat { value } => self.repeat(expr.ty, *value),
+            ExprKind::Len(base) => {
+                let (_, length) = self.types.array(self.ty_of(*base)).unwrap_or_else(|| {
+                    mote_base::ice!("the length of a value that is not an array")
+                });
+                if self.is_place(*base) {
+                    self.lower_place(*base)?;
+                } else {
+                    self.lower_expr(*base)?;
+                }
+                Ok(Some(self.b.iconst(Type::I64, u128::from(length))))
+            }
             ExprKind::Unary { op, operand } => self.unary(*op, *operand, expr.ty, span),
             ExprKind::Binary { op, lhs, rhs } => self.binary(id, *op, *lhs, *rhs, span),
             ExprKind::Assign { op, place, value } => {
                 self.assign(*op, *place, *value, span)?;
                 Ok(None)
             }
+            ExprKind::Wrapping { op, lhs, rhs } => self.wrapping(*op, *lhs, *rhs),
             ExprKind::Cast(operand) => {
                 let from = self.ty_of(*operand);
                 let value = self.lower_expr(*operand)?;
@@ -109,6 +133,15 @@ impl Lowerer<'_, '_> {
                 conditions,
                 body,
             } => self.while_expr(*loop_id, conditions, *body),
+            ExprKind::ForEach {
+                id: loop_id,
+                iter,
+                init,
+                next,
+                some,
+                body,
+                ..
+            } => self.for_each(*loop_id, *iter, *init, *next, *some, *body),
             ExprKind::For {
                 id: loop_id,
                 pat,
@@ -150,6 +183,12 @@ impl Lowerer<'_, '_> {
                     mote_base::ice!("a continue outside its loop");
                 };
                 self.b.br(cont, &[]);
+                Err(Diverged)
+            }
+            ExprKind::UnwrappedNull => {
+                let loc = self.loc(span);
+                let block = self.fault_block(FaultKind::UnwrapNull, loc, &[]);
+                self.b.br(block, &[]);
                 Err(Diverged)
             }
             ExprKind::Return(value) => {
@@ -502,7 +541,7 @@ impl Lowerer<'_, '_> {
     fn is_place(&self, id: ExprId) -> bool {
         match self.body.typed.expr(id).kind {
             ExprKind::Local(_) => true,
-            ExprKind::Field { base, .. } => self.is_place(base),
+            ExprKind::Field { base, .. } | ExprKind::Index { base, .. } => self.is_place(base),
             _ => false,
         }
     }
@@ -561,6 +600,11 @@ impl Lowerer<'_, '_> {
                         })
                     }
                 }
+            }
+            ExprKind::Index { base, index } => {
+                let base_ty = self.ty_of(*base);
+                let place = self.lower_place(*base)?;
+                self.element_place(&place, base_ty, *index, expr.span)
             }
             _ => mote_base::ice!("an expression that is not a place was assigned to"),
         }
@@ -888,6 +932,36 @@ impl Lowerer<'_, '_> {
             }
             self.loops.pop();
         }
+        self.b.seal(header);
+        self.finish_join(exit, None)
+    }
+
+    fn for_each(
+        &mut self,
+        loop_id: LoopId,
+        iter: LocalId,
+        init: ExprId,
+        next: ExprId,
+        some: PatId,
+        body: ExprId,
+    ) -> Lowered {
+        let walked = self.lower_expr(init)?;
+        self.write_local(iter, walked);
+        let header = self.b.create_block();
+        let exit = self.b.create_block();
+        self.b.br(header, &[]);
+        self.b.switch_to(header);
+        let value = self.lower_expr(next)?;
+        self.test_pat(some, value, exit);
+        self.loops.push(LoopCtx {
+            id: loop_id,
+            cont: header,
+            exit,
+        });
+        if self.lower_expr(body).is_ok() {
+            self.b.br(header, &[]);
+        }
+        self.loops.pop();
         self.b.seal(header);
         self.finish_join(exit, None)
     }

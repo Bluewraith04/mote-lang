@@ -107,7 +107,7 @@ impl Flow<'_> {
     fn expr_inner(&mut self, id: ExprId) {
         let body = self.body;
         match &body.expr(id).kind {
-            ExprKind::Error | ExprKind::Literal(_) => {}
+            ExprKind::Error | ExprKind::Literal(_) | ExprKind::UnwrappedNull => {}
             ExprKind::Local(local) => self.read(id, *local),
             ExprKind::Construct { fields, base, .. } => {
                 for &(_, value) in fields {
@@ -118,6 +118,17 @@ impl Flow<'_> {
                 }
             }
             ExprKind::Field { base, .. } => self.expr(*base),
+            ExprKind::Index { base, index } => {
+                self.expr(*base);
+                self.expr(*index);
+            }
+            ExprKind::Array { elements } => {
+                for &element in elements {
+                    self.expr(element);
+                }
+            }
+            ExprKind::Repeat { value } => self.expr(*value),
+            ExprKind::Len(base) => self.expr(*base),
             ExprKind::Call { receiver, args, .. } => {
                 if let Some(receiver) = *receiver {
                     self.expr(receiver);
@@ -146,6 +157,10 @@ impl Flow<'_> {
                     self.expr(*value);
                 }
             },
+            ExprKind::Wrapping { lhs, rhs, .. } => {
+                self.expr(*lhs);
+                self.expr(*rhs);
+            }
             ExprKind::Cast(operand) | ExprKind::Borrow(operand) => self.expr(*operand),
             ExprKind::Block { stmts, tail } => {
                 for stmt in stmts {
@@ -191,6 +206,17 @@ impl Flow<'_> {
                 conditions,
                 body,
             } => self.repeat(*id, Some(conditions), *body),
+            ExprKind::ForEach {
+                id,
+                init,
+                next,
+                body,
+                ..
+            } => {
+                self.expr(*init);
+                self.expr(*next);
+                self.repeat(*id, Some(&[]), *body);
+            }
             ExprKind::For {
                 id,
                 start,

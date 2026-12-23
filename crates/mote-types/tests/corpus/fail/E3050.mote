@@ -2,4 +2,16 @@ extend Int: Display {} //~ E3050
 
 extend<T> T: Display {} //~ E3050
 
+extend Int: Default { //~ E3050
+    fn default() -> Int {
+        1
+    }
+}
+
+extend Option<Int>: Eq { //~ E3050
+    fn eq(self, other: Option<Int>) -> Bool {
+        true
+    }
+}
+
 fn main() {}

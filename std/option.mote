@@ -1,0 +1,157 @@
+//! A value that may be absent.
+
+pub enum Option<T> {
+    Some(T),
+    None,
+}
+
+extend<T> Option<T> {
+    pub fn is_some(self) -> Bool {
+        match self {
+            Some(_) => true,
+            None => false,
+        }
+    }
+
+    pub fn is_none(self) -> Bool {
+        !self.is_some()
+    }
+
+    /// The value, or `other` without one.
+    pub fn unwrap_or(own self, own other: T) -> T {
+        match self {
+            Some(value) => value,
+            None => other,
+        }
+    }
+
+    /// This optional when it has a value, else `other`.
+    pub fn or(own self, own other: T?) -> T? {
+        match self {
+            Some(value) => Some(value),
+            None => other,
+        }
+    }
+
+    /// The value of the one that has one, `null` when both or neither do.
+    pub fn xor(own self, own other: T?) -> T? {
+        match self {
+            Some(value) => match other {
+                Some(_) => None,
+                None => Some(value),
+            },
+            None => other,
+        }
+    }
+
+    /// `Ok` of the value, or `Err` of `error` without one.
+    pub fn ok_or<E>(own self, own error: E) -> Result<T, E> {
+        match self {
+            Some(value) => Result.Ok(value),
+            None => Result.Err(error),
+        }
+    }
+
+    /// Takes the value out and leaves `null`.
+    pub fn take(var self) -> T? {
+        let value = self
+        self = null
+        value
+    }
+
+    /// Puts `value` in and gives what was there.
+    pub fn replace(var self, own value: T) -> T? {
+        let old = self
+        self = Some(value)
+        old
+    }
+}
+
+extend<T: Eq> Option<T>: Eq {
+    fn eq(self, other: T?) -> Bool {
+        match self {
+            Some(a) => match other {
+                Some(b) => a == b,
+                None => false,
+            },
+            None => other == null,
+        }
+    }
+}
+
+extend<T: Ord> Option<T>: Ord {
+    /// `null` is before every value.
+    fn compare(self, other: T?) -> Ordering? {
+        match self {
+            Some(a) => match other {
+                Some(b) => a.compare(b),
+                None => Some(Ordering.Greater),
+            },
+            None => match other {
+                Some(_) => Some(Ordering.Less),
+                None => Some(Ordering.Equal),
+            },
+        }
+    }
+}
+
+extend<T: TotalOrd> Option<T>: TotalOrd {
+    fn cmp(self, other: T?) -> Ordering {
+        match self {
+            Some(a) => match other {
+                Some(b) => a.cmp(b),
+                None => Ordering.Greater,
+            },
+            None => match other {
+                Some(_) => Ordering.Less,
+                None => Ordering.Equal,
+            },
+        }
+    }
+}
+
+extend<T: Clone> Option<T>: Clone {
+    fn clone(self) -> T? {
+        match self {
+            Some(value) => Some(value.clone()),
+            None => None,
+        }
+    }
+}
+
+/// The text of the value, or `null`.
+extend<T: Display> Option<T>: Display {
+    fn fmt(self, var f: Formatter) -> Result<Null, FmtError> {
+        match self {
+            Some(value) => value.fmt(var f),
+            None => f.write("null"),
+        }
+    }
+}
+
+extend<T: Debug> Option<T>: Debug {
+    fn fmt(self, var f: Formatter) -> Result<Null, FmtError> {
+        match self {
+            Some(value) => value.fmt(var f),
+            None => f.write("null"),
+        }
+    }
+}
+
+extend<T: Hash> Option<T>: Hash {
+    fn hash<H: Hasher>(self, var h: H) {
+        match self {
+            Some(value) => {
+                h.write_u8(1)
+                value.hash(var h)
+            }
+            None => h.write_u8(0),
+        }
+    }
+}
+
+extend<T> Option<T>: Default {
+    fn default() -> T? {
+        null
+    }
+}

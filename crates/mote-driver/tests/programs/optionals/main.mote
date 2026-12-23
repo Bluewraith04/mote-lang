@@ -1,0 +1,142 @@
+import std.sys
+
+struct Point {
+    x: Int
+    y: Int
+}
+
+struct Holder {
+    point: Point?
+}
+
+extend Point {
+    fn sum(self) -> Int {
+        self.x + self.y
+    }
+}
+
+enum ParseError {
+    Empty,
+    Negative,
+}
+
+struct AppError {
+    code: Int
+}
+
+extend AppError: From<ParseError> {
+    fn from(own value: ParseError) -> AppError {
+        match value {
+            ParseError.Empty => AppError { code: 1 },
+            ParseError.Negative => AppError { code: 2 },
+        }
+    }
+}
+
+fn positive(n: Int) -> Int? {
+    if n > 0 { n } else { null }
+}
+
+fn doubled(n: Int) -> Int? {
+    let value = positive(n)?
+    value * 2
+}
+
+fn parse(n: Int) -> Result<Int, ParseError> {
+    if n < 0 {
+        return Result.Err(ParseError.Negative)
+    }
+    if n == 0 {
+        return Result.Err(ParseError.Empty)
+    }
+    Result.Ok(n)
+}
+
+fn run(n: Int) -> Result<Int, AppError> {
+    let value = parse(n)?
+    Result.Ok(value + 1)
+}
+
+fn same(n: Int) -> Result<Int, ParseError> {
+    Result.Ok(parse(n)?)
+}
+
+fn code(n: Int) -> Int {
+    match run(n) {
+        Result.Ok(value) => value,
+        Result.Err(error) => -error.code,
+    }
+}
+
+fn choose<T>(first: T?, second: T) -> T {
+    first ?? second
+}
+
+fn check(passed: Bool) {
+    if !passed {
+        let zero = 0
+        let unused = 1 / zero
+    }
+}
+
+fn main() {
+    let some: Int? = 5
+    let none: Int? = null
+    check(some != null)
+    check(none == null)
+    check(null == none)
+    check(some! == 5)
+    check(some == 5)
+    check(5 == some)
+    check(none != 5)
+    check((none ?? 7) == 7)
+    check((none ?? some)! == 5)
+    check(choose(none, 3) == 3)
+    check(choose(some, 3) == 5)
+
+    var lazy: Int? = null
+    lazy ??= 4
+    lazy ??= 9
+    check(lazy == 4)
+
+    let holder = Holder { point: Point { x: 1, y: 2 } }
+    let empty = Holder { point: null }
+    check(holder.point?.x == 1)
+    check(holder.point?.sum() == 3)
+    check(empty.point?.x == null)
+    check((empty.point?.sum() ?? 10) == 10)
+
+    let nested: Int?? = none
+    check(nested != null)
+    let outer: Int?? = null
+    check(outer == null)
+
+    match some {
+        Some(value) => check(value == 5),
+        None => check(false),
+    }
+    match none {
+        null => {}
+        _ => check(false),
+    }
+
+    check(doubled(4) == 8)
+    check(doubled(-4) == null)
+    check(code(3) == 4)
+    check(code(0) == -1)
+    check(code(-3) == -2)
+    match same(2) {
+        Result.Ok(value) => check(value == 2),
+        Result.Err(_) => check(false),
+    }
+    var held: Int? = 3
+    check(held.take() == 3)
+    check(held == null)
+    check(held.replace(8) == null)
+    check(held.unwrap_or(0) == 8)
+    check(held.is_some())
+    check(held > none)
+    check(run(1).is_ok())
+    check(run(1).ok() == 2)
+    let _ = sys.write(1, "optionals ok\n")
+}

@@ -142,8 +142,9 @@ pub(crate) fn sys_exit() -> Function {
 /// record says so, and ends the process with the fault status.
 pub(crate) fn fault() -> Function {
     // Locals: 2 = length of the first text, 3 = length of the second,
-    // 4 = where the digits start; 5 = the number left to write.
-    let function = Function::new([(3, ValType::I32), (1, ValType::I64)]);
+    // 4 = where the digits start; 5 = the number left to write; 6 = whether
+    // it is negative.
+    let function = Function::new([(3, ValType::I32), (1, ValType::I64), (1, ValType::I32)]);
     let write = |from: &[I<'static>]| {
         let mut body = vec![I::I64Const(2)];
         body.extend_from_slice(from);
@@ -172,7 +173,21 @@ pub(crate) fn fault() -> Function {
         I::If(BlockType::Empty),
         I::I32Const(DIGITS_END as i32),
         I::LocalSet(4),
+        // A signed number that is negative is written as its magnitude.
+        I::I64Const(0),
         I::LocalGet(1),
+        I::I64Sub,
+        I::LocalGet(1),
+        I::LocalGet(0),
+        I::I32Load(mem(0)),
+        I::I32Const(2),
+        I::I32Eq,
+        I::LocalGet(1),
+        I::I64Const(0),
+        I::I64LtS,
+        I::I32And,
+        I::LocalTee(6),
+        I::Select,
         I::LocalSet(5),
         I::Loop(BlockType::Empty),
         I::LocalGet(4),
@@ -195,6 +210,15 @@ pub(crate) fn fault() -> Function {
         I::I64Const(0),
         I::I64Ne,
         I::BrIf(0),
+        I::End,
+        I::LocalGet(6),
+        I::If(BlockType::Empty),
+        I::LocalGet(4),
+        I::I32Const(1),
+        I::I32Sub,
+        I::LocalTee(4),
+        I::I32Const(i32::from(b'-')),
+        I::I32Store8(mem(0)),
         I::End,
     ]);
     body.extend(write(&[

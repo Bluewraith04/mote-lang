@@ -1,0 +1,100 @@
+//! Equality and ordering.
+
+pub enum Ordering {
+    Less,
+    Equal,
+    Greater,
+}
+
+extend Ordering: Eq {
+    fn eq(self, other: Ordering) -> Bool {
+        match self {
+            Ordering.Less => match other {
+                Ordering.Less => true,
+                _ => false,
+            },
+            Ordering.Equal => match other {
+                Ordering.Equal => true,
+                _ => false,
+            },
+            Ordering.Greater => match other {
+                Ordering.Greater => true,
+                _ => false,
+            },
+        }
+    }
+}
+
+/// `==` and `!=`.
+pub trait Eq<Rhs = Self> {
+    fn eq(self, other: Rhs) -> Bool
+
+    fn ne(self, other: Rhs) -> Bool {
+        !self.eq(other)
+    }
+}
+
+/// `<`, `<=`, `>` and `>=`.
+pub trait Ord<Rhs = Self>: Eq<Rhs> {
+    /// The order of the two values, `None` when they have none.
+    fn compare(self, other: Rhs) -> Option<Ordering>
+
+    fn lt(self, other: Rhs) -> Bool {
+        match self.compare(other) {
+            Option.Some(Ordering.Less) => true,
+            _ => false,
+        }
+    }
+
+    fn le(self, other: Rhs) -> Bool {
+        match self.compare(other) {
+            Option.Some(Ordering.Less) => true,
+            Option.Some(Ordering.Equal) => true,
+            _ => false,
+        }
+    }
+
+    fn gt(self, other: Rhs) -> Bool {
+        match self.compare(other) {
+            Option.Some(Ordering.Greater) => true,
+            _ => false,
+        }
+    }
+
+    fn ge(self, other: Rhs) -> Bool {
+        match self.compare(other) {
+            Option.Some(Ordering.Greater) => true,
+            Option.Some(Ordering.Equal) => true,
+            _ => false,
+        }
+    }
+}
+
+/// An order in which every two values compare.
+pub trait TotalOrd: Ord {
+    fn cmp(self, other: Self) -> Ordering
+}
+
+/// `Ord.compare` of two scalars.
+pub fn compare_scalars<T: Ord>(a: T, b: T) -> Option<Ordering> {
+    if a < b {
+        Option.Some(Ordering.Less)
+    } else if a > b {
+        Option.Some(Ordering.Greater)
+    } else if a == b {
+        Option.Some(Ordering.Equal)
+    } else {
+        Option.None
+    }
+}
+
+/// `TotalOrd.cmp` of two scalars.
+pub fn order_scalars<T: TotalOrd>(a: T, b: T) -> Ordering {
+    if a < b {
+        Ordering.Less
+    } else if a > b {
+        Ordering.Greater
+    } else {
+        Ordering.Equal
+    }
+}

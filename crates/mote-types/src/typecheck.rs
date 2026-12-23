@@ -10,10 +10,11 @@ use mote_base::{DiagSink, Diagnostic, Severity, Span, StableHash, StableHasher};
 use mote_db::{Cx, query};
 use mote_syntax::{GreenNode, SyntaxNode};
 
-use crate::body::{Callee, ExprKind, TypedBody};
+use crate::body::{BinaryOp, Callee, Expr, ExprId, ExprKind, Literal, TypedBody, UnaryOp};
 use crate::check::check_function;
 use crate::defs::{DefMap, def_map};
 use crate::generics::generics_of;
+use crate::lang::Lang;
 use crate::sig::declaration;
 use crate::solve::{normalize_concrete, resolve};
 use crate::traits::{Predicate, conformance, implementation, trait_member};
@@ -126,24 +127,106 @@ fn needs_instance(map: &DefMap, body: &TypedBody) -> bool {
 fn instantiate(cx: &Cx<'_>, map: &DefMap, typed: &TypedBody, args: &[Ty]) -> TypedBody {
     let mut body = typed.substitute(args);
     let normal = |ty: &mut Ty| *ty = normalize_concrete(cx, *ty);
-    for expr in &mut body.exprs {
+    for at in 0..body.exprs.len() {
+        let expr = &mut body.exprs[at];
         normal(&mut expr.ty);
-        if let ExprKind::Call {
+        let ExprKind::Call {
             callee: Callee::Function(def, of),
             ..
-        } = &mut expr.kind
-        {
-            let types: Vec<Ty> = of
-                .as_slice()
-                .iter()
-                .map(|&t| normalize_concrete(cx, t))
-                .collect();
-            (*def, *of) = dispatch(cx, map, *def, TyList::new(&types));
+        } = expr.kind
+        else {
+            continue;
+        };
+        let types: Vec<Ty> = of
+            .as_slice()
+            .iter()
+            .map(|&t| normalize_concrete(cx, t))
+            .collect();
+        match built_in_call(map, &body.exprs[at], def, &types) {
+            Some(kind) => body.exprs[at].kind = kind,
+            None => {
+                let (member, of) = dispatch(cx, map, def, TyList::new(&types));
+                if let ExprKind::Call { callee, .. } = &mut body.exprs[at].kind {
+                    *callee = Callee::Function(member, of);
+                }
+            }
         }
     }
     body.pats.iter_mut().for_each(|p| normal(&mut p.ty));
     body.locals.iter_mut().for_each(|l| normal(&mut l.ty));
     body
+}
+
+/// What a call of a trait method does when the compiler gives the scalar type
+/// of `Self` the trait.
+fn built_in_call(map: &DefMap, expr: &Expr, def: DefId, types: &[Ty]) -> Option<ExprKind> {
+    let lang = map.lang_of(trait_of(map, def)?)?;
+    let (&of, rest) = types.split_first()?;
+    if !lang.built_in(of, rest.first().copied()) {
+        return None;
+    }
+    let ExprKind::Call { receiver, args, .. } = &expr.kind else {
+        return None;
+    };
+    let mut args = args.clone();
+    args.sort_unstable_by_key(|&(param, _)| param);
+    let operands: Vec<ExprId> = receiver
+        .iter()
+        .copied()
+        .chain(args.into_iter().map(|(_, value)| value))
+        .collect();
+    let method = map.def(def)?.name;
+    let binary = |op| match operands[..] {
+        [lhs, rhs] => Some(ExprKind::Binary { op, lhs, rhs }),
+        _ => None,
+    };
+    let unary = |op| {
+        let &operand = operands.first()?;
+        Some(ExprKind::Unary { op, operand })
+    };
+    let call = |name: &str| {
+        let function = map.std_item("cmp", name)?;
+        Some(ExprKind::Call {
+            callee: Callee::Function(function, TyList::new(&[of])),
+            receiver: None,
+            args: (0..).zip(operands.iter().copied()).collect(),
+        })
+    };
+    match (lang, method.as_str()) {
+        (Lang::Eq, "eq") => binary(BinaryOp::Equal),
+        (Lang::Eq, "ne") => binary(BinaryOp::NotEqual),
+        (Lang::Ord, "lt") => binary(BinaryOp::Less),
+        (Lang::Ord, "le") => binary(BinaryOp::LessEqual),
+        (Lang::Ord, "gt") => binary(BinaryOp::Greater),
+        (Lang::Ord, "ge") => binary(BinaryOp::GreaterEqual),
+        (Lang::Ord, "compare") => call("compare_scalars"),
+        (Lang::TotalOrd, "cmp") => call("order_scalars"),
+        (Lang::Binary(op), _) => binary(op),
+        (Lang::Wrapping(op), _) => match operands[..] {
+            [lhs, rhs] => Some(ExprKind::Wrapping { op, lhs, rhs }),
+            _ => None,
+        },
+        (Lang::Assign(op), _) => match operands[..] {
+            [place, value] => Some(ExprKind::Assign {
+                op: Some(op),
+                place,
+                value,
+            }),
+            _ => None,
+        },
+        (Lang::Neg, _) => unary(UnaryOp::Negate),
+        (Lang::Not, _) => unary(UnaryOp::Not),
+        (Lang::BitNot, _) => unary(UnaryOp::BitNot),
+        // A conversion to the type a value has is the value.
+        (Lang::Clone, _) => operands.first().map(|&value| ExprKind::Cast(value)),
+        (Lang::Default, _) => Some(ExprKind::Literal(match of {
+            Ty::Bool => Literal::Bool(false),
+            Ty::Char => Literal::Char('\0'),
+            Ty::Float(_) => Literal::Float(0),
+            _ => Literal::Int(0),
+        })),
+        _ => None,
+    }
 }
 
 /// The function a call runs. A member of a trait is the one the conformance of

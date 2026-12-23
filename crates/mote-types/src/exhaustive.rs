@@ -396,6 +396,10 @@ impl Matrix<'_, '_> {
             Shape::Unit => name,
             Shape::Tuple => {
                 let parts: Vec<String> = fields.map(|(f, p)| self.show(p, f.ty)).collect();
+                if self.map.is_tuple(def) {
+                    let comma = if parts.len() == 1 { "," } else { "" };
+                    return format!("({}{comma})", parts.join(", "));
+                }
                 format!("{name}({})", parts.join(", "))
             }
             Shape::Named => {
@@ -541,7 +545,9 @@ impl Matrix<'_, '_> {
             ExprKind::If { conditions, .. } | ExprKind::While { conditions, .. } => {
                 self.conditions(conditions, out)
             }
-            ExprKind::For { pat, .. } => self.require_irrefutable(*pat, out),
+            ExprKind::For { pat, .. } | ExprKind::ForEach { pat, .. } => {
+                self.require_irrefutable(*pat, out)
+            }
             ExprKind::Block { stmts, .. } => {
                 for stmt in stmts {
                     if let Stmt::Let {

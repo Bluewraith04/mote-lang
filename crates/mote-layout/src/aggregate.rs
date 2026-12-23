@@ -206,6 +206,43 @@ pub(crate) fn empty(uninhabited: bool) -> Layout {
     }
 }
 
+/// `length` elements in a row, `None` if they pass `max`. It has no field list.
+pub(crate) fn array(element: &Arc<Layout>, length: u64, max: u64) -> Option<Layout> {
+    // One or two elements travel as the scalars of a struct of them.
+    if (1..=2).contains(&length) {
+        let fields = vec![element.clone(); length as usize];
+        return structure(&fields, max).ok().map(|layout| Layout {
+            fields: Fields::default(),
+            ..layout
+        });
+    }
+    // An element's size is a multiple of its alignment, so it is the stride.
+    let size = element.size.checked_mul(length).filter(|&s| s <= max)?;
+    let uninhabited = length > 0 && element.uninhabited;
+    // The gaps of the first 64 elements are listed.
+    let padding = (0..length.min(64))
+        .flat_map(|at| {
+            let start = at * element.size;
+            let gaps = element.padding.iter();
+            gaps.map(move |gap| start + gap.start..start + gap.end)
+        })
+        .collect();
+    Some(Layout {
+        size,
+        align: element.align,
+        abi: if uninhabited {
+            Abi::Uninhabited
+        } else {
+            Abi::Aggregate
+        },
+        fields: Fields::default(),
+        variants: Variants::Single,
+        niche: element.niche.filter(|_| length > 0),
+        uninhabited,
+        padding,
+    })
+}
+
 /// An enum whose variants are all units, stored as its `Int32` discriminant.
 pub(crate) fn c_like(discriminants: &[i128]) -> Layout {
     let (Some(&low), Some(&high)) = (discriminants.iter().min(), discriminants.iter().max()) else {

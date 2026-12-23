@@ -47,7 +47,7 @@ pub enum UnaryOp {
     BitNot,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum BinaryOp {
     Add,
     Subtract,
@@ -116,6 +116,12 @@ pub enum ExprKind {
         place: ExprId,
         value: ExprId,
     },
+    /// `+`, `-` or `*` of integers, which wraps in place of faulting.
+    Wrapping {
+        op: BinaryOp,
+        lhs: ExprId,
+        rhs: ExprId,
+    },
     /// A conversion to the type of the expression.
     Cast(ExprId),
     /// A `String` seen as a `StrSlice`.
@@ -144,6 +150,18 @@ pub enum ExprKind {
         conditions: Vec<Condition>,
         body: ExprId,
     },
+    /// A `for` over an iterator: `init` is stored in `iter`, then the body
+    /// runs while the value of `next` matches `some`.
+    ForEach {
+        id: LoopId,
+        iter: LocalId,
+        init: ExprId,
+        next: ExprId,
+        some: PatId,
+        /// The pattern inside `some`.
+        pat: PatId,
+        body: ExprId,
+    },
     For {
         id: LoopId,
         pat: PatId,
@@ -160,6 +178,23 @@ pub enum ExprKind {
         target: LoopId,
     },
     Return(Option<ExprId>),
+    /// The fault of `!` on `null`.
+    UnwrappedNull,
+    /// A fixed array of the elements, in order.
+    Array {
+        elements: Vec<ExprId>,
+    },
+    /// A fixed array of copies of one value.
+    Repeat {
+        value: ExprId,
+    },
+    /// An element of a fixed array.
+    Index {
+        base: ExprId,
+        index: ExprId,
+    },
+    /// The length of a fixed array.
+    Len(ExprId),
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]

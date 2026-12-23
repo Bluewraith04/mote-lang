@@ -1,0 +1,24 @@
+TITLE
+    "!" applied to a non-optional value
+
+RULE
+    A postfix `!` follows an optional.
+
+WHY
+    `!` takes the value out of an optional and faults on `null`.
+
+WRONG
+        fn read(value: Int) -> Int {
+            value!
+        }
+
+RIGHT
+        fn read(value: Int?) -> Int {
+            value!
+        }
+
+FIXES
+    1. Remove the `!`.
+
+SEE ALSO
+    E2028

@@ -39,6 +39,10 @@ fn holds_of(ty: Ty, holds: &Holds, defs: &mut Vec<DefId>, params: &mut FxHashSet
 
 /// The structs, enums and parameters a value of `def` holds directly.
 fn held(cx: &Cx<'_>, def: DefId, holds: &Holds) -> (Vec<DefId>, FxHashSet<u32>) {
+    // An array holds its elements and declares no field.
+    if def_map(cx, ()).array_def() == Some(def) {
+        return (Vec::new(), [0].into_iter().collect());
+    }
     let signature = item_signature(cx, def);
     let (mut defs, mut params) = (Vec::new(), FxHashSet::default());
     if let Some(adt) = signature.as_adt() {
@@ -223,7 +227,8 @@ fn leaf_span(
 /// W1002: a private import that no path goes through.
 fn unused_imports(cx: &Cx<'_>, map: &DefMap, extends: Vec<u32>) {
     let mut used: FxHashSet<u32> = map.used.iter().copied().collect();
-    for data in &map.defs {
+    // The imports of `std` are not reported, so its bodies are not read.
+    for data in map.defs.iter().filter(|d| !map.is_std(d.module)) {
         for (at, param) in generics_of(cx, data.def).params.iter().enumerate() {
             if param.default == Some(Written::Associated) {
                 used.extend(projected_default(cx, (data.def, at as u32)).imports);
@@ -253,6 +258,9 @@ fn unused_imports(cx: &Cx<'_>, map: &DefMap, extends: Vec<u32>) {
     }
     used.extend(extends);
     for (at, import) in map.imports.iter().enumerate() {
+        if map.is_std(import.module) {
+            continue;
+        }
         let at = at as u32;
         let module = &map.modules[import.module];
         let bound = module
@@ -279,6 +287,14 @@ fn unused_imports(cx: &Cx<'_>, map: &DefMap, extends: Vec<u32>) {
             );
             cx.diags(|sink| diag.emit_warning(sink));
         }
+    }
+}
+
+query! {
+    /// The checks over the declarations of `std`.
+    pub struct StdChecks as fn std_checks(cx, key: ()) -> () {
+        let () = key;
+        crate::coherence::check_std(cx, &def_map(cx, ()));
     }
 }
 

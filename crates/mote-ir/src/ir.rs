@@ -431,6 +431,14 @@ pub enum FaultKind {
     DivideByZero,
     RemainderByZero,
     ShiftOutOfRange,
+    /// `!` on `null`.
+    UnwrapNull,
+    /// An index outside an array of this length; the operand is the index.
+    IndexOutOfBounds(u32),
+    /// `print` could not write to standard output.
+    BrokenPipe,
+    /// A function was called with arguments it does not accept.
+    ContractViolated,
 }
 
 /// A branch to a block, with one operand per parameter of the block.

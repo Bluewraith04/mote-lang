@@ -1,0 +1,354 @@
+//! Text output: the formatter, `Display`, `Debug`, `print` and `println`.
+
+import pkg.error.Error
+import pkg.sys
+
+/// A write that did not give all its bytes.
+pub struct FmtError {
+    /// Keeps the struct from being made outside this module.
+    private: Null
+}
+
+/// Where the text of a value goes: standard output.
+pub struct Formatter {
+    fd: Int
+}
+
+/// Text for the people who read a program's output.
+pub trait Display {
+    fn fmt(self, var f: Formatter) -> Result<Null, FmtError>
+}
+
+/// Text for the people who write the program.
+pub trait Debug {
+    fn fmt(self, var f: Formatter) -> Result<Null, FmtError>
+}
+
+fn done(written: Int, wanted: Int) -> Result<Null, FmtError> {
+    if written == wanted {
+        Result.Ok(null)
+    } else {
+        Result.Err(FmtError { private: null })
+    }
+}
+
+extend Formatter {
+    pub fn write(var self, text: StrSlice) -> Result<Null, FmtError> {
+        done(sys.write(self.fd, text), sys.byte_length(text))
+    }
+
+    pub fn write_char(var self, c: Char) -> Result<Null, FmtError> {
+        let code = c as UInt32
+        // The UTF-8 bytes of the character, the first one lowest. Each byte
+        // after the first holds six bits.
+        let last = 0x80u32 | (code & 63)
+        let middle = 0x80u32 | ((code >> 6) & 63)
+        let upper = 0x80u32 | ((code >> 12) & 63)
+        var bytes: UInt32 = code
+        var count = 1
+        if code >= 0x10000 {
+            bytes = (0xF0u32 | (code >> 18)) | (upper << 8) | (middle << 16) | (last << 24)
+            count = 4
+        } else if code >= 0x800 {
+            bytes = (0xE0u32 | (code >> 12)) | (middle << 8) | (last << 16)
+            count = 3
+        } else if code >= 0x80 {
+            bytes = (0xC0u32 | (code >> 6)) | (last << 8)
+            count = 2
+        }
+        done(sys.write_packed(self.fd, bytes, count), count)
+    }
+}
+
+/// Writes one decimal digit; a digit is one byte, `0` being 48.
+fn digit(var f: Formatter, value: UInt32) -> Result<Null, FmtError> {
+    done(sys.write_packed(f.fd, 48 + value, 1), 1)
+}
+
+/// Writes the decimal digits of `value`, one at a time.
+fn digits(var f: Formatter, value: UInt64) -> Result<Null, FmtError> {
+    if value >= 10 {
+        digits(var f, value / 10)?
+    }
+    digit(var f, (value % 10) as UInt32)
+}
+
+fn signed(var f: Formatter, value: Int) -> Result<Null, FmtError> {
+    if value >= 0 {
+        return digits(var f, value as UInt64)
+    }
+    f.write_char('-')?
+    // The magnitude of the least value is one more than the largest.
+    digits(var f, (-(value + 1)) as UInt64 + 1)
+}
+
+// 128 bit values have their own writers: not every target computes them.
+fn wide_digits(var f: Formatter, value: UInt128) -> Result<Null, FmtError> {
+    if value >= 10 {
+        wide_digits(var f, value / 10)?
+    }
+    digit(var f, (value % 10) as UInt32)
+}
+
+fn wide_signed(var f: Formatter, value: Int128) -> Result<Null, FmtError> {
+    if value >= 0 {
+        return wide_digits(var f, value as UInt128)
+    }
+    f.write_char('-')?
+    wide_digits(var f, (-(value + 1)) as UInt128 + 1)
+}
+
+extend Int8: Display {
+    fn fmt(self, var f: Formatter) -> Result<Null, FmtError> {
+        signed(var f, self as Int)
+    }
+}
+
+extend Int16: Display {
+    fn fmt(self, var f: Formatter) -> Result<Null, FmtError> {
+        signed(var f, self as Int)
+    }
+}
+
+extend Int32: Display {
+    fn fmt(self, var f: Formatter) -> Result<Null, FmtError> {
+        signed(var f, self as Int)
+    }
+}
+
+extend Int: Display {
+    fn fmt(self, var f: Formatter) -> Result<Null, FmtError> {
+        signed(var f, self)
+    }
+}
+
+extend Int128: Display {
+    fn fmt(self, var f: Formatter) -> Result<Null, FmtError> {
+        wide_signed(var f, self)
+    }
+}
+
+extend ISize: Display {
+    fn fmt(self, var f: Formatter) -> Result<Null, FmtError> {
+        signed(var f, self as Int)
+    }
+}
+
+extend UInt8: Display {
+    fn fmt(self, var f: Formatter) -> Result<Null, FmtError> {
+        digits(var f, self as UInt64)
+    }
+}
+
+extend UInt16: Display {
+    fn fmt(self, var f: Formatter) -> Result<Null, FmtError> {
+        digits(var f, self as UInt64)
+    }
+}
+
+extend UInt32: Display {
+    fn fmt(self, var f: Formatter) -> Result<Null, FmtError> {
+        digits(var f, self as UInt64)
+    }
+}
+
+extend UInt64: Display {
+    fn fmt(self, var f: Formatter) -> Result<Null, FmtError> {
+        digits(var f, self)
+    }
+}
+
+extend UInt128: Display {
+    fn fmt(self, var f: Formatter) -> Result<Null, FmtError> {
+        wide_digits(var f, self)
+    }
+}
+
+extend USize: Display {
+    fn fmt(self, var f: Formatter) -> Result<Null, FmtError> {
+        digits(var f, self as UInt64)
+    }
+}
+
+extend Bool: Display {
+    fn fmt(self, var f: Formatter) -> Result<Null, FmtError> {
+        if self { f.write("true") } else { f.write("false") }
+    }
+}
+
+extend Char: Display {
+    fn fmt(self, var f: Formatter) -> Result<Null, FmtError> {
+        f.write_char(self)
+    }
+}
+
+extend String: Display {
+    fn fmt(self, var f: Formatter) -> Result<Null, FmtError> {
+        f.write(self)
+    }
+}
+
+extend Int8: Debug {
+    fn fmt(self, var f: Formatter) -> Result<Null, FmtError> {
+        signed(var f, self as Int)
+    }
+}
+
+extend Int16: Debug {
+    fn fmt(self, var f: Formatter) -> Result<Null, FmtError> {
+        signed(var f, self as Int)
+    }
+}
+
+extend Int32: Debug {
+    fn fmt(self, var f: Formatter) -> Result<Null, FmtError> {
+        signed(var f, self as Int)
+    }
+}
+
+extend Int: Debug {
+    fn fmt(self, var f: Formatter) -> Result<Null, FmtError> {
+        signed(var f, self)
+    }
+}
+
+extend Int128: Debug {
+    fn fmt(self, var f: Formatter) -> Result<Null, FmtError> {
+        wide_signed(var f, self)
+    }
+}
+
+extend ISize: Debug {
+    fn fmt(self, var f: Formatter) -> Result<Null, FmtError> {
+        signed(var f, self as Int)
+    }
+}
+
+extend UInt8: Debug {
+    fn fmt(self, var f: Formatter) -> Result<Null, FmtError> {
+        digits(var f, self as UInt64)
+    }
+}
+
+extend UInt16: Debug {
+    fn fmt(self, var f: Formatter) -> Result<Null, FmtError> {
+        digits(var f, self as UInt64)
+    }
+}
+
+extend UInt32: Debug {
+    fn fmt(self, var f: Formatter) -> Result<Null, FmtError> {
+        digits(var f, self as UInt64)
+    }
+}
+
+extend UInt64: Debug {
+    fn fmt(self, var f: Formatter) -> Result<Null, FmtError> {
+        digits(var f, self)
+    }
+}
+
+extend UInt128: Debug {
+    fn fmt(self, var f: Formatter) -> Result<Null, FmtError> {
+        wide_digits(var f, self)
+    }
+}
+
+extend USize: Debug {
+    fn fmt(self, var f: Formatter) -> Result<Null, FmtError> {
+        digits(var f, self as UInt64)
+    }
+}
+
+extend Bool: Debug {
+    fn fmt(self, var f: Formatter) -> Result<Null, FmtError> {
+        if self { f.write("true") } else { f.write("false") }
+    }
+}
+
+extend Char: Debug {
+    /// The character in quotes, with the escapes of a literal.
+    fn fmt(self, var f: Formatter) -> Result<Null, FmtError> {
+        f.write_char('\'')?
+        match self {
+            '\n' => f.write("\\n")?,
+            '\r' => f.write("\\r")?,
+            '\t' => f.write("\\t")?,
+            '\\' => f.write("\\\\")?,
+            '\'' => f.write("\\'")?,
+            other => f.write_char(other)?,
+        }
+        f.write_char('\'')
+    }
+}
+
+extend Null: Debug {
+    fn fmt(self, var f: Formatter) -> Result<Null, FmtError> {
+        f.write("null")
+    }
+}
+
+extend FmtError: Display {
+    fn fmt(self, var f: Formatter) -> Result<Null, FmtError> {
+        f.write("formatting failed")
+    }
+}
+
+extend FmtError: Debug {
+    fn fmt(self, var f: Formatter) -> Result<Null, FmtError> {
+        f.write("FmtError")
+    }
+}
+
+extend FmtError: Eq {
+    fn eq(self, other: Self) -> Bool {
+        true
+    }
+}
+
+extend FmtError: Clone {
+    fn clone(self) -> Self {
+        self
+    }
+}
+
+/// Faults if the text could not be written.
+fn wrote(result: Result<Null, FmtError>) {
+    match result {
+        Result.Ok(_) => {}
+        Result.Err(_) => sys.broken_pipe(),
+    }
+}
+
+/// Ends a program whose `main` returned an `Err`: reports it on standard error
+/// and exits with status 1.
+fn finish<E: Error>(result: Result<Null, E>) {
+    match result {
+        Result.Ok(_) => {}
+        Result.Err(error) => {
+            var f = Formatter { fd: 2 }
+            // There is nowhere left to report a report that cannot be written.
+            let _ = report(var f, error)
+            sys.exit(1)
+        }
+    }
+}
+
+fn report<E: Display>(var f: Formatter, error: E) -> Result<Null, FmtError> {
+    f.write("error: ")?
+    Display.fmt(error, var f)?
+    f.write("\n")
+}
+
+/// Writes `value` to standard output.
+pub fn print<T: Display>(value: T) {
+    var f = Formatter { fd: 1 }
+    wrote(value.fmt(var f))
+}
+
+/// Writes `value` and a new line to standard output.
+pub fn println<T: Display>(value: T) {
+    var f = Formatter { fd: 1 }
+    wrote(value.fmt(var f))
+    wrote(f.write("\n"))
+}

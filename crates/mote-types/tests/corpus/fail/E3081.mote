@@ -1,0 +1,4 @@
+fn walk(count: Int) {
+    for value in count { //~ E3081
+    }
+}

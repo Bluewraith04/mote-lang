@@ -1,0 +1,12 @@
+fn save() -> Result<Null, Int> {
+    Result.Ok(null)
+}
+
+fn discarded() {
+    let _ = save()
+}
+
+fn passed_on() -> Result<Null, Int> {
+    save()?
+    save()
+}

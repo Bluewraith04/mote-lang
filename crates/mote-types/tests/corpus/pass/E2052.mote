@@ -1,0 +1,17 @@
+struct Grid {
+    cells: [[Int; 3]; 2]
+}
+
+fn read(values: [Int; 3], at: Int) -> Int {
+    values[at] + values[2] + values.len()
+}
+
+fn write(var grid: Grid) {
+    grid.cells[1][2] = 4
+}
+
+fn build() -> [Int; 4] {
+    var values: [Int; 4] = [0; 4]
+    values[0] += 1
+    values
+}

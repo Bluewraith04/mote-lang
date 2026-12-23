@@ -1,0 +1,3 @@
+fn first(text: String) -> Char {
+    text[0] //~ E2052
+}

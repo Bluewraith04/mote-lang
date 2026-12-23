@@ -1,0 +1,25 @@
+TITLE
+    type cannot be iterated
+
+RULE
+    `for` walks a value of a type with `IntoIter`.
+
+WHY
+    `IntoIter` says which values the loop takes.
+
+WRONG
+        fn walk(count: Int) {
+            for value in count {}
+        }
+
+RIGHT
+        fn walk(count: Int) {
+            for value in 0..count {}
+        }
+
+FIXES
+    1. Walk an array or a range.
+    2. Implement `Iter` for the type.
+
+SEE ALSO
+    E3001

@@ -8,6 +8,7 @@ use mote_syntax::ast::{self, AstNode, HasBody};
 use crate::defs::{DefData, DefMap, Entity};
 use crate::generics::{default_at, generics_of, mentions};
 use crate::infer::{InferTable, VarKind};
+use crate::lang::Lang;
 use crate::lower::TypeScope;
 use crate::report::{error, node_span, warning};
 use crate::sig::{FnSig, declaration, emit_all, item_signature, name_span};
@@ -19,30 +20,44 @@ use crate::traits::{
 use crate::ty::{DefId, DefKind, Ty, TyList};
 
 /// Reports what is wrong with traits, conformances and the bounds of items.
+///
+/// The declarations of `std` are the same in every package and are left to
+/// [`check_std`]; overlap is between any two conformances.
 pub(crate) fn check(cx: &Cx<'_>, map: &DefMap) {
     let mut diags = Vec::new();
-    for data in &map.defs {
-        alias_bounds(cx, map, data, &mut diags);
+    declarations(cx, map, false, &mut diags);
+    overlaps(cx, map, &mut diags);
+    emit_all(cx, diags);
+}
+
+/// Reports what is wrong with the declarations of `std`.
+pub(crate) fn check_std(cx: &Cx<'_>, map: &DefMap) {
+    let mut diags = Vec::new();
+    declarations(cx, map, true, &mut diags);
+    emit_all(cx, diags);
+}
+
+fn declarations(cx: &Cx<'_>, map: &DefMap, std: bool, diags: &mut Vec<Diag>) {
+    for data in map.defs.iter().filter(|d| map.is_std(d.module) == std) {
+        alias_bounds(cx, map, data, diags);
         // A default is checked whether or not an argument is ever omitted.
         for at in 0..generics_of(cx, data.def).params.len() {
             default_at(cx, data.def, at);
         }
         match data.kind {
-            DefKind::Trait => trait_item(cx, map, data, &mut diags),
-            DefKind::Extend => members(cx, map, data, &mut diags),
-            DefKind::Function => signature(cx, map, data, &mut diags),
-            DefKind::Struct | DefKind::Enum => fields(cx, map, data, &mut diags),
+            DefKind::Trait => trait_item(cx, map, data, diags),
+            DefKind::Extend => members(cx, map, data, diags),
+            DefKind::Function => signature(cx, map, data, diags),
+            DefKind::Struct | DefKind::Enum => fields(cx, map, data, diags),
             DefKind::Alias | DefKind::Const | DefKind::AssocType | DefKind::Module => {}
         }
         if matches!(
             data.kind,
             DefKind::Function | DefKind::Struct | DefKind::Enum | DefKind::Extend
         ) {
-            vacuous(cx, map, data, &mut diags);
+            vacuous(cx, map, data, diags);
         }
     }
-    overlaps(cx, map, &mut diags);
-    emit_all(cx, diags);
 }
 
 fn trait_item(cx: &Cx<'_>, map: &DefMap, data: &DefData, diags: &mut Vec<Diag>) {
@@ -171,9 +186,9 @@ fn overlaps(cx: &Cx<'_>, map: &DefMap, diags: &mut Vec<Diag>) {
         }
         let blocks = impls_of(cx, data.def);
         for (at, &later) in blocks.0.iter().enumerate() {
-            let first = blocks.0[..at]
-                .iter()
-                .find(|&&first| unify(cx, first, later));
+            let first = blocks.0[..at].iter().find(|&&first| {
+                unify(cx, first, later) && !apart_by_next(cx, map, data.def, first, later)
+            });
             let Some(&first) = first else {
                 continue;
             };
@@ -194,6 +209,50 @@ fn overlaps(cx: &Cx<'_>, map: &DefMap, diags: &mut Vec<Diag>) {
             );
         }
     }
+}
+
+/// Whether one block is the `IntoIter` of every `Iter` and the other covers
+/// types with no `Iter` block.
+fn apart_by_next(cx: &Cx<'_>, map: &DefMap, trait_: DefId, a: DefId, b: DefId) -> bool {
+    if map.lang.get(&Lang::IntoIter) != Some(&trait_) {
+        return false;
+    }
+    let (Some(x), Some(y)) = (conformance(cx, a), conformance(cx, b)) else {
+        return false;
+    };
+    let other = match (x.self_ty(), y.self_ty()) {
+        (Ty::Param(_), ty) | (ty, Ty::Param(_)) if !matches!(ty, Ty::Param(_)) => {
+            if matches!(x.self_ty(), Ty::Param(_)) {
+                b
+            } else {
+                a
+            }
+        }
+        _ => return false,
+    };
+    let Some(&iter) = map.lang.get(&Lang::Iter) else {
+        return false;
+    };
+    let blocks = impls_of(cx, iter);
+    !blocks
+        .0
+        .iter()
+        .any(|&block| self_types_unify(cx, block, other))
+}
+
+/// Whether some type is the implementing type of both conformances.
+fn self_types_unify(cx: &Cx<'_>, a: DefId, b: DefId) -> bool {
+    let (Some(x), Some(y)) = (conformance(cx, a), conformance(cx, b)) else {
+        return false;
+    };
+    let mut table = InferTable::new(u32::MAX);
+    let mut open = |def: DefId, ty: Ty| {
+        let count = generics_of(cx, def).params.len();
+        let vars: Vec<Ty> = (0..count).map(|_| table.fresh(VarKind::Any)).collect();
+        ty.substitute(&vars)
+    };
+    let (x, y) = (open(a, x.self_ty()), open(b, y.self_ty()));
+    table.unify(x, y)
 }
 
 /// Whether some types are covered by both conformances.

@@ -1,0 +1,64 @@
+//! The methods of strings and characters.
+
+import pkg.sys
+
+struct OwnerChar {}
+
+struct OwnerString {}
+
+extend Char {
+    pub fn is_ascii(self) -> Bool {
+        (self as UInt32) < 128
+    }
+
+    pub fn is_ascii_digit(self) -> Bool {
+        self >= '0' && self <= '9'
+    }
+
+    pub fn is_ascii_hexdigit(self) -> Bool {
+        self.is_ascii_digit() || (self >= 'a' && self <= 'f') || (self >= 'A' && self <= 'F')
+    }
+
+    pub fn is_ascii_lowercase(self) -> Bool {
+        self >= 'a' && self <= 'z'
+    }
+
+    pub fn is_ascii_uppercase(self) -> Bool {
+        self >= 'A' && self <= 'Z'
+    }
+
+    pub fn is_ascii_alphabetic(self) -> Bool {
+        self.is_ascii_lowercase() || self.is_ascii_uppercase()
+    }
+
+    pub fn is_ascii_alphanumeric(self) -> Bool {
+        self.is_ascii_alphabetic() || self.is_ascii_digit()
+    }
+
+    /// Space, tab, line feed, form feed and carriage return.
+    pub fn is_ascii_whitespace(self) -> Bool {
+        let code = self as UInt32
+        code == 32 || code == 9 || code == 10 || code == 12 || code == 13
+    }
+
+    pub fn is_ascii_punctuation(self) -> Bool {
+        let code = self as UInt32
+        code > 32 && code < 127 && !self.is_ascii_alphanumeric()
+    }
+
+    pub fn is_ascii_control(self) -> Bool {
+        let code = self as UInt32
+        code < 32 || code == 127
+    }
+}
+
+extend String {
+    /// The length in bytes.
+    pub fn len(self) -> Int {
+        sys.byte_length(self)
+    }
+
+    pub fn is_empty(self) -> Bool {
+        self.len() == 0
+    }
+}

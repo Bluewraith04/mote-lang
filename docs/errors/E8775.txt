@@ -10,14 +10,16 @@ WHY
 
 WRONG
         fn main() {
-            let pair = (1, 2)
+            let double = |x| x
         }
 
 RIGHT
-        struct Pair(Int, Int)
+        fn double(x: Int) -> Int {
+            x
+        }
 
         fn main() {
-            let pair = Pair(1, 2)
+            let value = double(1)
         }
 
 FIXES

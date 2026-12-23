@@ -1,0 +1,8 @@
+fn save() -> Result<Null, Int> {
+    Result.Ok(null)
+}
+
+fn discarded() {
+    save() //~ E5102
+    let _ = save()
+}

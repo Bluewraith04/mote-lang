@@ -1,0 +1,25 @@
+TITLE
+    "?" in a function that cannot return an error
+
+RULE
+    A function that uses `?` returns a `Result` or an optional.
+
+WHY
+    `?` returns the failure to the caller, so the return type holds it.
+
+WRONG
+        fn twice(value: Int?) -> Int {
+            value? * 2
+        }
+
+RIGHT
+        fn twice(value: Int?) -> Int? {
+            value? * 2
+        }
+
+FIXES
+    1. Change the return type.
+    2. Handle the failure with `match` or `??`.
+
+SEE ALSO
+    E2023

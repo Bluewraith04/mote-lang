@@ -1,0 +1,24 @@
+TITLE
+    string cannot be indexed by integer
+
+RULE
+    A `String` has no integer index.
+
+WHY
+    A string is UTF-8 text, and its characters differ in length.
+
+WRONG
+        fn first(text: String) -> Char {
+            text[0]
+        }
+
+RIGHT
+        fn first(letters: [Char; 3]) -> Char {
+            letters[0]
+        }
+
+FIXES
+    1. Keep the characters in an array.
+
+SEE ALSO
+    E2050

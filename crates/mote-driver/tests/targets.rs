@@ -10,7 +10,7 @@ use support::{
 };
 
 /// Programs that start and end.
-const PROGRAMS: [&str; 17] = [
+const PROGRAMS: [&str; 28] = [
     "hello",
     "structs",
     "enums",
@@ -28,6 +28,17 @@ const PROGRAMS: [&str; 17] = [
     "fault_min_divide",
     "generics",
     "traits",
+    "operators",
+    "optionals",
+    "fault_unwrap_null",
+    "tuples",
+    "arrays",
+    "iteration",
+    "printing",
+    "indexing",
+    "builtin_methods",
+    "main_result",
+    "fault_index",
 ];
 
 /// Runs `name` on all three back ends.
@@ -92,6 +103,157 @@ fn generics_give_the_same_on_the_jit_the_executable_and_wasm() {
 fn traits_give_the_same_on_the_jit_the_executable_and_wasm() {
     let (jit, native, wasm) = on_all("traits");
     assert_eq!(jit.stdout, "traits ok\n");
+    assert_eq!(jit, native);
+    assert_eq!(jit, wasm);
+}
+
+#[test]
+fn operators_give_the_same_on_the_jit_the_executable_and_wasm() {
+    let (jit, native, wasm) = on_all("operators");
+    assert_eq!(jit.stdout, "operators ok\n", "{}", jit.stderr);
+    assert_eq!(jit, native);
+    assert_eq!(jit, wasm);
+}
+
+#[test]
+fn optionals_give_the_same_on_the_jit_the_executable_and_wasm() {
+    let (jit, native, wasm) = on_all("optionals");
+    assert_eq!(jit.stdout, "optionals ok\n", "{}", jit.stderr);
+    assert_eq!(jit, native);
+    assert_eq!(jit, wasm);
+}
+
+#[test]
+fn tuples_give_the_same_on_the_jit_the_executable_and_wasm() {
+    let (jit, native, wasm) = on_all("tuples");
+    assert_eq!(jit.stdout, "tuples ok\n", "{}", jit.stderr);
+    assert_eq!(jit, native);
+    assert_eq!(jit, wasm);
+}
+
+#[test]
+fn arrays_give_the_same_on_the_jit_the_executable_and_wasm() {
+    let (jit, native, wasm) = on_all("arrays");
+    assert_eq!(jit.stdout, "barrays ok\n", "{}", jit.stderr);
+    assert_eq!(jit, native);
+    assert_eq!(jit, wasm);
+}
+
+#[test]
+fn an_index_out_of_bounds_faults_the_same_on_the_three_back_ends() {
+    let (jit, native, wasm) = on_all("fault_index");
+    assert!(
+        jit.stderr
+            .contains("fault: index out of bounds: index -1 out of bounds for length 3"),
+        "{}",
+        jit.stderr
+    );
+    assert_eq!(jit, native);
+    assert_eq!(jit, wasm);
+}
+
+#[test]
+fn iteration_gives_the_same_on_the_jit_the_executable_and_wasm() {
+    let (jit, native, wasm) = on_all("iteration");
+    assert_eq!(jit.stdout, "iteration ok\n", "{}", jit.stderr);
+    assert_eq!(jit, native);
+    assert_eq!(jit, wasm);
+}
+
+#[test]
+fn printing_gives_the_same_on_the_jit_the_executable_and_wasm() {
+    let (jit, native, wasm) = on_all("printing");
+    let expected = [
+        "0",
+        "-12345",
+        "-128",
+        "255",
+        "-9223372036854775808",
+        "18446744073709551615",
+        "true",
+        "é",
+        "€",
+        "😀",
+        "text",
+        "(1, -2)",
+        "42",
+        "'\\n'",
+        "5",
+        "null",
+        "Ok(1)",
+        "Err(false)",
+        "(1, true)",
+        "(1, 'a', 3)",
+        "[1, 2, 3]",
+        "[]",
+        "[(1, false), (2, true)]",
+        "true",
+        "false",
+        "true",
+        "missing",
+        "true",
+    ];
+    assert_eq!(
+        jit.stdout.lines().collect::<Vec<_>>(),
+        expected,
+        "{}",
+        jit.stderr
+    );
+    assert_eq!(jit, native);
+    assert_eq!(jit, wasm);
+}
+
+#[test]
+fn indexing_gives_the_same_on_the_jit_the_executable_and_wasm() {
+    let (jit, native, wasm) = on_all("indexing");
+    let expected = [
+        "2", "20", "33", "60", "1", "7", "6", "4", "9", "3", "1", "2", "1", "101",
+    ];
+    assert_eq!(
+        jit.stdout.lines().collect::<Vec<_>>(),
+        expected,
+        "{}",
+        jit.stderr
+    );
+    assert_eq!(jit, native);
+    assert_eq!(jit, wasm);
+}
+
+#[test]
+fn methods_of_built_in_types_give_the_same_on_the_three_back_ends() {
+    let (jit, native, wasm) = on_all("builtin_methods");
+    let expected = "5 -1 -128 127 8 18446744073709551615 -9223372036854775808 3 7 5 12 \
+                    null 126 null null null -128 127 -2 -128 null null 200 44 255 \
+                    null 9 3 12 true false true false true true 6 false true true";
+    assert_eq!(
+        jit.stdout.split_whitespace().collect::<Vec<_>>(),
+        expected.split_whitespace().collect::<Vec<_>>(),
+        "{}",
+        jit.stderr
+    );
+    assert!(jit.stderr.contains("contract violated"), "{}", jit.stderr);
+    assert_eq!(jit, native);
+    assert_eq!(jit, wasm);
+}
+
+#[test]
+fn an_error_from_main_is_reported_the_same_on_the_three_back_ends() {
+    let (jit, native, wasm) = on_all("main_result");
+    assert_eq!(jit.stdout, "10\n20\n");
+    assert_eq!(jit.stderr, "error: nothing at 7\n");
+    assert_eq!(jit.status, Some(1));
+    assert_eq!(jit, native);
+    assert_eq!(jit, wasm);
+}
+
+#[test]
+fn unwrapping_null_faults_the_same_on_the_three_back_ends() {
+    let (jit, native, wasm) = on_all("fault_unwrap_null");
+    assert!(
+        jit.stderr.contains("fault: unwrapped null"),
+        "{}",
+        jit.stderr
+    );
     assert_eq!(jit, native);
     assert_eq!(jit, wasm);
 }

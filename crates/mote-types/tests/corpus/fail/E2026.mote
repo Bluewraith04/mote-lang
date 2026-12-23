@@ -1,0 +1,11 @@
+struct Reading {
+    code: Int
+}
+
+struct Parsing {
+    code: Int
+}
+
+fn read(value: Result<Int, Reading>) -> Result<Int, Parsing> {
+    Result.Ok(value?) //~ E2026
+}

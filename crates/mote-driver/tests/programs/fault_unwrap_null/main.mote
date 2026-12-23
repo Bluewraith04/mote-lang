@@ -1,0 +1,7 @@
+fn first(value: Int?) -> Int {
+    value!
+}
+
+fn main() {
+    let found = first(null)
+}

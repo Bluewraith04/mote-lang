@@ -3,9 +3,10 @@
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
-use mote_base::{Code, FileId, Span, StableHash, StableHasher, Symbol, intern};
+use mote_base::{Code, FileId, NormPath, Span, StableHash, StableHasher, Symbol, intern};
 use mote_db::{Cx, Durability, Writer, input, query};
 
+use crate::lang::SOURCES;
 use crate::report::error;
 use crate::ty::{DefId, DefKey, DefKind};
 
@@ -34,9 +35,32 @@ input! {
     pub struct Package as fn package(()) -> Arc<PackageSources>
 }
 
-/// Sets the package that is checked.
+/// The files of `std`, the root first.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct StdSources(Vec<FileId>);
+
+impl StableHash for StdSources {
+    fn stable_hash(&self, hasher: &mut StableHasher) {
+        hasher.write_u64(self.0.len() as u64);
+        self.0.iter().for_each(|f| hasher.write_u32(f.index()));
+    }
+}
+
+input! {
+    /// The files of `std`.
+    pub struct StdFiles as fn std_files(()) -> Arc<StdSources>
+}
+
+/// Sets the package that is checked, with `std` beside it.
 pub fn set_package(writer: &mut Writer<'_>, sources: PackageSources) {
     writer.set::<Package>((), Arc::new(sources), Durability::Low);
+    let std = SOURCES.iter().map(|&(path, text)| {
+        let file = writer.file_id(NormPath::new(path));
+        writer.set_file_text(file, Arc::from(text), Durability::High);
+        file
+    });
+    let std: Vec<FileId> = std.collect();
+    writer.set::<StdFiles>((), Arc::new(StdSources(std)), Durability::High);
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -47,10 +71,13 @@ pub struct Module {
     pub file: FileId,
 }
 
-/// The modules in path order; the root is first.
+/// The modules of the package in path order, the root first, then those of
+/// `std` likewise.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct ModuleTree {
     pub modules: Vec<Module>,
+    /// The position of the root of `std`.
+    pub std_root: usize,
 }
 
 impl StableHash for ModuleTree {
@@ -100,7 +127,39 @@ query! {
         let Some(sources) = package(cx, ()) else {
             return Arc::default();
         };
-        Arc::new(build(cx, &sources))
+        let mut tree = build(cx, &sources);
+        add_std(cx, &mut tree);
+        Arc::new(tree)
+    }
+}
+
+/// Appends the modules of `std`, whose files are one folder.
+fn add_std(cx: &Cx<'_>, tree: &mut ModuleTree) {
+    tree.std_root = tree.modules.len();
+    let mut root = None;
+    let Some(sources) = std_files(cx, ()) else {
+        return;
+    };
+    for &file in &sources.0 {
+        let path = cx.file_path(file);
+        let stem = path.as_str().rsplit('/').next();
+        let Some(stem) = stem.and_then(|s| s.strip_suffix(EXTENSION)) else {
+            continue;
+        };
+        let name = intern(if root.is_none() { "std" } else { stem });
+        let def = cx.intern(DefKey {
+            parent: root,
+            kind: DefKind::Module,
+            name,
+            disambiguator: 0,
+        });
+        tree.modules.push(Module {
+            def,
+            parent: root.map(|_| tree.std_root),
+            name,
+            file,
+        });
+        root.get_or_insert(def);
     }
 }
 
@@ -195,6 +254,7 @@ fn build(cx: &Cx<'_>, sources: &PackageSources) -> ModuleTree {
             name: intern("pkg"),
             file: sources.root,
         }],
+        std_root: 0,
     };
     let mut index: BTreeMap<Vec<String>, usize> = BTreeMap::from([(Vec::new(), 0)]);
     // A parent path sorts before its children.
