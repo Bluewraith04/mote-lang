@@ -4,11 +4,14 @@
 //! of conformances never overlap, so a goal without variables has at most one
 //! conformance and the search never backtracks.
 
-use mote_db::Cx;
+use std::sync::Arc;
+
+use mote_base::{StableHash, StableHasher};
+use mote_db::{Cx, query};
 
 use crate::generics::generics_of;
 use crate::infer::{InferTable, VarKind};
-use crate::traits::{Predicate, assoc_info, conformance, impls_of, predicates_of};
+use crate::traits::{Predicate, assoc_info, conformance, head, impls_of, predicates_of};
 use crate::ty::{DefId, Ty, TyList};
 
 /// The deepest chain of goals one goal needs.
@@ -158,25 +161,21 @@ impl<'a, 'db> Solver<'a, 'db> {
             _ => return Err(Failure::Ambiguous),
         }
 
-        let mut fitting = Vec::new();
-        for &extend in &impls_of(self.cx, goal.trait_).0 {
-            let Some(header) = conformance(self.cx, extend) else {
-                continue;
-            };
-            let count = generics_of(self.cx, extend).params.len();
-            let snapshot = table.snapshot();
-            let open: Vec<Ty> = (0..count).map(|_| table.fresh(VarKind::Any)).collect();
-            let head = header.args.substitute(&open);
-            if unify_all(table, goal.args, head) {
-                fitting.push(extend);
-            }
-            table.rollback(snapshot);
-        }
-        let unknown = goal
-            .args
-            .as_slice()
-            .iter()
-            .any(|&t| matches!(table.resolve(t), Ty::Var(_)));
+        let args = TyList::new(
+            &goal
+                .args
+                .as_slice()
+                .iter()
+                .map(|&t| table.zonk(t))
+                .collect::<Vec<_>>(),
+        );
+        // What fits a goal with nothing open is the same wherever it is asked.
+        let fitting = if args.as_slice().iter().all(|&t| is_closed(t)) {
+            matching(self.cx, (goal.trait_, args)).0.clone()
+        } else {
+            fits(self.cx, table, goal.trait_, goal.args)
+        };
+        let unknown = args.as_slice().iter().any(|&t| matches!(t, Ty::Var(_)));
         match fitting[..] {
             [] => self
                 .built_in(table, goal)
@@ -285,6 +284,60 @@ impl<'a, 'db> Solver<'a, 'db> {
             }
         }
         Ok(())
+    }
+}
+
+/// Whether a type has no variable and no parameter of an enclosing item.
+fn is_closed(ty: Ty) -> bool {
+    match ty {
+        Ty::Var(_) | Ty::Param(_) | Ty::Error => false,
+        _ => ty
+            .arguments()
+            .is_none_or(|list| list.as_slice().iter().all(|&t| is_closed(t))),
+    }
+}
+
+/// The conformances whose header unifies with the goal's types.
+fn fits(cx: &Cx<'_>, table: &mut InferTable, trait_: DefId, args: TyList) -> Vec<DefId> {
+    let impls = impls_of(cx, trait_);
+    let of = args.as_slice().first().map(|&t| table.resolve(t));
+    // Only a known constructor narrows the search.
+    let blocks: Vec<DefId> = match of.and_then(head) {
+        Some(head) => impls.at(head).collect(),
+        None => impls.0.clone(),
+    };
+    let mut fitting = Vec::new();
+    for extend in blocks {
+        let Some(header) = conformance(cx, extend) else {
+            continue;
+        };
+        let count = generics_of(cx, extend).params.len();
+        let snapshot = table.snapshot();
+        let open: Vec<Ty> = (0..count).map(|_| table.fresh(VarKind::Any)).collect();
+        if unify_all(table, args, header.args.substitute(&open)) {
+            fitting.push(extend);
+        }
+        table.rollback(snapshot);
+    }
+    fitting
+}
+
+/// Conformances, as a cached answer.
+#[derive(PartialEq, Eq, Default)]
+pub struct Matches(Vec<DefId>);
+
+impl StableHash for Matches {
+    fn stable_hash(&self, hasher: &mut StableHasher) {
+        hasher.write_u64(self.0.len() as u64);
+        self.0.iter().for_each(|def| hasher.write_u32(def.index()));
+    }
+}
+
+query! {
+    /// The conformances that fit a goal with no variable and no parameter.
+    pub struct Matching as fn matching(cx, goal: (DefId, TyList)) -> Arc<Matches> {
+        let mut table = InferTable::new(u32::MAX);
+        Arc::new(Matches(fits(cx, &mut table, goal.0, goal.1)))
     }
 }
 

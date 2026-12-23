@@ -435,6 +435,8 @@ pub enum FaultKind {
     UnwrapNull,
     /// An index outside an array of this length; the operand is the index.
     IndexOutOfBounds(u32),
+    /// `print` could not write to standard output.
+    BrokenPipe,
 }
 
 /// A branch to a block, with one operand per parameter of the block.

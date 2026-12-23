@@ -33,6 +33,8 @@ pub use generics::{
     AdtInstance, Generics, GenericsOf, adt_instance, argument_names, generics_of, symbol_arguments,
     type_name,
 };
+/// The files of `std` built into the compiler, by path.
+pub use lang::SOURCES as STD_SOURCES;
 pub use modules::{PackageSources, module_tree, set_package};
 pub use sig::{AliasType, ItemSignature, alias_type, item_signature};
 pub use solve::normalize_concrete;
@@ -40,9 +42,14 @@ pub use ty::{DefId, Ty, TyList};
 pub use typecheck::{CheckedBody, InstanceBody, defaults_of, instance_body, typecheck_body};
 
 use defs::DefMapQuery;
-use package::PackageChecks;
+use package::{PackageChecks, StdChecks};
 use ty::DefKind;
 use typecheck::BodyDiagnostics;
+
+/// What is wrong with the declarations of `std`, which [`check`] leaves out.
+pub fn check_std(cx: &Cx<'_>, levels: LintLevels, deny_warnings: bool) -> Report {
+    cx.all_diagnostics(&[Root::new::<StdChecks>(())], levels, deny_warnings)
+}
 
 /// Every diagnostic of the package, from its files to its bodies.
 pub fn check(cx: &Cx<'_>, levels: LintLevels, deny_warnings: bool) -> Report {

@@ -291,6 +291,14 @@ fn unused_imports(cx: &Cx<'_>, map: &DefMap, extends: Vec<u32>) {
 }
 
 query! {
+    /// The checks over the declarations of `std`.
+    pub struct StdChecks as fn std_checks(cx, key: ()) -> () {
+        let () = key;
+        crate::coherence::check_std(cx, &def_map(cx, ()));
+    }
+}
+
+query! {
     /// The checks over every declaration and body together.
     pub struct PackageChecks as fn package_checks(cx, key: ()) -> () {
         let () = key;

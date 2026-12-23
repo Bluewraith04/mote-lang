@@ -10,7 +10,7 @@ use support::{
 };
 
 /// Programs that start and end.
-const PROGRAMS: [&str; 24] = [
+const PROGRAMS: [&str; 25] = [
     "hello",
     "structs",
     "enums",
@@ -34,6 +34,7 @@ const PROGRAMS: [&str; 24] = [
     "tuples",
     "arrays",
     "iteration",
+    "printing",
     "fault_index",
 ];
 
@@ -152,6 +153,49 @@ fn an_index_out_of_bounds_faults_the_same_on_the_three_back_ends() {
 fn iteration_gives_the_same_on_the_jit_the_executable_and_wasm() {
     let (jit, native, wasm) = on_all("iteration");
     assert_eq!(jit.stdout, "iteration ok\n", "{}", jit.stderr);
+    assert_eq!(jit, native);
+    assert_eq!(jit, wasm);
+}
+
+#[test]
+fn printing_gives_the_same_on_the_jit_the_executable_and_wasm() {
+    let (jit, native, wasm) = on_all("printing");
+    let expected = [
+        "0",
+        "-12345",
+        "-128",
+        "255",
+        "-9223372036854775808",
+        "18446744073709551615",
+        "true",
+        "é",
+        "€",
+        "😀",
+        "text",
+        "(1, -2)",
+        "42",
+        "'\\n'",
+        "5",
+        "null",
+        "Ok(1)",
+        "Err(false)",
+        "(1, true)",
+        "(1, 'a', 3)",
+        "[1, 2, 3]",
+        "[]",
+        "[(1, false), (2, true)]",
+        "true",
+        "false",
+        "true",
+        "missing",
+        "true",
+    ];
+    assert_eq!(
+        jit.stdout.lines().collect::<Vec<_>>(),
+        expected,
+        "{}",
+        jit.stderr
+    );
     assert_eq!(jit, native);
     assert_eq!(jit, wasm);
 }

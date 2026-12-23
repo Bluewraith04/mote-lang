@@ -20,30 +20,44 @@ use crate::traits::{
 use crate::ty::{DefId, DefKind, Ty, TyList};
 
 /// Reports what is wrong with traits, conformances and the bounds of items.
+///
+/// The declarations of `std` are the same in every package and are left to
+/// [`check_std`]; overlap is between any two conformances.
 pub(crate) fn check(cx: &Cx<'_>, map: &DefMap) {
     let mut diags = Vec::new();
-    for data in &map.defs {
-        alias_bounds(cx, map, data, &mut diags);
+    declarations(cx, map, false, &mut diags);
+    overlaps(cx, map, &mut diags);
+    emit_all(cx, diags);
+}
+
+/// Reports what is wrong with the declarations of `std`.
+pub(crate) fn check_std(cx: &Cx<'_>, map: &DefMap) {
+    let mut diags = Vec::new();
+    declarations(cx, map, true, &mut diags);
+    emit_all(cx, diags);
+}
+
+fn declarations(cx: &Cx<'_>, map: &DefMap, std: bool, diags: &mut Vec<Diag>) {
+    for data in map.defs.iter().filter(|d| map.is_std(d.module) == std) {
+        alias_bounds(cx, map, data, diags);
         // A default is checked whether or not an argument is ever omitted.
         for at in 0..generics_of(cx, data.def).params.len() {
             default_at(cx, data.def, at);
         }
         match data.kind {
-            DefKind::Trait => trait_item(cx, map, data, &mut diags),
-            DefKind::Extend => members(cx, map, data, &mut diags),
-            DefKind::Function => signature(cx, map, data, &mut diags),
-            DefKind::Struct | DefKind::Enum => fields(cx, map, data, &mut diags),
+            DefKind::Trait => trait_item(cx, map, data, diags),
+            DefKind::Extend => members(cx, map, data, diags),
+            DefKind::Function => signature(cx, map, data, diags),
+            DefKind::Struct | DefKind::Enum => fields(cx, map, data, diags),
             DefKind::Alias | DefKind::Const | DefKind::AssocType | DefKind::Module => {}
         }
         if matches!(
             data.kind,
             DefKind::Function | DefKind::Struct | DefKind::Enum | DefKind::Extend
         ) {
-            vacuous(cx, map, data, &mut diags);
+            vacuous(cx, map, data, diags);
         }
     }
-    overlaps(cx, map, &mut diags);
-    emit_all(cx, diags);
 }
 
 fn trait_item(cx: &Cx<'_>, map: &DefMap, data: &DefData, diags: &mut Vec<Diag>) {

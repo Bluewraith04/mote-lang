@@ -5,6 +5,16 @@ pub import pkg.cmp.Ord
 pub import pkg.cmp.Ordering
 pub import pkg.cmp.TotalOrd
 pub import pkg.convert.From
+pub import pkg.error.Error
+pub import pkg.error.ErrorKind
+pub import pkg.fmt.Debug
+pub import pkg.fmt.Display
+pub import pkg.fmt.FmtError
+pub import pkg.fmt.Formatter
+pub import pkg.fmt.print
+pub import pkg.fmt.println
+pub import pkg.hash.Hash
+pub import pkg.hash.Hasher
 pub import pkg.iter.IntoIter
 pub import pkg.iter.Iter
 pub import pkg.range.Range

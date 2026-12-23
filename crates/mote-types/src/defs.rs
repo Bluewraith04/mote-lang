@@ -9,7 +9,7 @@ use rustc_hash::FxHashMap;
 
 use crate::collect::collect;
 use crate::lang::Lang;
-use crate::ty::{DefId, DefKind, Ty};
+use crate::ty::{DefId, DefKind, IntTy, Ty};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub enum Vis {
@@ -36,6 +36,12 @@ pub enum Builtin {
     Write,
     /// `std.sys.exit`.
     Exit,
+    /// The count of the bytes of a text. Only `std` names this and the next two.
+    ByteLength,
+    /// Writes the low bytes of a word.
+    WritePacked,
+    /// Faults because standard output could not be written.
+    BrokenPipe,
 }
 
 impl Builtin {
@@ -43,6 +49,9 @@ impl Builtin {
         match self {
             Builtin::Write => "std.sys.write",
             Builtin::Exit => "std.sys.exit",
+            Builtin::ByteLength => "std.sys.byte_length",
+            Builtin::WritePacked => "std.sys.write_packed",
+            Builtin::BrokenPipe => "std.sys.broken_pipe",
         }
     }
 
@@ -50,13 +59,20 @@ impl Builtin {
         match self {
             Builtin::Write => &[("fd", Ty::INT), ("text", Ty::StrSlice)],
             Builtin::Exit => &[("code", Ty::INT)],
+            Builtin::ByteLength => &[("text", Ty::StrSlice)],
+            Builtin::WritePacked => &[
+                ("fd", Ty::INT),
+                ("bytes", Ty::Int(IntTy::U32)),
+                ("count", Ty::INT),
+            ],
+            Builtin::BrokenPipe => &[],
         }
     }
 
     pub fn ret(self) -> Ty {
         match self {
-            Builtin::Write => Ty::INT,
-            Builtin::Exit => Ty::Never,
+            Builtin::Write | Builtin::ByteLength | Builtin::WritePacked => Ty::INT,
+            Builtin::Exit | Builtin::BrokenPipe => Ty::Never,
         }
     }
 }
@@ -366,6 +382,9 @@ impl DefMap {
                     let builtin = match name.as_str() {
                         "write" => Builtin::Write,
                         "exit" => Builtin::Exit,
+                        "byte_length" if !of_std => Builtin::ByteLength,
+                        "write_packed" if !of_std => Builtin::WritePacked,
+                        "broken_pipe" if !of_std => Builtin::BrokenPipe,
                         _ => return Err(PathError::Unsupported),
                     };
                     return Ok(public(Entity::Builtin(builtin)));

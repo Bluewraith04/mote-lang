@@ -57,6 +57,7 @@ table!(
     FaultKind::DivideByZero => "divide_by_zero", FaultKind::RemainderByZero => "remainder_by_zero",
     FaultKind::ShiftOutOfRange => "shift_out_of_range",
     FaultKind::UnwrapNull => "unwrap_null",
+    FaultKind::BrokenPipe => "broken_pipe",
 );
 
 /// The text of a value of the table.

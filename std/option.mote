@@ -119,6 +119,37 @@ extend<T: Clone> Option<T>: Clone {
     }
 }
 
+/// The text of the value, or `null`.
+extend<T: Display> Option<T>: Display {
+    fn fmt(self, var f: Formatter) -> Result<Null, FmtError> {
+        match self {
+            Some(value) => value.fmt(var f),
+            None => f.write("null"),
+        }
+    }
+}
+
+extend<T: Debug> Option<T>: Debug {
+    fn fmt(self, var f: Formatter) -> Result<Null, FmtError> {
+        match self {
+            Some(value) => value.fmt(var f),
+            None => f.write("null"),
+        }
+    }
+}
+
+extend<T: Hash> Option<T>: Hash {
+    fn hash<H: Hasher>(self, var h: H) {
+        match self {
+            Some(value) => {
+                h.write_u8(1)
+                value.hash(var h)
+            }
+            None => h.write_u8(0),
+        }
+    }
+}
+
 extend<T> Option<T>: Default {
     fn default() -> T? {
         null

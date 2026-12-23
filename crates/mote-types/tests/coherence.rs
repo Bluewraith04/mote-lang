@@ -101,11 +101,11 @@ fn a_trait_of_this_package_is_given_to_any_type() {
 }
 
 #[test]
-fn a_trait_of_std_is_refused() {
+fn a_trait_of_std_is_given_only_to_a_type_of_this_package() {
     let cases = [
         ("extend Int: Display", "E3050"),
         ("extend<T> T: Display", "E3050"),
-        ("extend Point: Display", "E8775"),
+        ("extend Point: Display", "E3041"),
         ("extend Point: Copyable", "E3052"),
         ("extend Int: Send", "E3052"),
     ];

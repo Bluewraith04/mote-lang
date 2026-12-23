@@ -124,7 +124,11 @@ impl<'a, 'cx> Types<'a, 'cx> {
                 variants,
             } => Tag::Niche {
                 offset: niche.offset,
-                ty: scalar_type(niche.scalar),
+                // A tag is compared as an integer, a pointer one too.
+                ty: match scalar_type(niche.scalar) {
+                    Type::Ptr => f.pointer_int(),
+                    ty => ty,
+                },
                 untagged: *untagged,
                 marks: variants.iter().map(|v| v.tag).collect(),
             },

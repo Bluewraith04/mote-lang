@@ -27,6 +27,10 @@ impl KeyBuilder {
         hasher.write_bytes(kind.as_bytes());
         hasher.write_u32(FORMAT);
         hasher.write_bytes(env!("CARGO_PKG_VERSION").as_bytes());
+        // `std` is part of every program.
+        for (_, text) in mote_types::STD_SOURCES {
+            hasher.write_bytes(text.as_bytes());
+        }
         KeyBuilder(hasher)
     }
 

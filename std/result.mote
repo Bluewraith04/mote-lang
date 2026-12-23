@@ -57,6 +57,37 @@ extend<T: Eq, E: Eq> Result<T, E>: Eq {
     }
 }
 
+extend<T: Debug, E: Debug> Result<T, E>: Debug {
+    fn fmt(self, var f: Formatter) -> Result<Null, FmtError> {
+        match self {
+            Result.Ok(value) => {
+                f.write("Ok(")?
+                value.fmt(var f)?
+            }
+            Result.Err(error) => {
+                f.write("Err(")?
+                error.fmt(var f)?
+            }
+        }
+        f.write(")")
+    }
+}
+
+extend<T: Hash, E: Hash> Result<T, E>: Hash {
+    fn hash<H: Hasher>(self, var h: H) {
+        match self {
+            Result.Ok(value) => {
+                h.write_u8(0)
+                value.hash(var h)
+            }
+            Result.Err(error) => {
+                h.write_u8(1)
+                error.hash(var h)
+            }
+        }
+    }
+}
+
 extend<T: Clone, E: Clone> Result<T, E>: Clone {
     fn clone(self) -> Result<T, E> {
         match self {

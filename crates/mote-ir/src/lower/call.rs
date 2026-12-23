@@ -1,12 +1,15 @@
 //! Calls: arguments in the order of the parameters, defaults and built-ins.
 
+use mote_base::Span;
+use mote_types::Ty;
 use mote_types::body::{Callee, ExprId, ExprKind, TypedBody};
 use mote_types::defs::Builtin;
 use mote_types::sig::{Convention, SigKind};
+use mote_types::ty::IntTy;
 use mote_types::{defaults_of, instance_body, item_signature};
 
 use super::{Diverged, Lowered, Lowerer, instance_name};
-use crate::ir::{Callee as IrCallee, CalleeRef, Intrinsic, Op, Type, ValueId};
+use crate::ir::{Callee as IrCallee, CalleeRef, FaultKind, Intrinsic, Op, Type, ValueId};
 
 impl Lowerer<'_, '_> {
     pub(crate) fn lower_call(
@@ -25,7 +28,8 @@ impl Lowerer<'_, '_> {
                 for &(param, arg) in args {
                     values[param as usize] = self.lower_expr(arg)?;
                 }
-                self.builtin(builtin, &values)
+                let span = self.body.typed.expr(id).span;
+                self.builtin(builtin, &values, span)
             }
             Callee::Function(def, type_args) => {
                 let signature = item_signature(self.cx, def);
@@ -120,7 +124,7 @@ impl Lowerer<'_, '_> {
         }))
     }
 
-    fn builtin(&mut self, builtin: Builtin, values: &[Option<ValueId>]) -> Lowered {
+    fn builtin(&mut self, builtin: Builtin, values: &[Option<ValueId>], span: Span) -> Lowered {
         match builtin {
             Builtin::Write => {
                 let (Some(fd), Some(text)) = (values[0], values[1]) else {
@@ -136,6 +140,36 @@ impl Lowerer<'_, '_> {
                     None,
                 );
                 Ok(Some(result))
+            }
+            Builtin::ByteLength => {
+                let Some(text) = values[0] else {
+                    mote_base::ice!("the argument of byte_length has no value");
+                };
+                Ok(Some(self.slice_parts(text).0))
+            }
+            Builtin::WritePacked => {
+                let (Some(fd), Some(bytes), Some(count)) = (values[0], values[1], values[2]) else {
+                    mote_base::ice!("the arguments of write_packed have no value");
+                };
+                // Every target is little endian: the low byte is written first.
+                let ty = Ty::Int(IntTy::U32);
+                let slot = self.new_slot(ty);
+                self.store_to(slot, ty, bytes);
+                let result = self.b.emit1(
+                    Op::Call {
+                        callee: IrCallee::Intrinsic(Intrinsic::SysWrite),
+                        args: vec![fd, count, slot],
+                    },
+                    Type::I64,
+                    None,
+                );
+                Ok(Some(result))
+            }
+            Builtin::BrokenPipe => {
+                let loc = self.loc(span);
+                let block = self.fault_block(FaultKind::BrokenPipe, loc, &[]);
+                self.b.br(block, &[]);
+                Err(Diverged)
             }
             Builtin::Exit => {
                 let Some(code) = values[0] else {

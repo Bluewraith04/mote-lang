@@ -1,0 +1,114 @@
+struct Point {
+    x: Int,
+    y: Int
+}
+
+extend Point: Display {
+    fn fmt(self, var f: Formatter) -> Result<Null, FmtError> {
+        f.write("(")?
+        Display.fmt(self.x, var f)?
+        f.write(", ")?
+        Display.fmt(self.y, var f)?
+        f.write(")")
+    }
+}
+
+struct Summer {
+    total: UInt64
+}
+
+extend Summer: Hasher {
+    fn write_u8(var self, value: UInt8) {
+        self.total = self.total * 31 + value as UInt64
+    }
+
+    fn write_u16(var self, value: UInt16) {
+        self.total = self.total * 31 + value as UInt64
+    }
+
+    fn write_u32(var self, value: UInt32) {
+        self.total = self.total * 31 + value as UInt64
+    }
+
+    fn write_u64(var self, value: UInt64) {
+        self.total = self.total * 31 + value
+    }
+}
+
+struct Missing {}
+
+extend Missing: Display {
+    fn fmt(self, var f: Formatter) -> Result<Null, FmtError> {
+        f.write("missing")
+    }
+}
+
+extend Missing: Debug {
+    fn fmt(self, var f: Formatter) -> Result<Null, FmtError> {
+        f.write("Missing")
+    }
+}
+
+extend Missing: Error {}
+
+struct Shown<T> {
+    value: T
+}
+
+extend<T: Debug> Shown<T>: Display {
+    fn fmt(self, var f: Formatter) -> Result<Null, FmtError> {
+        self.value.fmt(var f)
+    }
+}
+
+fn show<T: Debug>(value: T) {
+    println(Shown { value: value })
+}
+
+fn hashed<T: Hash>(value: T) -> UInt64 {
+    var hasher = Summer { total: 0 }
+    value.hash(var hasher)
+    hasher.total
+}
+
+fn main() {
+    println(0)
+    println(-12345)
+    println(-128i8)
+    println(255u8)
+    println(-9223372036854775807 - 1)
+    println(18446744073709551615u64)
+    println(true)
+    println('é')
+    println('€')
+    println('😀')
+    let name: String = "text"
+    println(name)
+    print(Point { x: 1, y: -2 })
+    print('\n')
+
+    show(42)
+    show('\n')
+    let some: Int? = 5
+    let none: Int? = null
+    show(some)
+    show(none)
+    let good: Result<Int, Bool> = Result.Ok(1)
+    let bad: Result<Int, Bool> = Result.Err(false)
+    show(good)
+    show(bad)
+    show((1, true))
+    show((1, 'a', 3))
+    let list: [Int; 3] = [1, 2, 3]
+    show(list)
+    let empty: [Int; 0] = []
+    show(empty)
+    let nested: [(Int, Bool); 2] = [(1, false), (2, true)]
+    show(nested)
+
+    println(hashed(1) == hashed(1))
+    println(hashed((1, 2)) == hashed((2, 1)))
+    println(hashed(list) == hashed(list))
+    println(Missing {})
+    println(Missing {}.code() == null)
+}

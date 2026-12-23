@@ -1,0 +1,100 @@
+//! Hashing: a value feeds itself to a `Hasher`.
+
+/// What a value is fed to.
+pub trait Hasher {
+    fn write_u8(var self, value: UInt8)
+    fn write_u16(var self, value: UInt16)
+    fn write_u32(var self, value: UInt32)
+    fn write_u64(var self, value: UInt64)
+}
+
+/// Equal values feed a hasher the same.
+pub trait Hash: Eq {
+    fn hash<H: Hasher>(self, var h: H)
+}
+
+extend Int8: Hash {
+    fn hash<H: Hasher>(self, var h: H) {
+        h.write_u8(self as UInt8)
+    }
+}
+
+extend Int16: Hash {
+    fn hash<H: Hasher>(self, var h: H) {
+        h.write_u16(self as UInt16)
+    }
+}
+
+extend Int32: Hash {
+    fn hash<H: Hasher>(self, var h: H) {
+        h.write_u32(self as UInt32)
+    }
+}
+
+extend Int: Hash {
+    fn hash<H: Hasher>(self, var h: H) {
+        h.write_u64(self as UInt64)
+    }
+}
+
+extend Int128: Hash {
+    fn hash<H: Hasher>(self, var h: H) {
+        h.write_u64(self as UInt64)
+        h.write_u64((self >> 64) as UInt64)
+    }
+}
+
+extend ISize: Hash {
+    fn hash<H: Hasher>(self, var h: H) {
+        h.write_u64(self as UInt64)
+    }
+}
+
+extend UInt8: Hash {
+    fn hash<H: Hasher>(self, var h: H) {
+        h.write_u8(self)
+    }
+}
+
+extend UInt16: Hash {
+    fn hash<H: Hasher>(self, var h: H) {
+        h.write_u16(self)
+    }
+}
+
+extend UInt32: Hash {
+    fn hash<H: Hasher>(self, var h: H) {
+        h.write_u32(self)
+    }
+}
+
+extend UInt64: Hash {
+    fn hash<H: Hasher>(self, var h: H) {
+        h.write_u64(self)
+    }
+}
+
+extend UInt128: Hash {
+    fn hash<H: Hasher>(self, var h: H) {
+        h.write_u64(self as UInt64)
+        h.write_u64((self >> 64) as UInt64)
+    }
+}
+
+extend USize: Hash {
+    fn hash<H: Hasher>(self, var h: H) {
+        h.write_u64(self as UInt64)
+    }
+}
+
+extend Bool: Hash {
+    fn hash<H: Hasher>(self, var h: H) {
+        h.write_u8(if self { 1 } else { 0 })
+    }
+}
+
+extend Char: Hash {
+    fn hash<H: Hasher>(self, var h: H) {
+        h.write_u32(self as UInt32)
+    }
+}

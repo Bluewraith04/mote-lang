@@ -29,6 +29,7 @@ pub fn fault_message(kind: FaultKind, operand: u64) -> String {
             format!("shift out of range: shift amount {operand} out of range")
         }
         FaultKind::UnwrapNull => "unwrapped null".to_string(),
+        FaultKind::BrokenPipe => "explicit fault: broken pipe on stdout".to_string(),
         FaultKind::IndexOutOfBounds(length) => {
             let index = operand as i64;
             format!("index out of bounds: index {index} out of bounds for length {length}")
@@ -96,7 +97,8 @@ pub fn fault_record(site: &FaultSite) -> Vec<u8> {
 mod tests {
     use super::*;
 
-    const KINDS: [FaultKind; 11] = [
+    const KINDS: [FaultKind; 12] = [
+        FaultKind::BrokenPipe,
         FaultKind::IndexOutOfBounds(3),
         FaultKind::UnwrapNull,
         FaultKind::OverflowAdd,

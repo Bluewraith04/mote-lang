@@ -79,6 +79,28 @@ fn main() {
             "Default",
             &format!("fn default() -> Self {{\nTuple{arity}({defaults})\n}}\n"),
         );
+        let fields = (0..arity)
+            .map(|i| format!("self.{i}.fmt(var f)?\n"))
+            .collect::<Vec<_>>()
+            .join("f.write(\", \")?\n");
+        extend(
+            &mut out,
+            arity,
+            "Debug",
+            &format!(
+                "fn fmt(self, var f: Formatter) -> Result<Null, FmtError> {{\n\
+                 f.write(\"(\")?\n{fields}f.write(\")\")\n}}\n"
+            ),
+        );
+        let hashes: String = (0..arity)
+            .map(|i| format!("self.{i}.hash(var h)\n"))
+            .collect();
+        extend(
+            &mut out,
+            arity,
+            "Hash",
+            &format!("fn hash<H: Hasher>(self, var h: H) {{\n{hashes}}}\n"),
+        );
     }
     let folder = PathBuf::from(env::var("OUT_DIR").expect("set by cargo"));
     fs::write(folder.join("tuple.mote"), out).expect("the output folder is writable");

@@ -84,6 +84,31 @@ extend<T: Clone, N> Array<T, N>: Clone {
     }
 }
 
+extend<T: Debug, N> Array<T, N>: Debug {
+    fn fmt(self, var f: Formatter) -> Result<Null, FmtError> {
+        f.write("[")?
+        var at = 0
+        while at < self.len() {
+            if at > 0 {
+                f.write(", ")?
+            }
+            self[at].fmt(var f)?
+            at += 1
+        }
+        f.write("]")
+    }
+}
+
+extend<T: Hash, N> Array<T, N>: Hash {
+    fn hash<H: Hasher>(self, var h: H) {
+        var at = 0
+        while at < self.len() {
+            self[at].hash(var h)
+            at += 1
+        }
+    }
+}
+
 extend<T: Default, N> Array<T, N>: Default {
     fn default() -> Self {
         [T.default(); N]
