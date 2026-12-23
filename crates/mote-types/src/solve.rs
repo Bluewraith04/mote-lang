@@ -182,8 +182,16 @@ impl<'a, 'db> Solver<'a, 'db> {
                 .ok_or_else(|| Failure::Unmet(goal.clone())),
             [extend] => self.apply(table, goal, extend),
             _ if unknown => Err(Failure::Ambiguous),
-            // Overlapping blocks are reported where they are declared.
-            [first, ..] => self.apply(table, goal, first),
+            // Of two blocks that may both be declared, the one for every
+            // type never holds for a type that has a block of its own. Other
+            // overlaps are reported where they are declared.
+            [first, ..] => {
+                let own = fitting.iter().copied().find(|&extend| {
+                    conformance(self.cx, extend)
+                        .is_some_and(|c| !matches!(c.self_ty(), Ty::Param(_)))
+                });
+                self.apply(table, goal, own.unwrap_or(first))
+            }
         }
     }
 

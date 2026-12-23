@@ -15,7 +15,7 @@ use std::sync::Arc;
 use mote_base::{Code, Diag, Span, Target};
 use mote_db::Cx;
 use mote_types::body::{ExprId, ExprKind, LocalId, LoopId};
-use mote_types::comptime::Request;
+use mote_types::comptime::{CompileOp, Request};
 use mote_types::sig::{Convention, FnSig, SigKind};
 use mote_types::traits::conformance;
 use mote_types::ty::{DefId, DefKind};
@@ -109,6 +109,8 @@ pub enum Ref {
     Function(Instance),
     /// A named constant of this type.
     Constant(Instance, Ty),
+    /// An operation of the interpreter, on elements of this type.
+    Operation(CompileOp, Ty),
 }
 
 impl<'a, 'cx> Lowerer<'a, 'cx> {

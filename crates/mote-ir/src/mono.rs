@@ -4,7 +4,8 @@ use std::sync::Arc;
 
 use mote_base::{Code, Diag, Span, StableHash, StableHasher};
 use mote_db::{Cx, query};
-use mote_types::body::{Callee, ExprKind};
+use mote_types::body::{Callee, ExprKind, TypedBody};
+use mote_types::comptime::compile_op;
 use mote_types::entry::{MainForm, main_form, main_function};
 use mote_types::sig::declaration_site;
 use mote_types::ty::DefKind;
@@ -18,6 +19,9 @@ pub type Instance = (DefId, TyList);
 
 /// The most types one list of type arguments writes out.
 const MAX_ARGUMENT_SIZE: u32 = 4096;
+
+/// The most instances searched for what only compile time has.
+const MAX_SEARCH: usize = 4096;
 
 fn hash_instance((def, args): Instance, hasher: &mut StableHasher) {
     Ty::Adt(def, args).stable_hash(hasher);
@@ -59,11 +63,16 @@ query! {
         let map = def_map(cx, ());
         // A named constant is computed while compiling.
         let constant = |def| map.def(def).is_some_and(|d| d.kind == DefKind::Const);
-        let calls = body.typed.exprs.iter().filter_map(|expr| match expr.kind {
+        let staged = |at: usize| {
+            let at = at as u32;
+            body.typed.staged.iter().any(|&(from, to)| from <= at && at < to)
+        };
+        let run = body.typed.exprs.iter().enumerate().filter(|&(at, _)| !staged(at));
+        let calls = run.filter_map(|(_, expr)| match expr.kind {
             ExprKind::Call {
                 callee: Callee::Function(def, args),
                 ..
-            } if !constant(def) => Some(((def, args), expr.span)),
+            } if !constant(def) && compile_op(&map, def).is_none() => Some(((def, args), expr.span)),
             _ => None,
         });
         Arc::new(Callees(calls.filter(|&(callee, _)| seen.insert(callee)).collect()))
@@ -99,6 +108,12 @@ query! {
             .filter(|d| d.kind == DefKind::Function && !map.is_std(d.module))
             .filter(|d| generics_of(cx, d.def).params.is_empty())
             .map(|d| (d.def, TyList::EMPTY))
+            .collect();
+        // A function that only compile time code can run has no code of its
+        // own.
+        let roots: Vec<Instance> = roots
+            .into_iter()
+            .filter(|&root| main_function(&map) == Some(root.0) || !compile_only(cx, &map, root))
             .collect();
         let mut roots: Vec<Instance> = roots;
         // A `main` that returns a `Result` also needs what reports it.
@@ -172,4 +187,44 @@ fn report(cx: &Cx<'_>, map: &DefMap, stack: &[Frame], callee: Instance) {
     cx.diags(|sink| {
         diag.emit(sink);
     });
+}
+
+/// Whether an instance reaches an operation that only compile time has.
+fn compile_only(cx: &Cx<'_>, map: &DefMap, root: Instance) -> bool {
+    let mut seen = FxHashSet::default();
+    let mut open = vec![root];
+    while let Some(instance) = open.pop() {
+        cx.check_cancelled();
+        if !seen.insert(instance) {
+            continue;
+        }
+        // Instances that grow without end are reported by the walk that
+        // compiles them.
+        if seen.len() > MAX_SEARCH || instance.1.size() > MAX_ARGUMENT_SIZE {
+            return false;
+        }
+        let body = instance_body(cx, instance);
+        // Operations inside `comptime` run in any function.
+        if !only_computed_uses(map, &body.typed) {
+            return true;
+        }
+        open.extend(
+            instance_callees(cx, instance)
+                .0
+                .iter()
+                .map(|&(callee, _)| callee),
+        );
+    }
+    false
+}
+
+/// Whether every operation a body names is in code that only compile time
+/// runs.
+fn only_computed_uses(map: &DefMap, body: &TypedBody) -> bool {
+    body.exprs.iter().enumerate().all(|(at, expr)| {
+        let at = at as u32;
+        !matches!(expr.kind, ExprKind::Call { callee: Callee::Function(def, _), .. }
+            if compile_op(map, def).is_some())
+            || body.staged.iter().any(|&(from, to)| from <= at && at < to)
+    })
 }

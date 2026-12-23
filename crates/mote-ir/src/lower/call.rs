@@ -3,6 +3,7 @@
 use mote_base::Span;
 use mote_types::Ty;
 use mote_types::body::{Callee, ExprId, ExprKind, TypedBody};
+use mote_types::comptime::compile_op;
 use mote_types::defs::Builtin;
 use mote_types::sig::{Convention, SigKind};
 use mote_types::ty::{DefKind, IntTy};
@@ -84,7 +85,18 @@ impl Lowerer<'_, '_> {
                 let operands: Vec<ValueId> = values.into_iter().flatten().flatten().collect();
                 let map = self.map.clone();
                 let name = instance_name(self.cx, &map, def, type_args);
-                self.refer(name.clone(), Ref::Function((def, type_args)));
+                let to = match compile_op(&map, def) {
+                    Some(op) => {
+                        if self.refs.is_none() {
+                            self.unsupported(span, "`List` and `String` operations at run time");
+                            return Err(Diverged);
+                        }
+                        let element = type_args.as_slice().first().copied();
+                        Ref::Operation(op, element.unwrap_or(Ty::Char))
+                    }
+                    None => Ref::Function((def, type_args)),
+                };
+                self.refer(name.clone(), to);
                 let target = IrCallee::Direct(CalleeRef {
                     name,
                     sig: ir_sig.clone(),

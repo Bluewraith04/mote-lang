@@ -113,6 +113,17 @@ impl Loader for Functions<'_, '_> {
                 }
                 ir.function.clone().map(machine::Target::Function)
             }
+            Ref::Operation(op, element) => {
+                let codec = Codec {
+                    cx: self.cx,
+                    target: self.target,
+                };
+                Some(machine::Target::Operation {
+                    op,
+                    size: codec.layout(element)?.size,
+                    aggregate: matches!(element, Ty::Adt(..) | Ty::StrSlice),
+                })
+            }
             Ref::Constant(instance, ty) => match &const_value(self.cx, instance).0 {
                 Ok(value) => Some(machine::Target::Value(value.clone(), ty)),
                 Err(diags) => {

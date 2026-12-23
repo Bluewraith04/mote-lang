@@ -9,7 +9,7 @@ use mote_base::{Code, Diag, DiagSink, Diagnostic, Severity, Span, StableHash, St
 use mote_db::{Cx, Durability, Participant, Writer, input, query};
 
 use crate::body::{ExprId, ExprKind, TypedBody};
-use crate::defs::def_map;
+use crate::defs::{DefMap, def_map};
 use crate::sig::name_span;
 use crate::ty::{DefId, Ty, TyList};
 use crate::typecheck::{CheckedBody, instance_body};
@@ -203,7 +203,9 @@ pub fn is_static_type(cx: &Cx<'_>, ty: Ty) -> bool {
     match ty {
         Ty::Adt(def, args) => {
             let map = def_map(cx, ());
-            if map.std_item("list", "List") == Some(def) {
+            if map.std_item("list", "List") == Some(def)
+                || map.std_item("list", "Slice") == Some(def)
+            {
                 return false;
             }
             if map.array_def() == Some(def) {
@@ -340,4 +342,35 @@ pub fn broken(body: &CheckedBody) -> bool {
             .exprs
             .iter()
             .any(|e| e.ty == Ty::Error || matches!(e.kind, ExprKind::Error))
+}
+
+/// An operation of `List`, `Slice` or `String` that only the interpreter has.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CompileOp {
+    ListNew,
+    ListPush,
+    ListLen,
+    ListIndex,
+    StringNew,
+    StringPush,
+    StringPushStr,
+}
+
+/// The operation a function of `std` stands for.
+pub fn compile_op(map: &DefMap, def: DefId) -> Option<CompileOp> {
+    let data = map.def(def)?;
+    if !data.kind.has_body() || !map.is_std(data.module) {
+        return None;
+    }
+    let module = map.module_path(data.module);
+    Some(match (module.as_str(), data.name.as_str()) {
+        ("std.list", "new") => CompileOp::ListNew,
+        ("std.list", "push") => CompileOp::ListPush,
+        ("std.list", "len") => CompileOp::ListLen,
+        ("std.list", "index") => CompileOp::ListIndex,
+        ("std.text", "new") => CompileOp::StringNew,
+        ("std.text", "push") => CompileOp::StringPush,
+        ("std.text", "push_str") => CompileOp::StringPushStr,
+        _ => return None,
+    })
 }

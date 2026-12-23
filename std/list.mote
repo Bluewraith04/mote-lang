@@ -1,0 +1,126 @@
+//! Growable lists and views of them, which exist while the program is
+//! compiled.
+
+import pkg.ops.Index
+
+/// Values one after another. A copy is independent of the one it was made
+/// from.
+pub struct List<T> {
+    handle: USize
+}
+
+extend<T> List<T> {
+    /// A list without elements.
+    pub fn new() -> List<T> {
+        loop {}
+    }
+
+    /// Adds an element at the end.
+    pub fn push(var self, item: T) {
+        loop {}
+    }
+
+    pub fn len(self) -> Int {
+        loop {}
+    }
+
+    pub fn is_empty(self) -> Bool {
+        self.len() == 0
+    }
+}
+
+extend<T> List<T>: Index<Int> {
+    type Output = T
+
+    fn index(self, i: Int) -> T {
+        loop {}
+    }
+}
+
+/// The elements of a list, in order.
+pub struct ListIter<T> {
+    items: List<T>,
+    at: Int
+}
+
+extend<T> ListIter<T>: Iter {
+    type Item = T
+
+    fn next(var self) -> T? {
+        if self.at >= self.items.len() {
+            return null
+        }
+        let at = self.at
+        self.at += 1
+        self.items[at]
+    }
+}
+
+extend<T> List<T>: IntoIter {
+    type Item = T
+    type Iter = ListIter<T>
+
+    fn into_iter(own self) -> ListIter<T> {
+        ListIter { items: self, at: 0 }
+    }
+}
+
+/// Elements that another value holds.
+pub struct Slice<T> {
+    handle: USize
+}
+
+extend<T> Slice<T> {
+    pub fn len(self) -> Int {
+        loop {}
+    }
+
+    pub fn is_empty(self) -> Bool {
+        self.len() == 0
+    }
+}
+
+extend<T> Slice<T>: Index<Int> {
+    type Output = T
+
+    fn index(self, i: Int) -> T {
+        loop {}
+    }
+}
+
+/// The elements of a slice, in order.
+pub struct SliceIter<T> {
+    items: Slice<T>,
+    at: Int
+}
+
+extend<T> SliceIter<T>: Iter {
+    type Item = T
+
+    fn next(var self) -> T? {
+        if self.at >= self.items.len() {
+            return null
+        }
+        let at = self.at
+        self.at += 1
+        self.items[at]
+    }
+}
+
+extend<T> Slice<T>: IntoIter {
+    type Item = T
+    type Iter = SliceIter<T>
+
+    fn into_iter(own self) -> SliceIter<T> {
+        SliceIter { items: self, at: 0 }
+    }
+}
+
+/// Every value a walk gives.
+pub fn collect<I: IntoIter>(source: I) -> List<I.Item> {
+    var items: List<I.Item> = List.new()
+    for item in source {
+        items.push(item)
+    }
+    items
+}

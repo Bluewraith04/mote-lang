@@ -94,8 +94,12 @@ impl Checker<'_, '_> {
             return self.comptime_if(e, span, expected);
         }
         let outer = self.body.locals.len() as u32;
+        let first = self.body.exprs.len() as ExprId;
         self.stage();
         let value = self.expr(&inner, expected);
+        self.body
+            .staged
+            .push((first, self.body.exprs.len() as ExprId));
         self.stages.pop();
         let ty = self.ty_of(value);
         self.push(ty, span, ExprKind::Comptime { value, outer })
@@ -117,6 +121,7 @@ impl Checker<'_, '_> {
         };
         let outer = self.body.locals.len() as u32;
         self.stage();
+        let first = self.body.exprs.len() as ExprId;
         let condition = self.expr(&written, Some(Ty::Bool));
         let condition = self.coerce_as(
             condition,
@@ -126,6 +131,9 @@ impl Checker<'_, '_> {
             "not a `comptime` condition",
         );
         self.stages.pop();
+        self.body
+            .staged
+            .push((first, self.body.exprs.len() as ExprId));
         let at = self.body.expr(condition).span;
         let Some(value) = self.evaluate_now(condition, outer, at) else {
             return self.poison(span);
@@ -266,7 +274,12 @@ impl Checker<'_, '_> {
 
     /// Checks one copy of the body for each element of a sequence.
     fn comptime_for(&mut self, expr: &ast::ForExpr, span: Span) -> ExprId {
-        let Some((elements, item)) = self.sequence(expr, span) else {
+        let first = self.body.exprs.len() as ExprId;
+        let walked = self.sequence(expr, span);
+        self.body
+            .staged
+            .push((first, self.body.exprs.len() as ExprId));
+        let Some((elements, item)) = walked else {
             return self.poison(span);
         };
         let scope = self.scope.len();
@@ -383,21 +396,44 @@ impl Checker<'_, '_> {
             return Some((self.integers(int, first, last, inclusive), item));
         }
         self.stage();
-        let value = self.expr(&source, None);
+        let mut value = self.expr(&source, None);
         self.stages.pop();
         let ty = self.table.default_of(self.ty_of(value));
         if ty == Ty::Error {
             return None;
         }
         let item = match ty {
-            Ty::Adt(def, args) if self.map.array_def() == Some(def) => args.as_slice()[0],
+            Ty::Adt(def, args)
+                if self.map.array_def() == Some(def)
+                    || self.map.std_item("list", "List") == Some(def)
+                    || self.map.std_item("list", "Slice") == Some(def) =>
+            {
+                args.as_slice()[0]
+            }
+            // Anything else `for` walks is collected into a list first.
             _ => {
-                let at = self.body.expr(value).span;
-                self.unsupported(at, "`comptime for` over this type");
-                return None;
+                let walk = self.walk(value)?;
+                let item = self.item_of(&walk);
+                let item = self.table.default_of(item);
+                let (Some(collect), Some(list)) = (
+                    self.map.std_item("list", "collect"),
+                    self.map.std_item("list", "List"),
+                ) else {
+                    mote_base::ice!("`std.list` is missing");
+                };
+                let call = ExprKind::Call {
+                    callee: Callee::Function(collect, TyList::new(&[ty])),
+                    receiver: None,
+                    args: vec![(0, value)],
+                };
+                let of = Ty::Adt(list, TyList::new(&[item]));
+                value = self.push(of, span, call);
+                item
             }
         };
-        let ConstValue::Struct(elements) = self.evaluate_now(value, outer, span)? else {
+        let (ConstValue::Struct(elements) | ConstValue::List(elements)) =
+            self.evaluate_now(value, outer, span)?
+        else {
             return None;
         };
         Some((elements, item))

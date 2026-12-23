@@ -293,6 +293,9 @@ pub struct TypedBody {
     pub root: ExprId,
     /// The default of each parameter that has one, by position.
     pub defaults: Vec<(u32, ExprId)>,
+    /// Expressions that only compile time runs, from the first to the one
+    /// before the second.
+    pub staged: Vec<(ExprId, ExprId)>,
 }
 
 impl TypedBody {
