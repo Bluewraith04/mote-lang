@@ -1,0 +1,11 @@
+fn narrow<T>() -> Int {
+    comptime if @size_of<T>() == 1 {
+        1
+    } else {
+        @compile_error("wide")
+    }
+}
+
+fn main() {
+    let a = narrow<Int>()
+}

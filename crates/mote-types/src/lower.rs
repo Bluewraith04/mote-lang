@@ -198,10 +198,39 @@ impl TypeScope<'_, '_> {
         ));
     }
 
+    /// The value of the constant a type written as one name stands for.
+    fn named_constant(&mut self, written: &ast::Type) -> Option<Ty> {
+        let ast::Type::PathType(path) = written else {
+            return None;
+        };
+        let mut segments = path.segments();
+        let (Some(segment), None) = (segments.next(), segments.next()) else {
+            return None;
+        };
+        let name = segment_name(self.file, &segment)?;
+        if segment.generic_args().is_some() || self.params.iter().any(|p| p.name == name) {
+            return None;
+        }
+        let binding = self.map.resolve(self.module, &[name], &mut |_| {}).ok()?;
+        let Entity::Def(def) = binding.entity else {
+            return None;
+        };
+        if self.map.def(def)?.kind != DefKind::Const {
+            return None;
+        }
+        self.used.extend(binding.import);
+        Some(
+            self.constant_value(def, node_span(self.file, written.syntax()))
+                .0,
+        )
+    }
+
     /// The type written as one argument of a list.
     pub fn argument(&mut self, arg: &GenericArg) -> Ty {
         let span = node_span(self.file, arg.syntax());
         match arg.ty() {
+            // A bare name of a constant is a constant argument.
+            Some(written) if let Some(value) = self.named_constant(&written) => value,
             Some(written) => {
                 let ty = mote_base::stack_guard(|| self.lower(&written));
                 if ty == Ty::StrSlice {

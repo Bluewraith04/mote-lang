@@ -309,7 +309,14 @@ impl Checker<'_, '_> {
             return self.poison(span);
         };
         let own = self.written(call.generic_args());
-        match self.resolve_value(&receiver) {
+        // A method of a constant is called on its value.
+        let resolved = match self.resolve_value(&receiver) {
+            Resolved::Entity(Entity::Def(def), ..) if self.kind_of(def) == Some(DefKind::Const) => {
+                Resolved::Value
+            }
+            found => found,
+        };
+        match resolved {
             Resolved::Entity(entity, _, _, written) => {
                 let (entity, mut written) = self.member_written(entity, written, name, name_span);
                 written.own = own;

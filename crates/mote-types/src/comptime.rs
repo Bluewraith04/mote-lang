@@ -125,6 +125,15 @@ impl StableHash for Evaluated {
 }
 
 query! {
+    /// Where a declaration starts, which an edit elsewhere in its file keeps.
+    pub struct DeclaredAt as fn declared_at(cx, def: DefId) -> Option<Span> {
+        let map = def_map(cx, ());
+        let site = crate::sig::declaration_site(cx, &map, def);
+        site.map(|(file, offset)| Span::new(file, offset, offset))
+    }
+}
+
+query! {
     /// The value of a constant at its type arguments. An empty list of
     /// errors stands for errors already reported in its body.
     pub struct ConstValueOf as fn const_value(cx, key: (DefId, TyList)) -> Arc<Evaluated>,
@@ -136,11 +145,7 @@ query! {
         if failed {
             return Arc::new(Evaluated(Err(Vec::new())));
         }
-        let map = def_map(cx, ());
-        let base = crate::sig::declaration_site(cx, &map, def).map_or(
-            mote_base::DUMMY_SPAN,
-            |(file, offset)| Span::new(file, offset, offset),
-        );
+        let base = declared_at(cx, def).unwrap_or(mote_base::DUMMY_SPAN);
         let request = Request {
             def,
             args,

@@ -15,7 +15,7 @@ use crate::report::{error, first_token, node_span, unsupported};
 use crate::sig::item_signature;
 use crate::traits::segment_name;
 use crate::ty::DefKind;
-use crate::ty::{ConstOp, Ty, TyList};
+use crate::ty::{ConstOp, DefId, Ty, TyList};
 
 /// Whether a generic argument is a constant and not a type.
 pub(crate) fn is_constant(params: &[GenericParam], arg: Ty) -> bool {
@@ -152,14 +152,21 @@ impl TypeScope<'_, '_> {
             return None;
         }
         self.used.extend(binding.import);
-        let ty = item_signature(self.cx, def).as_fn()?.ret;
+        Some(self.constant_value(def, span))
+    }
+
+    /// A named constant as a constant argument, with its type.
+    pub(crate) fn constant_value(&mut self, def: DefId, span: Span) -> (Ty, Ty) {
+        let ty = item_signature(self.cx, def)
+            .as_fn()
+            .map_or(Ty::Error, |signature| signature.ret);
         let value = const_value(self.cx, (def, TyList::EMPTY));
         let value = match &value.0 {
             Ok(ConstValue::Int(v)) => u64::try_from(*v).ok(),
             Ok(ConstValue::Bool(b)) => Some(u64::from(*b)),
             Ok(ConstValue::Char(c)) => Some(u64::from(u32::from(*c))),
             // The constant reports what is wrong with it.
-            Err(_) => return Some((Ty::Error, ty)),
+            Err(_) => return (Ty::Error, ty),
             _ => None,
         };
         let Some(value) = value else {
@@ -170,9 +177,9 @@ impl TypeScope<'_, '_> {
                 "A constant argument is an integer, a `Bool` or a `Char`.",
                 "name a constant of one of those types",
             ));
-            return Some((Ty::Error, ty));
+            return (Ty::Error, ty);
         };
-        Some((Ty::Len(value), ty))
+        (Ty::Len(value), ty)
     }
 
     fn constant_binary(&mut self, binary: &ast::BinaryExpr, wanted: Ty) -> Option<(Ty, Ty)> {

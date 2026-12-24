@@ -1,0 +1,166 @@
+//! Compile time evaluation: faults, limits, staged code, `@when` and the
+//! built-ins.
+
+mod support;
+
+use mote_db::Limits;
+
+fn codes(text: &str, limits: Limits) -> Vec<String> {
+    let files = vec![("main.mote".to_string(), text.to_string())];
+    let found = support::check_with(&files, limits);
+    found.into_iter().map(|(_, _, code)| code).collect()
+}
+
+/// The codes of a package with this text, under the default limits.
+fn check(text: &str) -> Vec<String> {
+    codes(text, Limits::default())
+}
+
+#[track_caller]
+fn passes(text: &str) {
+    let found = check(text);
+    assert!(found.is_empty(), "{found:?}\n{text}");
+}
+
+#[test]
+fn every_checked_operator_faults_while_compiling() {
+    for expression in [
+        "9223372036854775807 + 1",
+        "-9223372036854775807 - 2",
+        "4611686018427387904 * 2",
+        "1 / 0",
+        "1 % 0",
+        "1 << 64",
+        "1 >> 64",
+        "-(-9223372036854775807 - 1)",
+        "(-9223372036854775807 - 1) / -1",
+    ] {
+        let text = format!("const VALUE: Int = {expression}\nfn main() {{}}\n");
+        assert_eq!(check(&text), ["E6001"], "{expression}");
+    }
+}
+
+#[test]
+fn an_operand_that_is_not_evaluated_does_not_fault() {
+    passes(
+        "const A: Bool = false && 1 / 0 == 0\nconst B: Bool = true || 1 % 0 == 0\nfn main() {}\n",
+    );
+}
+
+#[test]
+fn a_constant_that_needs_itself_is_a_cycle() {
+    assert_eq!(check("const A: Int = A + 1\nfn main() {}\n"), ["E6010"]);
+}
+
+#[test]
+fn an_evaluation_stops_at_its_step_limit() {
+    let text = "fn spin() -> Int {\n    var i = 0\n    while i < 1000 {\n        i += 1\n    }\n    i\n}\n\
+                const VALUE: Int = spin()\nfn main() {}\n";
+    passes(text);
+    let limits = Limits {
+        comptime_steps: 100,
+        ..Limits::default()
+    };
+    assert_eq!(codes(text, limits), ["E6002"]);
+}
+
+#[test]
+fn an_evaluation_stops_at_its_memory_limit() {
+    let text = "fn size() -> Int {\n    let buffer: [UInt8; 4096] = [0; 4096]\n    buffer[0] as Int\n}\n\
+                const VALUE: Int = size()\nfn main() {}\n";
+    passes(text);
+    let limits = Limits {
+        comptime_memory: 1024,
+        ..Limits::default()
+    };
+    assert_eq!(codes(text, limits), ["E6003"]);
+}
+
+#[test]
+fn an_evaluation_stops_at_its_depth_limit() {
+    let text = "fn down(n: Int) -> Int {\n    if n == 0 { 0 } else { down(n - 1) }\n}\n\
+                const VALUE: Int = down(100)\nfn main() {}\n";
+    passes(text);
+    let limits = Limits {
+        comptime_depth: 10,
+        ..Limits::default()
+    };
+    assert_eq!(codes(text, limits), ["E6004"]);
+}
+
+#[test]
+fn a_loop_is_unrolled_at_most_as_often_as_the_limit_says() {
+    let text =
+        "fn main() {\n    var sum = 0\n    comptime for k in 0..20 {\n        sum += k\n    }\n}\n";
+    passes(text);
+    let limits = Limits {
+        comptime_unroll: 10,
+        ..Limits::default()
+    };
+    assert_eq!(codes(text, limits), ["E6005"]);
+}
+
+#[test]
+fn a_branch_that_is_not_selected_is_only_parsed() {
+    passes(
+        "fn main() {\n    let found: Int = comptime if 1 == 1 { 1 } else { nothing.here() }\n}\n",
+    );
+}
+
+#[test]
+fn a_dependent_branch_is_not_checked_without_an_instance_that_selects_it() {
+    let define = "fn pick<T>() -> Int {\n    comptime if @size_of<T>() == 1 {\n        1\n    } else {\n        \
+                  @compile_error(\"wide\")\n    }\n}\n";
+    passes(&format!(
+        "{define}fn main() {{\n    let a = pick<Int8>()\n}}\n"
+    ));
+}
+
+#[test]
+fn every_key_of_a_condition_is_known() {
+    passes(
+        "@when(os = \"linux\", arch = \"x86_64\", abi = \"gnu\", pointer_width = 64)\n\
+         fn a() {}\n\
+         @when(endian = \"little\", cpu = \"x86-64-v2\", profile = \"debug\")\n\
+         fn b() {}\n\
+         @when(@any(os = \"linux\", os = \"macos\"), @not(os = \"browser\"), @all(os = \"windows\"))\n\
+         fn c() {}\n\
+         @when(target = \"x86_64-linux-gnu\")\n\
+         fn d() {}\n\
+         fn main() {}\n",
+    );
+}
+
+#[test]
+fn a_part_that_a_condition_removes_is_not_resolved() {
+    passes(
+        "@when(@not(@any(os = \"linux\", os = \"windows\", os = \"macos\")))\n\
+         fn gone() -> Missing {}\n\
+         fn main() {\n    let found = 1\n}\n",
+    );
+}
+
+#[test]
+fn the_layout_built_ins_agree_with_the_layout_of_the_type() {
+    passes(
+        "struct Padded {\n    a: UInt8\n    b: UInt64\n}\n\
+         struct Flat {\n    a: UInt32\n    b: UInt32\n}\n\
+         enum Choice {\n    One\n    Two\n}\n\
+         const CHECKS: Bool = checks()\n\
+         fn checks() -> Bool {\n\
+         @compile_assert(@size_of<Int>() == 8, \"held\")\n\
+         @compile_assert(@align_of<Int32>() == 4, \"held\")\n\
+         @compile_assert(@size_of<Padded>() == 16, \"held\")\n\
+         @compile_assert(@has_padding<Padded>(), \"held\")\n\
+         @compile_assert(!@has_padding<Flat>(), \"held\")\n\
+         @compile_assert(@is_flat<Flat>(), \"held\")\n\
+         @compile_assert(@offset_of<Flat>(\"b\") == 4, \"held\")\n\
+         @compile_assert(@size_of<[UInt16; 3]>() == 6, \"held\")\n\
+         @compile_assert(@size_of<Choice>() == 4, \"held\")\n\
+         @compile_assert(@size_of<(Int8, Int8)>() == 2, \"held\")\n\
+         @compile_assert(@implements<Int, Ord>(), \"held\")\n\
+         @compile_assert(!@implements<Flat, Ord>(), \"held\")\n\
+         true\n}\n\
+         fn main() {}\n",
+    );
+}

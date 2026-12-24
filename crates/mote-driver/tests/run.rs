@@ -46,6 +46,11 @@ fn generics_give_the_expected_results() {
 }
 
 #[test]
+fn compile_time_code_gives_the_expected_results() {
+    passes("comptime", "comptime ok\n");
+}
+
+#[test]
 fn a_128_bit_integer_passes_through_a_call() {
     passes("wide_call", "wide call ok\n");
 }

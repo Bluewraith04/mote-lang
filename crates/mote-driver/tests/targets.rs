@@ -10,7 +10,8 @@ use support::{
 };
 
 /// Programs that start and end.
-const PROGRAMS: [&str; 28] = [
+const PROGRAMS: [&str; 29] = [
+    "comptime",
     "hello",
     "structs",
     "enums",
@@ -294,6 +295,16 @@ fn every_program_gives_the_same_on_the_jit_the_executable_and_wasm() {
         assert_eq!(jit, native, "{name}: the executable");
         assert_eq!(jit, wasm, "{name}: wasm");
     }
+}
+
+/// The program compares what it evaluates while compiling with what it
+/// computes while running.
+#[test]
+fn compile_time_and_run_time_give_the_same_results_on_the_three_back_ends() {
+    let (jit, native, wasm) = on_all("comptime");
+    assert_eq!(jit.stdout, "comptime ok\n", "{}", jit.stderr);
+    assert_eq!(jit, native);
+    assert_eq!(jit, wasm);
 }
 
 #[test]

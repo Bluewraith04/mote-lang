@@ -130,6 +130,42 @@ fn check_reports_errors_with_status_one() {
 }
 
 #[test]
+fn an_instance_that_a_dependent_branch_refuses_is_reported() {
+    let ran = run(
+        "cli-check-instance",
+        &["check", text(&program("error_instance"))],
+    );
+    assert_eq!(ran.status, Some(1));
+    assert!(ran.stderr.contains("error[E6060]: wide"), "{}", ran.stderr);
+}
+
+#[test]
+fn a_step_limit_that_is_too_low_is_reported() {
+    let file = text(&program("comptime")).to_string();
+    let ran = run("cli-steps", &["check", "--comptime-steps=10", &file]);
+    assert_eq!(ran.status, Some(1));
+    assert!(ran.stderr.contains("error[E6002]"), "{}", ran.stderr);
+}
+
+#[test]
+fn every_target_reports_what_it_finds_once() {
+    let file = text(&program("error_type")).to_string();
+    let ran = run("cli-all-targets", &["check", "--all-targets", &file]);
+    assert_eq!(ran.status, Some(1));
+    assert_eq!(
+        ran.stderr.matches("for the target").count(),
+        1,
+        "{}",
+        ran.stderr
+    );
+    refused(
+        "cli-both-targets",
+        &["check", "--all-targets", "--target=host", &file],
+        "E8771",
+    );
+}
+
+#[test]
 fn check_of_a_clean_program_prints_nothing() {
     let ran = run("cli-check-clean", &["check", text(&program("hello"))]);
     assert_eq!(ran.status, Some(0));
