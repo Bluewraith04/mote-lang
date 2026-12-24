@@ -140,6 +140,16 @@ fn an_instance_that_a_dependent_branch_refuses_is_reported() {
 }
 
 #[test]
+fn a_length_that_an_instance_cannot_compute_is_reported() {
+    let ran = run(
+        "cli-check-length",
+        &["check", text(&program("error_length"))],
+    );
+    assert_eq!(ran.status, Some(1));
+    assert!(ran.stderr.contains("error[E2054]"), "{}", ran.stderr);
+}
+
+#[test]
 fn a_step_limit_that_is_too_low_is_reported() {
     let file = text(&program("comptime")).to_string();
     let ran = run("cli-steps", &["check", "--comptime-steps=10", &file]);

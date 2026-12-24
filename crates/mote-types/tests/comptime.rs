@@ -178,3 +178,56 @@ fn a_condition_on_const_parameters_outside_a_function_is_refused() {
         );
     }
 }
+
+#[test]
+fn a_condition_that_is_not_arithmetic_is_computed_in_a_length() {
+    passes(
+        "const SIDE: Int = 3\nfn main() {\n    let a: [Int; if SIDE > 2 { 2 } else { 1 }] = [1, 2]\n}\n",
+    );
+}
+
+#[test]
+fn a_length_without_a_value_is_reported() {
+    let define = "struct S<const N: USize> {\n    a: [Int; N - 1]\n}\n";
+    assert_eq!(
+        check(&format!("{define}fn f(s: S<0>) {{}}\nfn main() {{}}\n")),
+        ["E2054"]
+    );
+}
+
+#[test]
+fn a_type_that_needs_its_own_size_is_a_cycle() {
+    for text in [
+        "struct S {\n    a: [Int; @size_of<S>()]\n}\n",
+        "const SIZE: USize = @size_of<S>()\nstruct S {\n    a: [Int; SIZE]\n}\n",
+        "fn size() -> [Int; size()] {\n    []\n}\n",
+    ] {
+        let found = check(&format!("{text}fn main() {{}}\n"));
+        assert!(
+            found.iter().any(|c| c == "E6010" || c == "E6011"),
+            "{found:?}\n{text}"
+        );
+    }
+}
+
+#[test]
+fn a_constant_argument_has_the_type_of_its_parameter() {
+    let define = "struct S<const N: USize> {}\nstruct I<const N: Int8> {}\nfn flag() -> Bool {\n    true\n}\n\
+                  const SIGNED: Int = 4\n";
+    let with = |ty: &str| check(&format!("{define}fn f(x: {ty}) {{}}\nfn main() {{}}\n"));
+    for (ty, code) in [
+        ("S<true>", "E2001"),
+        ("S<{ flag() }>", "E2001"),
+        ("S<SIGNED>", "E2001"),
+        ("S<-1>", "E2054"),
+        ("I<128>", "E2054"),
+    ] {
+        assert_eq!(with(ty), [code], "{ty}");
+    }
+    for ty in ["S<3>", "S<{ 1 + 2 }>", "I<-1>", "I<{ 1 - 2 }>"] {
+        assert!(with(ty).is_empty(), "{ty}: {:?}", with(ty));
+    }
+    passes(&format!(
+        "{define}fn same(x: I<-1>) -> I<{{ 1 - 2 }}> {{\n    x\n}}\nfn main() {{}}\n"
+    ));
+}

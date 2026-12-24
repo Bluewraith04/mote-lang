@@ -5,7 +5,7 @@ use mote_syntax::ast::{self, AstNode};
 
 use super::Checker;
 use super::method::Member;
-use crate::constexpr::same_kind;
+use crate::constexpr::fit;
 use crate::defs::{Entity, PathError, nearest};
 use crate::generics::{Generics, default_at, generics_of, headers_unify, is_specialised};
 use crate::infer::VarKind;
@@ -42,6 +42,7 @@ impl Checker<'_, '_> {
             module: self.module,
             file: self.file,
             context: Some(self.def),
+            owner: Some(self.def),
             self_ty: self.generics.self_ty,
             params: &self.generics.params,
             used: &mut self.used,
@@ -81,6 +82,7 @@ impl Checker<'_, '_> {
                     module: self.module,
                     file: self.file,
                     context: Some(self.def),
+                    owner: Some(self.def),
                     self_ty: self.generics.self_ty,
                     params: &self.generics.params,
                     used: &mut self.used,
@@ -136,9 +138,9 @@ impl Checker<'_, '_> {
             return args;
         }
         for ((&arg, &given), param) in args[from..].iter().zip(written).zip(own) {
-            match same_kind(param, &self.generics.params, given, span) {
-                Some(diag) => self.diags.push(diag),
-                None => {
+            match fit(param, &self.generics.params, given, span) {
+                Err(diag) => self.diags.push(*diag),
+                Ok(given) => {
                     self.table.unify(arg, given);
                 }
             }
@@ -458,13 +460,14 @@ impl Checker<'_, '_> {
             module: self.module,
             file: self.file,
             context: Some(self.def),
+            owner: Some(self.def),
             self_ty: self.generics.self_ty,
             params: &self.generics.params,
             used: &mut self.used,
             diags: &mut self.diags,
             projecting: 0,
         }
-        .constant_expr(written, Ty::Int(IntTy::USize))
+        .constant_expr(written, Some(Ty::Int(IntTy::USize)))
         .0;
         self.replaced(length)
     }

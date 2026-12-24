@@ -62,7 +62,7 @@ impl Codec<'_, '_> {
                 let map = def_map(self.cx, ());
                 let of = args.as_slice();
                 if map.array_def() == Some(def)
-                    && let [element, Ty::Len(length)] = *of
+                    && let [element, Ty::Len(length, _)] = *of
                 {
                     return Shape::Array(element, length);
                 }

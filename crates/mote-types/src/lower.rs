@@ -6,7 +6,7 @@ use mote_syntax::ast::{self, *};
 use mote_syntax::{SyntaxKind, SyntaxNode};
 
 use crate::collect::name_ref;
-use crate::constexpr::same_kind;
+use crate::constexpr::fit;
 use crate::defs::{DefMap, Entity, PathError};
 use crate::generics::{GenericParam, default_at, generics_of, inherent_args};
 use crate::report::{error, first_token, node_span, unsupported};
@@ -15,6 +15,7 @@ use crate::traits::{
     Predicate, Subject, assoc_info, elaborate, scopes_of, segment_name, trait_member,
     written_bounds,
 };
+use crate::ty::ConstType;
 use crate::ty::{DefId, DefKind, IntTy, Ty, TyList};
 
 /// What is written as the length of an array.
@@ -55,6 +56,8 @@ pub struct TypeScope<'a, 'db> {
     pub file: FileId,
     /// The definition whose bounds give associated types their meaning.
     pub context: Option<DefId>,
+    /// The item the type is written in.
+    pub owner: Option<DefId>,
     /// The type of `Self`, inside a type or an `extend` block.
     pub self_ty: Option<Ty>,
     /// The type parameters in scope.
@@ -96,7 +99,7 @@ impl TypeScope<'_, '_> {
         };
         let span = node_span(self.file, written.syntax());
         let length = match array_length(&written) {
-            Length::Known(length) => Ty::Len(length),
+            Length::Known(length) => Ty::Len(length, ConstType::LENGTH),
             Length::Invalid => {
                 self.diags.push(error(
                     Code::E2054,
@@ -112,11 +115,11 @@ impl TypeScope<'_, '_> {
                 return Ty::Error;
             }
             Length::Other => {
-                let (length, ty) = self.constant_expr(&written, Ty::Int(IntTy::USize));
+                let (length, ty) = self.constant_expr(&written, Some(Ty::Int(IntTy::USize)));
                 if length == Ty::Error {
                     return Ty::Error;
                 }
-                if ty != Ty::Int(IntTy::USize) && !matches!(length, Ty::Len(_)) {
+                if ty != Ty::Int(IntTy::USize) && !matches!(length, Ty::Len(..)) {
                     self.not_a_length(span);
                     return Ty::Error;
                 }
@@ -256,9 +259,11 @@ impl TypeScope<'_, '_> {
                         let negated = value
                             .and_then(|v| first_token(v.syntax()))
                             .is_some_and(|t| t.text() == "-");
-                        let found = self.constant_expr(&written, Ty::Int(IntTy::USize)).0;
+                        let found = self.constant_expr(&written, None).0;
                         match (negated, found) {
-                            (true, Ty::Len(bits)) => Ty::Len(bits.wrapping_neg()),
+                            (true, Ty::Len(bits, ConstType::Literal { .. })) => {
+                                Ty::Len(bits.wrapping_neg(), ConstType::Literal { negated: true })
+                            }
                             _ => found,
                         }
                     }
@@ -302,13 +307,16 @@ impl TypeScope<'_, '_> {
             self.wrong_count(span, name.as_str(), takes, written.len());
             return None;
         }
-        for (param, &arg) in generics.params.iter().zip(&written) {
-            if let Some(diag) = same_kind(param, self.params, arg, span) {
-                self.diags.push(diag);
-                return None;
+        let mut args = written;
+        for (param, arg) in generics.params.iter().zip(&mut args) {
+            match fit(param, self.params, *arg, span) {
+                Ok(fitted) => *arg = fitted,
+                Err(diag) => {
+                    self.diags.push(*diag);
+                    return None;
+                }
             }
         }
-        let mut args = written;
         for at in args.len()..total {
             args.push(default_at(self.cx, def, at).substitute(&args));
         }
@@ -693,6 +701,16 @@ impl TypeScope<'_, '_> {
             };
             self.wrong_count(span, name.as_str(), takes, written.len());
             return None;
+        }
+        let mut written = written;
+        for (param, arg) in params.iter().zip(&mut written) {
+            match fit(param, self.params, *arg, span) {
+                Ok(fitted) => *arg = fitted,
+                Err(diag) => {
+                    self.diags.push(*diag);
+                    return None;
+                }
+            }
         }
         let mut args = vec![subject];
         args.extend(&written);

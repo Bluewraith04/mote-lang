@@ -5,6 +5,7 @@ use mote_base::{Code, Diag, Span, Symbol};
 use mote_db::Cx;
 use mote_syntax::ast::{self, AstNode, HasBody};
 
+use crate::constcode::{has_no_value, no_value};
 use crate::defs::{DefData, DefMap, Entity};
 use crate::generics::{default_at, generics_of, mentions};
 use crate::infer::{InferTable, VarKind};
@@ -120,6 +121,7 @@ fn alias_bounds(cx: &Cx<'_>, map: &DefMap, data: &DefData, diags: &mut Vec<Diag>
             module: data.module,
             file,
             context: Some(data.def),
+            owner: Some(data.def),
             self_ty: generics.self_ty,
             params: &generics.params,
             used: &mut used,
@@ -567,6 +569,11 @@ struct WellFormed<'a, 'db> {
 
 impl WellFormed<'_, '_> {
     fn check(&self, ty: Ty, span: Span, diags: &mut Vec<Diag>) {
+        if has_no_value(self.cx, ty) {
+            let name = shown(self.map, self.cx, self.def, ty);
+            diags.push(no_value(&format!("`{name}`"), span));
+            return;
+        }
         let Some(list) = ty.arguments() else {
             return;
         };

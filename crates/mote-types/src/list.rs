@@ -18,6 +18,7 @@ struct Data {
     depth: u32,
     has_vars: bool,
     has_params: bool,
+    /// Whether a type in it is a projection or code, which normalizing changes.
     has_projections: bool,
 }
 
@@ -49,7 +50,7 @@ impl TyList {
                 Ty::Param(_) => has_params = true,
                 _ => {}
             }
-            has_projections |= matches!(ty, Ty::Proj(..));
+            has_projections |= matches!(ty, Ty::Proj(..) | Ty::Code(..));
             if let Some(TyList(Some(inner))) = ty.arguments() {
                 size = size.saturating_add(inner.size);
                 depth = depth.max(inner.depth);

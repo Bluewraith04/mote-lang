@@ -3,6 +3,7 @@
 use mote_base::{Code, Span};
 
 use super::Checker;
+use crate::constcode::{has_no_value, no_value};
 use crate::generics::generics_of;
 use crate::infer::VarKind;
 use crate::solve::{Failure, Solver};
@@ -34,7 +35,7 @@ impl Checker<'_, '_> {
         let Some(list) = ty.arguments() else {
             return ty;
         };
-        if !matches!(ty, Ty::Proj(..)) && !list.has_projections() {
+        if !matches!(ty, Ty::Proj(..) | Ty::Code(..)) && !list.has_projections() {
             return ty;
         }
         let types: Vec<Ty> = list
@@ -43,9 +44,12 @@ impl Checker<'_, '_> {
             .map(|&t| mote_base::stack_guard(|| self.defer(t, span)))
             .collect();
         let ty = ty.with_arguments(TyList::new(&types));
-        if let Ty::Proj(_, args) = ty
-            && self.unknown_self(args)
-        {
+        let waits = match ty {
+            Ty::Proj(_, args) => self.unknown_self(args),
+            Ty::Code(_, args) => args.has_vars(),
+            _ => false,
+        };
+        if waits {
             let var = self.table.fresh(VarKind::Any);
             self.oblige(Goal::Project(ty, var), span, false);
             return var;
@@ -82,6 +86,15 @@ impl Checker<'_, '_> {
 
     /// Requires the bounds of every struct and enum in a type.
     pub(super) fn require_well_formed(&mut self, ty: Ty, span: Span) {
+        if has_no_value(self.cx, ty) {
+            let name = self.name_of_ty(ty);
+            self.diags.push(no_value(&format!("`{name}`"), span));
+            return;
+        }
+        self.require_bounds(ty, span);
+    }
+
+    fn require_bounds(&mut self, ty: Ty, span: Span) {
         let Some(list) = ty.arguments() else {
             return;
         };
@@ -89,7 +102,7 @@ impl Checker<'_, '_> {
             self.register(def, args.as_slice(), span);
         }
         for &inner in list.as_slice() {
-            mote_base::stack_guard(|| self.require_well_formed(inner, span));
+            mote_base::stack_guard(|| self.require_bounds(inner, span));
         }
     }
 
@@ -124,6 +137,11 @@ impl Checker<'_, '_> {
                 let found = solver.normalize(&mut self.table, projection);
                 if let Ty::Proj(_, args) = found
                     && self.unknown_self(args)
+                {
+                    return false;
+                }
+                if let Ty::Code(_, args) = found
+                    && args.has_vars()
                 {
                     return false;
                 }

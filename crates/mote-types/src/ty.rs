@@ -3,6 +3,7 @@
 use mote_base::{Id, StableHash, StableHasher, Symbol};
 
 use crate::body::BinaryOp;
+use crate::constcode::ConstCode;
 
 pub use crate::list::TyList;
 
@@ -178,6 +179,54 @@ impl ConstOp {
     }
 }
 
+/// The type of the value of a constant argument.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum ConstType {
+    Int(IntTy),
+    Bool,
+    Char,
+    /// An integer literal that no parameter has typed.
+    Literal {
+        negated: bool,
+    },
+}
+
+impl ConstType {
+    /// The type of an array length.
+    pub const LENGTH: ConstType = ConstType::Int(IntTy::USize);
+
+    pub fn of(ty: Ty) -> Option<ConstType> {
+        match ty {
+            Ty::Int(int) => Some(ConstType::Int(int)),
+            Ty::Bool => Some(ConstType::Bool),
+            Ty::Char => Some(ConstType::Char),
+            _ => None,
+        }
+    }
+
+    pub fn ty(self) -> Option<Ty> {
+        match self {
+            ConstType::Int(int) => Some(Ty::Int(int)),
+            ConstType::Bool => Some(Ty::Bool),
+            ConstType::Char => Some(Ty::Char),
+            ConstType::Literal { .. } => None,
+        }
+    }
+}
+
+impl StableHash for ConstType {
+    fn stable_hash(&self, hasher: &mut StableHasher) {
+        let (tag, extra) = match *self {
+            ConstType::Int(int) => (0, int as u8),
+            ConstType::Bool => (1, 0),
+            ConstType::Char => (2, 0),
+            ConstType::Literal { negated } => (3, u8::from(negated)),
+        };
+        hasher.write_u8(tag);
+        hasher.write_u8(extra);
+    }
+}
+
 /// A type. `Var` occurs only while a body is checked.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Ty {
@@ -199,9 +248,12 @@ pub enum Ty {
     Var(u32),
     /// The value of a constant argument, the bits of an integer, `Bool` or
     /// `Char`.
-    Len(u64),
+    Len(u64, ConstType),
     /// An operation on constant arguments that names a parameter.
     Expr(ConstOp, TyList),
+    /// Any other constant expression that names a parameter, at the arguments
+    /// of the item it is written in.
+    Code(ConstCode, TyList),
     /// Stands for a type that was reported; it matches every type.
     Error,
 }
@@ -220,8 +272,8 @@ impl Ty {
     pub fn constant(op: ConstOp, args: TyList) -> Ty {
         match *args.as_slice() {
             _ if args.as_slice().contains(&Ty::Error) => Ty::Error,
-            [Ty::Len(a), Ty::Len(b)] => match op.apply(a, b) {
-                Some(value) => Ty::Len(value),
+            [Ty::Len(a, _), Ty::Len(b, _)] => match op.apply(a, b) {
+                Some(value) => Ty::Len(value, ConstType::Int(op.int)),
                 None => Ty::Expr(op, args),
             },
             [a, b]
@@ -240,6 +292,7 @@ impl Ty {
             Ty::Adt(def, list) => Ty::Adt(def, list.substitute(args)),
             Ty::Proj(def, list) => Ty::Proj(def, list.substitute(args)),
             Ty::Expr(op, list) => Ty::constant(op, list.substitute(args)),
+            Ty::Code(code, list) => Ty::Code(code, list.substitute(args)),
             other => other,
         }
     }
@@ -260,8 +313,9 @@ impl Ty {
             | Ty::Param(_)
             | Ty::Proj(..)
             | Ty::Var(_)
-            | Ty::Len(_)
+            | Ty::Len(..)
             | Ty::Expr(..)
+            | Ty::Code(..)
             | Ty::Error => {
                 return None;
             }
@@ -271,7 +325,9 @@ impl Ty {
     /// The arguments of a struct, enum or projection.
     pub fn arguments(self) -> Option<TyList> {
         match self {
-            Ty::Adt(_, list) | Ty::Proj(_, list) | Ty::Expr(_, list) => Some(list),
+            Ty::Adt(_, list) | Ty::Proj(_, list) | Ty::Expr(_, list) | Ty::Code(_, list) => {
+                Some(list)
+            }
             _ => None,
         }
     }
@@ -282,6 +338,7 @@ impl Ty {
             Ty::Adt(def, _) => Ty::Adt(def, list),
             Ty::Proj(def, _) => Ty::Proj(def, list),
             Ty::Expr(op, _) => Ty::constant(op, list),
+            Ty::Code(code, _) => Ty::Code(code, list),
             other => other,
         }
     }
@@ -325,9 +382,16 @@ impl StableHash for Ty {
             args.stable_hash(hasher);
             return;
         }
-        if let Ty::Len(length) = *self {
+        if let Ty::Code(code, args) = *self {
+            hasher.write_u8(15);
+            hasher.write_u128(code.fingerprint().0);
+            args.stable_hash(hasher);
+            return;
+        }
+        if let Ty::Len(length, of) = *self {
             hasher.write_u8(13);
             hasher.write_u64(length);
+            of.stable_hash(hasher);
             return;
         }
         let (tag, extra) = match *self {
@@ -344,8 +408,9 @@ impl StableHash for Ty {
             Ty::Error => (10, 0),
             Ty::Param(at) => (11, at),
             Ty::Proj(def, _) => (12, def.index()),
-            Ty::Len(_) => (13, 0),
+            Ty::Len(..) => (13, 0),
             Ty::Expr(..) => (14, 0),
+            Ty::Code(..) => (15, 0),
         };
         hasher.write_u8(tag);
         hasher.write_u32(extra);
@@ -355,7 +420,7 @@ impl StableHash for Ty {
 /// The order of the operands of `+` and `*`, so that `N + 1` is `1 + N`.
 fn order(ty: Ty) -> (u8, u64) {
     match ty {
-        Ty::Len(value) => (0, value),
+        Ty::Len(value, _) => (0, value),
         Ty::Param(at) => (1, u64::from(at)),
         _ => (2, 0),
     }

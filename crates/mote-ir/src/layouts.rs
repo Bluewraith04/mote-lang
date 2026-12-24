@@ -162,7 +162,7 @@ impl<'a, 'cx> Types<'a, 'cx> {
             return None;
         };
         match *args.as_slice() {
-            [element, Ty::Len(length)] if def_map(self.cx, ()).array_def() == Some(def) => {
+            [element, Ty::Len(length, _)] if def_map(self.cx, ()).array_def() == Some(def) => {
                 Some((element, length))
             }
             _ => None,

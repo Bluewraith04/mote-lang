@@ -1,0 +1,54 @@
+const NAME: USize = 2
+
+fn size() -> USize {
+    3
+}
+
+fn double(n: USize) -> USize {
+    n * 2
+}
+
+fn flag() -> Bool {
+    true
+}
+
+struct Flag<const B: Bool> {}
+
+struct Buffer<const N: USize> {
+    items: [Int; double(N)]
+}
+
+fn make<const N: USize>(value: Int) -> Buffer<N> {
+    let items: [Int; double(N)] = [value; double(N)]
+    Buffer { items: items }
+}
+
+fn total<const N: USize>(buffer: Buffer<N>) -> Int {
+    var sum = 0
+    for x in buffer.items {
+        sum += x
+    }
+    sum
+}
+
+fn check(passed: Bool) {
+    if !passed {
+        let zero = 0
+        let unused = 1 / zero
+    }
+}
+
+fn main() {
+    let a: [Int; size()] = [1, 2, 3]
+    let b: [Int; @size_of<UInt32>()] = [1, 2, 3, 4]
+    let c: [Int; if NAME > 1 { 2 } else { 5 }] = [1, 2]
+    let _flag: Flag<{ flag() }> = Flag {}
+    let d: Buffer<{ size() }> = make<3>(7)
+    let e: [Int; double(2)] = make<2>(1).items
+    check(a[2] + b[3] + c[1] == 9)
+    check(total(d) == 42)
+    check(total(make<2>(1)) == 4)
+    check(e[3] == 1)
+    check(@size_of<Buffer<5>>() == 80)
+    println("type expressions ok")
+}

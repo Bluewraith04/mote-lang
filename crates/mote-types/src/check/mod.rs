@@ -28,7 +28,7 @@ use crate::body::{
 };
 use crate::comptime::ConstValue;
 use crate::defs::{DefMap, Entity};
-use crate::generics::{Generics, generics_of};
+use crate::generics::{GenericParam, Generics, generics_of};
 use crate::infer::{InferTable, VarKind};
 use crate::report::{error, node_span, warning};
 use crate::sig::{FnSig, item_signature};
@@ -209,38 +209,18 @@ pub(crate) fn check_function(
     let predicates = predicates_of(cx, def);
     let env = elaborate(cx, &predicates.list);
     let mut checker = Checker {
-        cx,
-        map,
-        module: data.map_or(0, |d| d.module),
-        file: data.map_or(FileId::from_u32(0), |d| map.modules[d.module].file),
-        def,
-        generics: generics_of(cx, def),
-        body: TypedBody::default(),
-        table: InferTable::new(cx.limits().inference_vars),
-        diags: Vec::new(),
-        used: predicates.imports.clone(),
-        scope: Vec::new(),
-        block_imports: Vec::new(),
-        ret: Ty::Error,
-        loops: Vec::new(),
-        next_loop: 0,
-        depth: 0,
-        too_deep: false,
-        negated: FxHashSet::default(),
-        env,
-        pending: Vec::new(),
-        spine: Vec::new(),
-        links: Vec::new(),
-        stages: Vec::new(),
-        placed: Vec::new(),
-        constants: Vec::new(),
-        branches: 0,
-        jumped: Vec::new(),
-        unrolled: 0,
         instance,
-        replacing: false,
-        conditions: 0,
+        ..Checker::new(
+            cx,
+            map,
+            def,
+            data.map_or(0, |d| d.module),
+            data.map_or(FileId::from_u32(0), |d| map.modules[d.module].file),
+            generics_of(cx, def),
+        )
     };
+    checker.env = env;
+    checker.used.clone_from(&predicates.imports);
     if let Some(signature) = signature.as_fn() {
         if let Some(function) = ast::FnItem::cast(root.clone()) {
             checker.function(&function, signature);
@@ -252,6 +232,77 @@ pub(crate) fn check_function(
         }
     }
     checker.finish()
+}
+
+/// Checks an expression written where a type is. It sees `params` and the
+/// names of the module.
+pub(crate) fn check_constant(
+    cx: &Cx<'_>,
+    map: &DefMap,
+    (def, module, file): (DefId, usize, FileId),
+    params: &[GenericParam],
+    self_ty: Option<Ty>,
+    expr: &ast::Expr,
+    wanted: Option<Ty>,
+) -> Checked {
+    let generics = Arc::new(Generics {
+        params: params.to_vec(),
+        inherited: 0,
+        self_ty,
+        imports: Vec::new(),
+    });
+    let mut checker = Checker::new(cx, map, def, module, file, generics);
+    let id = checker.expr(expr, wanted);
+    checker.body.root = match wanted {
+        Some(wanted) => checker.coerce(id, wanted, Site::Plain),
+        None => id,
+    };
+    checker.finish()
+}
+
+impl<'a, 'db> Checker<'a, 'db> {
+    fn new(
+        cx: &'a Cx<'db>,
+        map: &'a DefMap,
+        def: DefId,
+        module: usize,
+        file: FileId,
+        generics: Arc<Generics>,
+    ) -> Checker<'a, 'db> {
+        Checker {
+            cx,
+            map,
+            module,
+            file,
+            def,
+            generics,
+            body: TypedBody::default(),
+            table: InferTable::new(cx.limits().inference_vars),
+            diags: Vec::new(),
+            used: Vec::new(),
+            scope: Vec::new(),
+            block_imports: Vec::new(),
+            ret: Ty::Error,
+            loops: Vec::new(),
+            next_loop: 0,
+            depth: 0,
+            too_deep: false,
+            negated: FxHashSet::default(),
+            env: Vec::new(),
+            pending: Vec::new(),
+            spine: Vec::new(),
+            links: Vec::new(),
+            stages: Vec::new(),
+            placed: Vec::new(),
+            constants: Vec::new(),
+            branches: 0,
+            jumped: Vec::new(),
+            unrolled: 0,
+            instance: None,
+            replacing: false,
+            conditions: 0,
+        }
+    }
 }
 
 use mote_syntax::ast::HasBody;
@@ -505,7 +556,8 @@ impl Checker<'_, '_> {
                 let of = self.name_within(self_ty, depth.saturating_sub(1));
                 format!("{of}.{}", self.name_of_def(assoc))
             }
-            Ty::Len(length) => length.to_string(),
+            Ty::Len(length, _) => length.to_string(),
+            Ty::Code(code, _) => code.written(),
             Ty::Expr(op, args) => {
                 let operands: Vec<String> = args
                     .as_slice()

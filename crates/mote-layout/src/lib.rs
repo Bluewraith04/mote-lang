@@ -8,7 +8,7 @@ mod layout;
 use std::sync::Arc;
 
 use mote_base::{Code, Diag, Target, TargetSpec};
-use mote_db::{Cx, query};
+use mote_db::{Cx, Participant, query};
 use mote_types::sig::{AdtSig, name_span};
 use mote_types::ty::{DefId, FloatTy, IntTy};
 use mote_types::{Ty, TyList, adt_instance, def_map};
@@ -87,7 +87,8 @@ fn primitive(ty: Ty, spec: TargetSpec) -> Layout {
         | Ty::Param(_)
         | Ty::Proj(..)
         | Ty::Var(_)
-        | Ty::Len(_)
+        | Ty::Len(..)
+        | Ty::Code(..)
         | Ty::Expr(..)
         | Ty::Error => {
             mote_base::ice!("the layout of {ty:?} was asked for")
@@ -128,7 +129,7 @@ fn too_large(cx: &Cx<'_>, def: DefId, adt: &AdtSig, at: aggregate::Overflow, spe
 
 /// The layout of `[element; length]`, `None` if it is too large.
 fn array(cx: &Cx<'_>, def: DefId, args: TyList, target: Target) -> Option<Layout> {
-    let &[element, Ty::Len(length)] = args.as_slice() else {
+    let &[element, Ty::Len(length, _)] = args.as_slice() else {
         mote_base::ice!("an array without an element and a length");
     };
     let element = layout_of(cx, (element, target))?;
@@ -164,9 +165,8 @@ fn adt(cx: &Cx<'_>, def: DefId, args: TyList, target: Target) -> Option<Layout> 
     if def_map(cx, ()).array_def() == Some(def) {
         return array(cx, def, args, target);
     }
-    let Some(adt) = adt_instance(cx, (def, args)) else {
-        mote_base::ice!("the layout of a definition that is not a type was asked for");
-    };
+    // A signature that needs its own layout has none, and was reported.
+    let adt = adt_instance(cx, (def, args))?;
     let spec = target.spec();
     if adt.is_c_like() {
         let discriminants: Vec<i128> = adt.variants.iter().map(|v| v.discriminant).collect();
@@ -194,12 +194,19 @@ fn adt(cx: &Cx<'_>, def: DefId, args: TyList, target: Target) -> Option<Layout> 
     layout.map_err(|at| too_large(cx, def, &adt, at, spec)).ok()
 }
 
+/// A layout that needs itself has none; whatever asked for it reports the cycle.
+fn layout_of_itself(_: &Cx<'_>, _: (Ty, Target), _: &[Participant]) -> Option<Arc<Layout>> {
+    None
+}
+
 query! {
     /// The layout of a type on a target.
     ///
     /// `None` stands for a type that was reported as too large. The type is one
     /// of a package that checks without errors.
-    pub struct LayoutOf as fn layout_of(cx, key: (Ty, Target)) -> Option<Arc<Layout>> {
+    pub struct LayoutOf as fn layout_of(cx, key: (Ty, Target)) -> Option<Arc<Layout>>,
+    recover = layout_of_itself
+    {
         let (ty, target) = key;
         let layout = match ty {
             Ty::Adt(def, args) => adt(cx, def, args, target),

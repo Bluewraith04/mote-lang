@@ -225,6 +225,7 @@ impl Checker<'_, '_> {
             module: self.module,
             file: self.file,
             context: Some(self.def),
+            owner: Some(self.def),
             self_ty: self.generics.self_ty,
             params: &self.generics.params,
             used: &mut self.used,

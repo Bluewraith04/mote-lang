@@ -82,7 +82,9 @@ impl InferTable {
 
     fn zonk_with(&self, ty: Ty, done: &mut FxHashMap<TyList, TyList>) -> Ty {
         match self.resolve(ty) {
-            of @ (Ty::Adt(_, list) | Ty::Proj(_, list) | Ty::Expr(_, list)) if list.has_vars() => {
+            of @ (Ty::Adt(_, list) | Ty::Proj(_, list) | Ty::Expr(_, list) | Ty::Code(_, list))
+                if list.has_vars() =>
+            {
                 let resolved = match done.get(&list) {
                     Some(&resolved) => resolved,
                     None => {
@@ -117,7 +119,9 @@ impl InferTable {
                 VarKind::Float => Ty::FLOAT,
                 VarKind::Any => Ty::Var(var),
             },
-            of @ (Ty::Adt(_, list) | Ty::Proj(_, list) | Ty::Expr(_, list)) if list.has_vars() => {
+            of @ (Ty::Adt(_, list) | Ty::Proj(_, list) | Ty::Expr(_, list) | Ty::Code(_, list))
+                if list.has_vars() =>
+            {
                 let types: Vec<Ty> = list
                     .as_slice()
                     .iter()
@@ -133,7 +137,7 @@ impl InferTable {
     fn occurs(&self, var: u32, ty: Ty) -> bool {
         match self.resolve(ty) {
             Ty::Var(other) => other == var,
-            Ty::Adt(_, list) | Ty::Proj(_, list) if list.has_vars() => list
+            Ty::Adt(_, list) | Ty::Proj(_, list) | Ty::Code(_, list) if list.has_vars() => list
                 .as_slice()
                 .iter()
                 .any(|&t| mote_base::stack_guard(|| self.occurs(var, t))),
@@ -160,7 +164,9 @@ impl InferTable {
                 let accepted = self.vars[var as usize].0.accepts(other)
                     && !self.occurs(var, other)
                     && match other {
-                        Ty::Adt(_, list) | Ty::Proj(_, list) => list.size() < MAX_TYPE_SIZE,
+                        Ty::Adt(_, list) | Ty::Proj(_, list) | Ty::Code(_, list) => {
+                            list.size() < MAX_TYPE_SIZE
+                        }
                         _ => true,
                     };
                 if accepted {
@@ -170,7 +176,7 @@ impl InferTable {
             }
             (Ty::Error, _) | (_, Ty::Error) => true,
             // Solving the operands may fold an expression to its value.
-            (Ty::Expr(..), _) | (_, Ty::Expr(..)) => {
+            (Ty::Expr(..), _) | (_, Ty::Expr(..)) | (Ty::Code(..), _) | (_, Ty::Code(..)) => {
                 let (a, b) = (self.zonk(a), self.zonk(b));
                 a == b || a == Ty::Error || b == Ty::Error
             }

@@ -36,7 +36,7 @@ impl Lowerer<'_, '_> {
         Ok(match (which, of) {
             (Intrinsic::InComptime, _) => ConstValue::Bool(self.refs.is_some()),
             (Intrinsic::ConstParameter, Some(of)) => {
-                let Ty::Len(bits) = of else {
+                let Ty::Len(bits, _) = of else {
                     self.unsupported(span, "a const argument without a value");
                     return Err(Diverged);
                 };

@@ -12,6 +12,7 @@ use mote_syntax::{GreenNode, SyntaxNode};
 
 use crate::body::{BinaryOp, Callee, Expr, ExprId, ExprKind, Literal, TypedBody, UnaryOp};
 use crate::check::check_function;
+use crate::constcode::{has_no_value, no_value};
 use crate::defs::{DefMap, def_map};
 use crate::generics::generics_of;
 use crate::lang::Lang;
@@ -106,9 +107,14 @@ query! {
         if args.is_empty() && !needs_instance(&map, &checked.typed) {
             return checked;
         }
+        let typed = instantiate(cx, &map, &checked.typed, args.as_slice());
+        let mut diags = checked.diags.clone();
+        if !args.is_empty() {
+            diags.extend(report_no_value(cx, &map, def, args, &typed));
+        }
         Arc::new(CheckedBody {
-            typed: instantiate(cx, &map, &checked.typed, args.as_slice()),
-            diags: checked.diags.clone(),
+            typed,
+            diags,
             imports: checked.imports.clone(),
             placed: checked.placed.clone(),
         })
@@ -154,6 +160,38 @@ fn check_dependent(
     }
 }
 
+/// Reports the first local or value of an instance whose type has a constant
+/// expression without a value.
+fn report_no_value(
+    cx: &Cx<'_>,
+    map: &DefMap,
+    def: DefId,
+    args: TyList,
+    body: &TypedBody,
+) -> Vec<Diagnostic> {
+    let locals = body.locals.iter().map(|l| (l.ty, l.span));
+    let values = body.exprs.iter().map(|e| (e.ty, e.span));
+    let Some((_, span)) = locals.chain(values).find(|&(t, _)| has_no_value(cx, t)) else {
+        return Vec::new();
+    };
+    let names: Vec<String> = args
+        .as_slice()
+        .iter()
+        .map(|&t| crate::generics::type_name(map, t))
+        .collect();
+    let mut sink = DiagSink::collecting();
+    no_value("a type of this value", span)
+        .note(format!("in the instance with `{}`", names.join(", ")))
+        .emit(&mut sink);
+    let mut diags = sink.into_diagnostics();
+    if let Some((_, node)) = declaration(cx, map, def) {
+        let offset = node.text_range().start;
+        diags.iter_mut().for_each(|diag| place(diag, offset));
+    }
+    crate::comptime::replay(cx, &diags);
+    diags
+}
+
 /// The trait that declares a definition, if it is a member of one.
 fn trait_of(map: &DefMap, def: DefId) -> Option<DefId> {
     let owner = map.def(map.def(def)?.owner?)?;
@@ -162,8 +200,10 @@ fn trait_of(map: &DefMap, def: DefId) -> Option<DefId> {
 
 /// Whether a body without type parameters still has something to resolve.
 fn needs_instance(map: &DefMap, body: &TypedBody) -> bool {
-    let projects =
-        |ty: Ty| matches!(ty, Ty::Proj(..)) || ty.arguments().is_some_and(TyList::has_projections);
+    let projects = |ty: Ty| {
+        matches!(ty, Ty::Proj(..) | Ty::Code(..))
+            || ty.arguments().is_some_and(TyList::has_projections)
+    };
     body.exprs.iter().any(|e| {
         projects(e.ty)
             || matches!(e.kind, ExprKind::Call { callee: Callee::Function(def, _), .. }

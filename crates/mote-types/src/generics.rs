@@ -80,6 +80,8 @@ pub(crate) struct Site<'a, 'db> {
     pub map: &'a DefMap,
     pub module: usize,
     pub file: FileId,
+    /// The item the lists belong to.
+    pub def: Option<DefId>,
     pub imports: &'a mut Vec<u32>,
     pub diags: &'a mut Vec<Diag>,
     /// Whether the list being read is that of a member of a trait.
@@ -94,6 +96,7 @@ impl<'db> Site<'_, 'db> {
             module: self.module,
             file: self.file,
             context: None,
+            owner: self.def,
             self_ty: None,
             params,
             used: self.imports,
@@ -202,7 +205,7 @@ impl<'db> Site<'_, 'db> {
             let block = written.block().map(ast::Expr::Block);
             let value = block.or_else(|| written.literal().map(ast::Expr::Literal));
             Written::Type(match value {
-                Some(value) => self.scope(&before).constant_expr(&value, ty).0,
+                Some(value) => self.scope(&before).constant_expr(&value, Some(ty)).0,
                 None => Ty::Error,
             })
         });
@@ -358,6 +361,7 @@ fn compute_projected(cx: &Cx<'_>, def: DefId, at: usize) -> Projected {
             module: data.module,
             file,
             context: Some(def),
+            owner: Some(def),
             self_ty: generics.self_ty,
             params: &generics.params[..at],
             used: &mut imports,
@@ -496,6 +500,7 @@ fn compute(cx: &Cx<'_>, def: DefId) -> Generics {
         file,
         imports: &mut imports,
         diags: &mut diags,
+        def: Some(def),
         trait_member: data
             .owner
             .and_then(|o| map.def(o))
@@ -511,6 +516,7 @@ fn compute(cx: &Cx<'_>, def: DefId) -> Generics {
             map: &map,
             module: data.module,
             file,
+            def: Some(def),
             imports: &mut *site.imports,
             diags: &mut unused,
             trait_member: false,
@@ -528,6 +534,7 @@ fn compute(cx: &Cx<'_>, def: DefId) -> Generics {
             map: &map,
             module: data.module,
             file,
+            def: Some(def),
             imports: &mut *site.imports,
             diags: &mut unused,
             trait_member: false,
@@ -632,7 +639,9 @@ fn substituted(cx: &Cx<'_>, adt: &AdtSig, args: &[Ty]) -> AdtSig {
 
 query! {
     /// The variants and fields of one instance of a struct or enum.
-    pub struct AdtInstance as fn adt_instance(cx, key: (DefId, TyList)) -> Option<Arc<AdtSig>> {
+    pub struct AdtInstance as fn adt_instance(cx, key: (DefId, TyList)) -> Option<Arc<AdtSig>>,
+    recover = instance_of_itself
+    {
         let (def, args) = key;
         let signature = item_signature(cx, def);
         let SigKind::Adt(adt) = &signature.kind else {
@@ -642,9 +651,18 @@ query! {
     }
 }
 
+fn instance_of_itself(
+    cx: &Cx<'_>,
+    key: (DefId, TyList),
+    participants: &[Participant],
+) -> Option<Arc<AdtSig>> {
+    crate::comptime::evaluation_cycle(cx, key.0, participants);
+    None
+}
+
 /// The name of a type as it is written from the package root.
 pub fn type_name(map: &DefMap, ty: Ty) -> String {
-    if let Ty::Len(length) = ty {
+    if let Ty::Len(length, _) = ty {
         return length.to_string();
     }
     let Ty::Adt(def, args) = ty else {

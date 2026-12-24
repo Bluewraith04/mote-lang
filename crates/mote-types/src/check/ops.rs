@@ -109,7 +109,7 @@ impl Checker<'_, '_> {
                 Some(VarKind::Float) => Class::Float,
                 _ => Class::Unknown,
             },
-            Ty::Error | Ty::Never | Ty::Len(_) | Ty::Expr(..) => Class::Unknown,
+            Ty::Error | Ty::Never | Ty::Len(..) | Ty::Expr(..) | Ty::Code(..) => Class::Unknown,
             Ty::Null | Ty::Adt(..) | Ty::Param(_) | Ty::Proj(..) => Class::Other,
         }
     }
