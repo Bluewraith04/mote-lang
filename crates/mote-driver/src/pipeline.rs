@@ -75,6 +75,7 @@ pub(crate) struct Settings<'c> {
     pub levels: Vec<(String, Level)>,
     pub deny_warnings: bool,
     pub error_limit: Option<usize>,
+    pub comptime_steps: Option<u64>,
     pub jobs: Option<usize>,
     /// Where lowered modules are kept between runs.
     pub cache: Option<&'c Cache>,
@@ -132,6 +133,9 @@ fn load(root: &Path, s: &Settings<'_>) -> Result<Loaded, Rendered> {
     let mut options = DbOptions::from_env();
     if let Some(limit) = s.error_limit {
         options.limits.max_errors = limit;
+    }
+    if let Some(steps) = s.comptime_steps {
+        options.limits.comptime_steps = steps;
     }
     if let Some(jobs) = s.jobs {
         options.threads = jobs;
@@ -242,7 +246,8 @@ fn lowered_key(inputs: &[(String, Vec<u8>)], s: &Settings<'_>) -> mote_base::Fin
     let mut key = KeyBuilder::new("lowered")
         .text(s.target.spec().triple)
         .text(s.profile.name())
-        .text(&format!("{}", s.deny_warnings));
+        .text(&format!("{}", s.deny_warnings))
+        .text(&format!("{:?}", s.comptime_steps));
     for (name, level) in &s.levels {
         key = key.text(name).text(&format!("{level:?}"));
     }

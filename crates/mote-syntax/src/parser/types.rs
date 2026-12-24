@@ -380,10 +380,11 @@ impl Parser<'_> {
                 p.done(rest, REST_PAT);
                 return true;
             }
-            if !matches!(p.current(), IDENT | KW_VAR) {
+            if !matches!(p.current(), IDENT | KW_VAR | AT) {
                 return false;
             }
             let field = p.start();
+            p.attrs();
             p.eat(KW_VAR);
             p.name_ref();
             if p.eat(COLON) {
