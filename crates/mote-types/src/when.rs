@@ -17,6 +17,34 @@ pub(crate) fn attr_name(attr: &ast::Attr) -> String {
         .unwrap_or_default()
 }
 
+/// Whether a node takes the attribute `name`, which is not `@when`.
+fn takes(node: SyntaxKind, name: &str) -> bool {
+    use SyntaxKind::*;
+    match name {
+        // Any item, field or variant carries user data.
+        "meta" => matches!(
+            node,
+            FN_ITEM
+                | STRUCT_ITEM
+                | ENUM_ITEM
+                | TRAIT_ITEM
+                | EXTEND_ITEM
+                | CONST_ITEM
+                | STATIC_ITEM
+                | TYPE_ITEM
+                | ASSOC_CONST
+                | ASSOC_TYPE
+                | FIELD
+                | TUPLE_FIELD
+                | VARIANT
+        ),
+        "derive" => matches!(node, STRUCT_ITEM | ENUM_ITEM),
+        "derive_fn" => node == FN_ITEM,
+        "default" | "display" => node == VARIANT,
+        _ => false,
+    }
+}
+
 /// Whether every `@when` of a node holds, with what is wrong with its
 /// attributes.
 pub(crate) fn admit(config: BuildConfig, file: FileId, node: &SyntaxNode) -> (bool, Vec<Diag>) {
@@ -30,7 +58,7 @@ pub(crate) fn admit(config: BuildConfig, file: FileId, node: &SyntaxNode) -> (bo
                 diags: &mut diags,
             };
             keep &= eval.all(&attr);
-        } else {
+        } else if !takes(node.kind(), &attr_name(&attr)) {
             diags.push(attribute(file, &attr));
         }
     }

@@ -13,6 +13,7 @@ pub mod config;
 mod constcode;
 mod constexpr;
 pub mod defs;
+mod derive;
 pub mod entry;
 mod exhaustive;
 mod flow;
@@ -90,5 +91,7 @@ pub fn check(cx: &Cx<'_>, levels: LintLevels, deny_warnings: bool) -> Report {
         }
     }
     roots.push(Root::new::<PackageChecks>(()));
-    cx.all_diagnostics(&roots, levels, deny_warnings)
+    let mut report = cx.all_diagnostics(&roots, levels, deny_warnings);
+    derive::relocate(cx, &mut report);
+    report
 }

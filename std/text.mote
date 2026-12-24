@@ -77,3 +77,8 @@ extend String {
         self.len() == 0
     }
 }
+
+/// Whether two texts hold the same bytes. Compile time only.
+pub(pkg) fn same_text(a: StrSlice, b: StrSlice) -> Bool {
+    loop {}
+}

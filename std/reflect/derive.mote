@@ -1,0 +1,618 @@
+//! The generators of the traits that `@derive` names.
+//!
+//! Each reads a declaration and writes an `extend` block for its trait. The
+//! generated code names what it uses from `std` by its full path, and calls
+//! the trait methods on the fields.
+
+import pkg.list.List
+import pkg.list.Slice
+import pkg.reflect.DeriveError
+import pkg.reflect.DeriveField
+import pkg.reflect.DeriveInput
+import pkg.reflect.DeriveOutput
+import pkg.reflect.DeriveVariant
+import pkg.reflect.ItemKind
+import pkg.reflect.MetaValue
+import pkg.reflect.VariantShape
+import pkg.text.same_text
+
+fn digit(value: Int) -> Char {
+    match value {
+        0 => '0',
+        1 => '1',
+        2 => '2',
+        3 => '3',
+        4 => '4',
+        5 => '5',
+        6 => '6',
+        7 => '7',
+        8 => '8',
+        _ => '9',
+    }
+}
+
+fn number(var out: String, value: Int) {
+    if value >= 10 {
+        number(var out, value / 10)
+    }
+    out.push(digit(value % 10))
+}
+
+/// Adds `yes` if `condition` holds, else `no`.
+fn either(var out: String, condition: Bool, yes: StrSlice, no: StrSlice) {
+    if condition {
+        out.push_str(yes)
+    } else {
+        out.push_str(no)
+    }
+}
+
+fn is_enum(input: DeriveInput) -> Bool {
+    match input.kind {
+        ItemKind.Enum => true,
+        _ => false,
+    }
+}
+
+/// Whether some field of the declaration names the parameter at `at`.
+fn used(input: DeriveInput, at: Int) -> Bool {
+    var found = false
+    for field in input.fields {
+        for param in field.uses_params {
+            if param == at {
+                found = true
+            }
+        }
+    }
+    for variant in input.variants {
+        for field in variant.fields {
+            for param in field.uses_params {
+                if param == at {
+                    found = true
+                }
+            }
+        }
+    }
+    found
+}
+
+/// The first line of the block, with a bound on each parameter a field names.
+fn open(var out: String, input: DeriveInput, bound: StrSlice) {
+    out.push_str("extend")
+    if !input.generics.is_empty() {
+        var at = 0
+        for param in input.generics {
+            either(var out, at == 0, "<", ", ")
+            if param.is_const {
+                out.push_str("const ")
+                out.push_str(param.name)
+                out.push_str(": ")
+                out.push_str(param.bounds_text)
+            } else {
+                out.push_str(param.name)
+                let written = !param.bounds_text.is_empty()
+                if used(input, at) {
+                    out.push_str(": ")
+                    if written {
+                        out.push_str(param.bounds_text)
+                        out.push_str(" + ")
+                    }
+                    out.push_str(bound)
+                } else if written {
+                    out.push_str(": ")
+                    out.push_str(param.bounds_text)
+                }
+            }
+            at += 1
+        }
+        out.push('>')
+    }
+    out.push(' ')
+    out.push_str(input.name)
+    if !input.generics.is_empty() {
+        var at = 0
+        for param in input.generics {
+            either(var out, at == 0, "<", ", ")
+            out.push_str(param.name)
+            at += 1
+        }
+        out.push('>')
+    }
+    out.push_str(": ")
+    out.push_str(bound)
+    out.push(' ')
+    out.push_str(input.where_text)
+    out.push_str(" {\n")
+}
+
+fn done(out: String) -> DeriveOutput {
+    let errors: List<DeriveError> = List.new()
+    DeriveOutput { items: out, errors: errors }
+}
+
+/// The name of the binding of a field: `__` with a prefix and its position.
+fn binding(var out: String, prefix: Char, at: Int) {
+    out.push_str("__")
+    out.push(prefix)
+    number(var out, at)
+}
+
+/// The pattern of a variant that binds each field.
+fn pattern(var out: String, input: DeriveInput, variant: DeriveVariant, prefix: Char) {
+    out.push_str(input.name)
+    out.push('.')
+    out.push_str(variant.name)
+    var at = 0
+    match variant.shape {
+        VariantShape.Unit => {}
+        VariantShape.Tuple => {
+            out.push('(')
+            for field in variant.fields {
+                if at > 0 {
+                    out.push_str(", ")
+                }
+                binding(var out, prefix, at)
+                at += 1
+            }
+            out.push(')')
+        }
+        VariantShape.Named => {
+            out.push_str(" { ")
+            for field in variant.fields {
+                if at > 0 {
+                    out.push_str(", ")
+                }
+                out.push_str(field.name)
+                out.push_str(": ")
+                binding(var out, prefix, at)
+                at += 1
+            }
+            out.push_str(" }")
+        }
+    }
+}
+
+/// `let __i = match self { .. }`, the position of the variant of `subject`.
+fn position(var out: String, input: DeriveInput, subject: StrSlice, name: StrSlice) {
+    out.push_str("let ")
+    out.push_str(name)
+    out.push_str(": std.prelude.UInt32 = match ")
+    out.push_str(subject)
+    out.push_str(" {\n")
+    var at = 0
+    for variant in input.variants {
+        out.push_str(input.name)
+        out.push('.')
+        out.push_str(variant.name)
+        match variant.shape {
+            VariantShape.Unit => {}
+            VariantShape.Tuple => {
+                out.push('(')
+                var field_at = 0
+                for field in variant.fields {
+                    either(var out, field_at == 0, "_", ", _")
+                    field_at += 1
+                }
+                out.push(')')
+            }
+            VariantShape.Named => out.push_str(" { .. }"),
+        }
+        out.push_str(" => ")
+        number(var out, at)
+        out.push_str(",\n")
+        at += 1
+    }
+    out.push_str("}\n")
+}
+
+@derive_fn
+pub fn Eq(input: DeriveInput) -> DeriveOutput {
+    var out = String.new()
+    open(var out, input, "std.cmp.Eq")
+    out.push_str("fn eq(self, other: Self) -> std.prelude.Bool {\n")
+    if is_enum(input) {
+        out.push_str("match self {\n")
+        for variant in input.variants {
+            pattern(var out, input, variant, 'a')
+            out.push_str(" => match other {\n")
+            pattern(var out, input, variant, 'b')
+            out.push_str(" => true")
+            var at = 0
+            for field in variant.fields {
+                out.push_str(" && ")
+                binding(var out, 'a', at)
+                out.push_str(" == ")
+                binding(var out, 'b', at)
+                at += 1
+            }
+            out.push_str(",\n")
+            if input.variants.len() > 1 {
+                out.push_str("_ => false,\n")
+            }
+            out.push_str("},\n")
+        }
+        out.push_str("}\n")
+    } else {
+        out.push_str("true")
+        for field in input.fields {
+            out.push_str(" && self.")
+            out.push_str(field.name)
+            out.push_str(" == other.")
+            out.push_str(field.name)
+        }
+        out.push('\n')
+    }
+    out.push_str("}\n}\n")
+    done(out)
+}
+
+/// `compare` of `Ord` and `cmp` of `TotalOrd`: the first pair of parts that
+/// differs gives the result.
+fn ordering(input: DeriveInput, total: Bool) -> DeriveOutput {
+    var out = String.new()
+    if total {
+        open(var out, input, "std.cmp.TotalOrd")
+    } else {
+        open(var out, input, "std.cmp.Ord")
+    }
+    out.push_str("fn ")
+    either(var out, total, "cmp", "compare")
+    out.push_str("(self, other: Self) -> ")
+    either(var out, total, "std.cmp.Ordering", "std.option.Option<std.cmp.Ordering>")
+    out.push_str(" {\n")
+    if is_enum(input) {
+        if input.variants.len() > 1 {
+            position(var out, input, "self", "__i")
+            position(var out, input, "other", "__j")
+            out.push_str("if __i != __j {\nreturn ")
+            order_of(var out, total, "Less", "Greater")
+            out.push_str("\n}\n")
+        }
+        out.push_str("match self {\n")
+        for variant in input.variants {
+            pattern(var out, input, variant, 'a')
+            out.push_str(" => match other {\n")
+            pattern(var out, input, variant, 'b')
+            out.push_str(" => {\n")
+            var at = 0
+            for field in variant.fields {
+                out.push_str("let __o = ")
+                either(var out, total, "std.cmp.TotalOrd", "std.cmp.Ord")
+                either(var out, total, ".cmp(", ".compare(")
+                binding(var out, 'a', at)
+                out.push_str(", ")
+                binding(var out, 'b', at)
+                out.push_str(")\n")
+                differs(var out, total)
+                at += 1
+            }
+            same(var out, total)
+            out.push_str("\n}\n")
+            if input.variants.len() > 1 {
+                out.push_str("_ => ")
+                same(var out, total)
+                out.push_str(",\n")
+            }
+            out.push_str("},\n")
+        }
+        out.push_str("}\n")
+    } else {
+        for field in input.fields {
+            out.push_str("let __o = ")
+            either(var out, total, "std.cmp.TotalOrd", "std.cmp.Ord")
+            either(var out, total, ".cmp(self.", ".compare(self.")
+            out.push_str(field.name)
+            out.push_str(", other.")
+            out.push_str(field.name)
+            out.push_str(")\n")
+            differs(var out, total)
+        }
+        same(var out, total)
+        out.push('\n')
+    }
+    out.push_str("}\n}\n")
+    done(out)
+}
+
+fn same(var out: String, total: Bool) {
+    either(var out, total, "std.cmp.Ordering.Equal", "std.option.Option.Some(std.cmp.Ordering.Equal)")
+}
+
+/// The order of `__i` and `__j`, which differ.
+fn order_of(var out: String, total: Bool, less: StrSlice, greater: StrSlice) {
+    either(var out, total, "if __i < __j { std.cmp.Ordering.", "if __i < __j { std.option.Option.Some(std.cmp.Ordering.")
+    out.push_str(less)
+    either(var out, total, " } else { std.cmp.Ordering.", ") } else { std.option.Option.Some(std.cmp.Ordering.")
+    out.push_str(greater)
+    either(var out, total, " }", ") }")
+}
+
+/// Returns `__o` unless it says equal.
+fn differs(var out: String, total: Bool) {
+    out.push_str("match __o {\n")
+    either(var out, total, "std.cmp.Ordering.Equal => {}\n", "std.option.Option.Some(std.cmp.Ordering.Equal) => {}\n")
+    out.push_str("_ => return __o,\n}\n")
+}
+
+@derive_fn
+pub fn Ord(input: DeriveInput) -> DeriveOutput {
+    ordering(input, false)
+}
+
+@derive_fn
+pub fn TotalOrd(input: DeriveInput) -> DeriveOutput {
+    ordering(input, true)
+}
+
+@derive_fn
+pub fn Hash(input: DeriveInput) -> DeriveOutput {
+    var out = String.new()
+    open(var out, input, "std.hash.Hash")
+    out.push_str("fn hash<__H: std.hash.Hasher>(self, var h: __H) {\n")
+    if is_enum(input) {
+        out.push_str("match self {\n")
+        var at = 0
+        for variant in input.variants {
+            pattern(var out, input, variant, 'a')
+            out.push_str(" => {\nh.write_u32(")
+            number(var out, at)
+            out.push_str(")\n")
+            var field_at = 0
+            for field in variant.fields {
+                out.push_str("std.hash.Hash.hash(")
+                binding(var out, 'a', field_at)
+                out.push_str(", var h)\n")
+                field_at += 1
+            }
+            out.push_str("}\n")
+            at += 1
+        }
+        out.push_str("}\n")
+    } else {
+        for field in input.fields {
+            out.push_str("std.hash.Hash.hash(self.")
+            out.push_str(field.name)
+            out.push_str(", var h)\n")
+        }
+    }
+    out.push_str("}\n}\n")
+    done(out)
+}
+
+/// Whether the fields are written by position: `Name(..)`.
+fn by_position(fields: Slice<DeriveField>) -> Bool {
+    var found = false
+    for field in fields {
+        found = same_text(field.name, "0")
+        break
+    }
+    found
+}
+
+@derive_fn
+pub fn Clone(input: DeriveInput) -> DeriveOutput {
+    var out = String.new()
+    open(var out, input, "std.clone.Clone")
+    out.push_str("fn clone(self) -> Self {\n")
+    if is_enum(input) {
+        out.push_str("match self {\n")
+        for variant in input.variants {
+            pattern(var out, input, variant, 'a')
+            out.push_str(" => ")
+            out.push_str(input.name)
+            out.push('.')
+            out.push_str(variant.name)
+            var at = 0
+            match variant.shape {
+                VariantShape.Unit => {}
+                VariantShape.Tuple => {
+                    out.push('(')
+                    for field in variant.fields {
+                        out.push_str("std.clone.Clone.clone(")
+                        binding(var out, 'a', at)
+                        out.push_str("), ")
+                        at += 1
+                    }
+                    out.push(')')
+                }
+                VariantShape.Named => {
+                    out.push_str(" { ")
+                    for field in variant.fields {
+                        out.push_str(field.name)
+                        out.push_str(": std.clone.Clone.clone(")
+                        binding(var out, 'a', at)
+                        out.push_str("), ")
+                        at += 1
+                    }
+                    out.push('}')
+                }
+            }
+            out.push_str(",\n")
+        }
+        out.push_str("}\n")
+    } else if input.fields.is_empty() {
+        out.push_str("self\n")
+    } else {
+        built(var out, input, true)
+    }
+    out.push_str("}\n}\n")
+    done(out)
+}
+
+/// A struct with each field cloned from `self`, or each its default.
+fn built(var out: String, input: DeriveInput, clone: Bool) {
+    let positional = by_position(input.fields)
+    out.push_str(input.name)
+    either(var out, positional, "(", " { ")
+    for field in input.fields {
+        if !positional {
+            out.push_str(field.name)
+            out.push_str(": ")
+        }
+        if clone {
+            out.push_str("std.clone.Clone.clone(self.")
+            out.push_str(field.name)
+            out.push_str("), ")
+        } else {
+            out.push_str("std.clone.Default.default(), ")
+        }
+    }
+    either(var out, positional, ")\n", "}\n")
+}
+
+/// Whether the variant is marked `@default`.
+fn marked(variant: DeriveVariant) -> Bool {
+    var found = false
+    for entry in variant.meta {
+        if same_text(entry.key, "@default") {
+            found = true
+        }
+    }
+    found
+}
+
+@derive_fn
+pub fn Default(input: DeriveInput) -> DeriveOutput {
+    var out = String.new()
+    open(var out, input, "std.clone.Default")
+    out.push_str("fn default() -> Self {\n")
+    if is_enum(input) {
+        for variant in input.variants {
+            if marked(variant) {
+                out.push_str(input.name)
+                out.push('.')
+                out.push_str(variant.name)
+                out.push('\n')
+            }
+        }
+    } else if input.fields.is_empty() {
+        out.push_str(input.name)
+        for entry in input.meta {
+            if same_text(entry.key, "@braces") {
+                out.push_str(" {}")
+            }
+        }
+        out.push('\n')
+    } else {
+        built(var out, input, false)
+    }
+    out.push_str("}\n}\n")
+    done(out)
+}
+
+/// `f.write("text")?`
+fn write(var out: String, text: StrSlice) {
+    out.push_str("f.write(\"")
+    out.push_str(text)
+    out.push_str("\")?\n")
+}
+
+/// Writes `Name`, `Name(a, b)` or `Name { x: a }`, `value` giving the text of
+/// each field.
+fn debug_parts(var out: String, name: StrSlice, fields: Slice<DeriveField>, value: DebugOf) {
+    out.push_str("f.write(\"")
+    out.push_str(name)
+    out.push_str("\")")
+    if fields.is_empty() {
+        out.push('\n')
+        return
+    }
+    out.push_str("?\n")
+    let positional = by_position(fields)
+    var at = 0
+    for field in fields {
+        if positional {
+            if at == 0 {
+                write(var out, "(")
+            } else {
+                write(var out, ", ")
+            }
+        } else {
+            out.push_str("f.write(\"")
+            either(var out, at == 0, " { ", ", ")
+            out.push_str(field.name)
+            out.push_str(": \")?\n")
+        }
+        out.push_str("std.fmt.Debug.fmt(")
+        match value {
+            DebugOf.Field => {
+                out.push_str("self.")
+                out.push_str(field.name)
+            }
+            DebugOf.Binding => binding(var out, 'a', at),
+        }
+        out.push_str(", var f)?\n")
+        at += 1
+    }
+    out.push_str("f.write(\"")
+    either(var out, positional, ")", " }")
+    out.push_str("\")\n")
+}
+
+enum DebugOf {
+    Field,
+    Binding,
+}
+
+/// The header of `fmt` of `Debug` or `Display`.
+fn formats(var out: String) {
+    out.push_str("fn fmt(self, var f: std.fmt.Formatter) ")
+    out.push_str("-> std.result.Result<std.prelude.Null, std.fmt.FmtError> {\n")
+}
+
+@derive_fn
+pub fn Debug(input: DeriveInput) -> DeriveOutput {
+    var out = String.new()
+    open(var out, input, "std.fmt.Debug")
+    formats(var out)
+    if is_enum(input) {
+        out.push_str("match self {\n")
+        for variant in input.variants {
+            pattern(var out, input, variant, 'a')
+            out.push_str(" => {\n")
+            debug_parts(var out, variant.name, variant.fields, DebugOf.Binding)
+            out.push_str("}\n")
+        }
+        out.push_str("}\n")
+    } else {
+        debug_parts(var out, input.name, input.fields, DebugOf.Field)
+    }
+    out.push_str("}\n}\n")
+    done(out)
+}
+
+/// A fieldless enum writes the name of its variant, or the text of its
+/// `@display`.
+@derive_fn
+pub fn Display(input: DeriveInput) -> DeriveOutput {
+    var out = String.new()
+    open(var out, input, "std.fmt.Display")
+    formats(var out)
+    out.push_str("match self {\n")
+    for variant in input.variants {
+        out.push_str(input.name)
+        out.push('.')
+        out.push_str(variant.name)
+        out.push_str(" => f.write(")
+        var written = false
+        for entry in variant.meta {
+            if same_text(entry.key, "@display") {
+                match entry.value {
+                    MetaValue.Str(text) => {
+                        out.push_str(text)
+                        written = true
+                    }
+                    _ => {}
+                }
+            }
+        }
+        if !written {
+            out.push('"')
+            out.push_str(variant.name)
+            out.push('"')
+        }
+        out.push_str("),\n")
+    }
+    out.push_str("}\n}\n}\n")
+    done(out)
+}

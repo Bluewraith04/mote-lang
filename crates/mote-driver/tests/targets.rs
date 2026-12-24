@@ -10,8 +10,9 @@ use support::{
 };
 
 /// Programs that start and end.
-const PROGRAMS: [&str; 29] = [
+const PROGRAMS: [&str; 30] = [
     "comptime",
+    "derive",
     "hello",
     "structs",
     "enums",
@@ -557,4 +558,17 @@ fn the_default_wasm_output_is_named_after_the_source() {
     );
     assert_eq!(result.status, Some(0), "{}", result.stderr);
     assert!(folder.join("main.wasm").is_file());
+}
+
+#[test]
+fn derives_give_the_same_on_the_jit_the_executable_and_wasm() {
+    let (jit, native, wasm) = on_all("derive");
+    let expected = "true\ntrue\nfalse\ntrue\n6760\n6761\n\
+        Point { x: 1, y: 2 }\nPoint { x: 0, y: 0 }\nPair(4, true)\nPair(4, true)\n\
+        Empty\nCircle(3)\nRect { w: 2, h: 5 }\nRect { w: 2, h: 5 }\n\
+        Wrap { value: Point { x: 1, y: 2 } }\nNothing\ntrue\ntrue\ntrue\n\
+        217\n6761\n6852\ntrue\nRed\ndeep \"blue\"\n";
+    assert_eq!(jit.stdout, expected, "{}", jit.stderr);
+    assert_eq!(jit, native);
+    assert_eq!(jit, wasm);
 }

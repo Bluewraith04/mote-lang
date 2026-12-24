@@ -53,6 +53,7 @@ input! {
 
 /// Sets the package that is checked, with `std` beside it.
 pub fn set_package(writer: &mut Writer<'_>, sources: PackageSources) {
+    mote_db::syntax::set_generator(writer, crate::derive::generated_text);
     writer.set::<Package>((), Arc::new(sources), Durability::Low);
     let std = SOURCES.iter().map(|&(path, text)| {
         let file = writer.file_id(NormPath::new(path));
@@ -133,33 +134,45 @@ query! {
     }
 }
 
-/// Appends the modules of `std`, whose files are one folder.
+/// Appends the modules of `std`, parents before their children.
 fn add_std(cx: &Cx<'_>, tree: &mut ModuleTree) {
     tree.std_root = tree.modules.len();
-    let mut root = None;
     let Some(sources) = std_files(cx, ()) else {
         return;
     };
+    // The path of each module below the root, and where it is.
+    let mut index: BTreeMap<String, usize> = BTreeMap::new();
     for &file in &sources.0 {
         let path = cx.file_path(file);
-        let stem = path.as_str().rsplit('/').next();
-        let Some(stem) = stem.and_then(|s| s.strip_suffix(EXTENSION)) else {
+        let relative = path.as_str().strip_prefix("<std>/");
+        let Some(stem) = relative.and_then(|p| p.strip_suffix(EXTENSION)) else {
             continue;
         };
-        let name = intern(if root.is_none() { "std" } else { stem });
+        let module = stem.strip_suffix("/mod").unwrap_or(stem);
+        let (parent, name) = match index.is_empty() {
+            true => (None, "std"),
+            false => {
+                let (outer, name) = module.rsplit_once('/').unwrap_or(("mod", module));
+                let Some(&parent) = index.get(outer) else {
+                    mote_base::ice!("`{path}` comes before its parent");
+                };
+                (Some(parent), name)
+            }
+        };
+        let name = intern(name);
         let def = cx.intern(DefKey {
-            parent: root,
+            parent: parent.map(|at| tree.modules[at].def),
             kind: DefKind::Module,
             name,
             disambiguator: 0,
         });
+        index.insert(module.to_string(), tree.modules.len());
         tree.modules.push(Module {
             def,
-            parent: root.map(|_| tree.std_root),
+            parent,
             name,
             file,
         });
-        root.get_or_insert(def);
     }
 }
 

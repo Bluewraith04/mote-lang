@@ -215,7 +215,7 @@ pub(crate) fn check_function(
             map,
             def,
             data.map_or(0, |d| d.module),
-            data.map_or(FileId::from_u32(0), |d| map.modules[d.module].file),
+            data.map_or(FileId::from_u32(0), |d| cx.lookup(d.ast).file),
             generics_of(cx, def),
         )
     };

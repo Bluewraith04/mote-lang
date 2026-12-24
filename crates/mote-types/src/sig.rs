@@ -196,7 +196,8 @@ impl StableHash for Alias {
 /// The declaration of `def` in the current tree.
 pub(crate) fn declaration(cx: &Cx<'_>, map: &DefMap, def: DefId) -> Option<(FileId, SyntaxNode)> {
     let data = map.def(def)?;
-    let file = map.modules[data.module].file;
+    // Generated items are in files of their own.
+    let file = cx.lookup(data.ast).file;
     Some((file, ast_node(cx, data.ast)?))
 }
 
