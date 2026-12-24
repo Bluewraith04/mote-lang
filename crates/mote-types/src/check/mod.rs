@@ -11,7 +11,7 @@ mod index;
 mod iterate;
 mod method;
 mod obligations;
-mod ops;
+pub(crate) mod ops;
 mod optional;
 mod pat;
 
@@ -505,6 +505,7 @@ impl Checker<'_, '_> {
                 format!("{of}.{}", self.name_of_def(assoc))
             }
             Ty::Len(length) => length.to_string(),
+            Ty::Expr(..) => "a constant expression".into(),
             Ty::Error => "{unknown}".into(),
         }
     }

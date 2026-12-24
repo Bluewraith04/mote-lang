@@ -1,14 +1,14 @@
 //! Fixed arrays, `[T; N]`.
 
-struct Array<T, N>
+struct Array<T, const N: USize>
 
 /// The elements of an array, in order.
-pub struct ArrayIter<T, N> {
+pub struct ArrayIter<T, const N: USize> {
     items: Array<T, N>,
     at: Int
 }
 
-extend<T, N> ArrayIter<T, N>: Iter {
+extend<T, const N: USize> ArrayIter<T, N>: Iter {
     type Item = T
 
     fn next(var self) -> T? {
@@ -21,7 +21,7 @@ extend<T, N> ArrayIter<T, N>: Iter {
     }
 }
 
-extend<T, N> Array<T, N>: IntoIter {
+extend<T, const N: USize> Array<T, N>: IntoIter {
     type Item = T
     type Iter = ArrayIter<T, N>
 
@@ -30,7 +30,7 @@ extend<T, N> Array<T, N>: IntoIter {
     }
 }
 
-extend<T: Eq, N> Array<T, N>: Eq {
+extend<T: Eq, const N: USize> Array<T, N>: Eq {
     fn eq(self, other: Self) -> Bool {
         var at = 0
         while at < self.len() {
@@ -43,7 +43,7 @@ extend<T: Eq, N> Array<T, N>: Eq {
     }
 }
 
-extend<T: Ord, N> Array<T, N>: Ord {
+extend<T: Ord, const N: USize> Array<T, N>: Ord {
     /// The order of the first elements that are not equal.
     fn compare(self, other: Self) -> Ordering? {
         var at = 0
@@ -58,7 +58,7 @@ extend<T: Ord, N> Array<T, N>: Ord {
     }
 }
 
-extend<T: TotalOrd, N> Array<T, N>: TotalOrd {
+extend<T: TotalOrd, const N: USize> Array<T, N>: TotalOrd {
     fn cmp(self, other: Self) -> Ordering {
         var at = 0
         while at < self.len() {
@@ -72,7 +72,7 @@ extend<T: TotalOrd, N> Array<T, N>: TotalOrd {
     }
 }
 
-extend<T: Clone, N> Array<T, N>: Clone {
+extend<T: Clone, const N: USize> Array<T, N>: Clone {
     fn clone(self) -> Self {
         var out = self
         var at = 0
@@ -84,7 +84,7 @@ extend<T: Clone, N> Array<T, N>: Clone {
     }
 }
 
-extend<T: Debug, N> Array<T, N>: Debug {
+extend<T: Debug, const N: USize> Array<T, N>: Debug {
     fn fmt(self, var f: Formatter) -> Result<Null, FmtError> {
         f.write("[")?
         var at = 0
@@ -99,7 +99,7 @@ extend<T: Debug, N> Array<T, N>: Debug {
     }
 }
 
-extend<T: Hash, N> Array<T, N>: Hash {
+extend<T: Hash, const N: USize> Array<T, N>: Hash {
     fn hash<H: Hasher>(self, var h: H) {
         var at = 0
         while at < self.len() {
@@ -109,7 +109,7 @@ extend<T: Hash, N> Array<T, N>: Hash {
     }
 }
 
-extend<T: Default, N> Array<T, N>: Default {
+extend<T: Default, const N: USize> Array<T, N>: Default {
     fn default() -> Self {
         [T.default(); N]
     }

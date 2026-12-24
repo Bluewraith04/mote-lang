@@ -646,3 +646,23 @@ fn is_mode_test(expr: &ast::Expr) -> bool {
     let text: String = written.chars().filter(|c| !c.is_whitespace()).collect();
     matches!(text.as_str(), "@in_comptime()" | "!@in_comptime()")
 }
+
+impl Checker<'_, '_> {
+    /// The value of the const parameter a bare name stands for.
+    pub(super) fn const_parameter(&mut self, expr: &ast::Expr, span: Span) -> Option<ExprId> {
+        let ast::Expr::PathExpr(path) = expr else {
+            return None;
+        };
+        let name = path.segment()?.name()?;
+        let (name, _) = name_ref(self.file, &name)?;
+        if self.scope.iter().any(|(n, _)| *n == name) {
+            return None;
+        }
+        let params = &self.generics.params;
+        let at = params.iter().position(|p| p.name == name)?;
+        let ty = params[at].constant?;
+        let types = TyList::new(&[self.replaced(Ty::Param(at as u32))]);
+        let which = Intrinsic::ConstParameter;
+        Some(self.push(ty, span, ExprKind::Intrinsic { which, types }))
+    }
+}

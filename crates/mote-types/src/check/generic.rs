@@ -5,12 +5,13 @@ use mote_syntax::ast::{self, AstNode};
 
 use super::Checker;
 use super::method::Member;
+use crate::constexpr::same_kind;
 use crate::defs::{Entity, PathError, nearest};
 use crate::generics::{Generics, default_at, generics_of, headers_unify, is_specialised};
 use crate::infer::VarKind;
 use crate::lower::TypeScope;
 use crate::sig::{AdtSig, VariantSig, alias_type};
-use crate::ty::{DefId, DefKind, Ty, TyList};
+use crate::ty::{DefId, DefKind, IntTy, Ty, TyList};
 
 /// Which function of a name a type has.
 pub(super) enum Choice {
@@ -133,8 +134,13 @@ impl Checker<'_, '_> {
             self.wrong_arguments(span, name.as_str(), takes, written.len());
             return args;
         }
-        for (&arg, &given) in args[from..].iter().zip(written) {
-            self.table.unify(arg, given);
+        for ((&arg, &given), param) in args[from..].iter().zip(written).zip(own) {
+            match same_kind(param, &self.generics.params, given, span) {
+                Some(diag) => self.diags.push(diag),
+                None => {
+                    self.table.unify(arg, given);
+                }
+            }
         }
         args
     }
@@ -439,5 +445,26 @@ impl Checker<'_, '_> {
 
     pub(super) fn adt_type(def: DefId, args: &[Ty]) -> Ty {
         Ty::Adt(def, TyList::new(args))
+    }
+}
+
+impl Checker<'_, '_> {
+    /// The length a constant expression other than a literal stands for.
+    pub(super) fn constant_length(&mut self, written: &ast::Expr) -> Ty {
+        let length = TypeScope {
+            cx: self.cx,
+            map: self.map,
+            module: self.module,
+            file: self.file,
+            context: Some(self.def),
+            self_ty: self.generics.self_ty,
+            params: &self.generics.params,
+            used: &mut self.used,
+            diags: &mut self.diags,
+            projecting: 0,
+        }
+        .constant_expr(written, Ty::Int(IntTy::USize))
+        .0;
+        self.replaced(length)
     }
 }

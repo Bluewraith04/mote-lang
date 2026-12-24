@@ -19,7 +19,7 @@ impl Lowerer<'_, '_> {
         ty: Ty,
         span: Span,
     ) -> Lowered {
-        let value = self.intrinsic_value(which, types, span)?;
+        let value = self.intrinsic_value(which, types, ty, span)?;
         self.materialize(&value, ty, span)
     }
 
@@ -27,6 +27,7 @@ impl Lowerer<'_, '_> {
         &mut self,
         which: Intrinsic,
         types: TyList,
+        ty: Ty,
         span: Span,
     ) -> Result<ConstValue, Diverged> {
         let of = types.as_slice().first().copied();
@@ -34,6 +35,17 @@ impl Lowerer<'_, '_> {
         let int = |v: u64| ConstValue::Int(v.into());
         Ok(match (which, of) {
             (Intrinsic::InComptime, _) => ConstValue::Bool(self.refs.is_some()),
+            (Intrinsic::ConstParameter, Some(of)) => {
+                let Ty::Len(bits) = of else {
+                    self.unsupported(span, "a const argument without a value");
+                    return Err(Diverged);
+                };
+                match ty {
+                    Ty::Bool => ConstValue::Bool(bits != 0),
+                    Ty::Char => ConstValue::Char(char::from_u32(bits as u32).unwrap_or_default()),
+                    _ => ConstValue::Int(bits.into()),
+                }
+            }
             (Intrinsic::Location, _) => {
                 let at = self.offset + span.lo();
                 let position = source_position(self.cx, FileId::from_u32(self.file), at);

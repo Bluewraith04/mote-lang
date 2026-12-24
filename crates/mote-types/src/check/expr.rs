@@ -476,6 +476,10 @@ impl Checker<'_, '_> {
 
     fn path_or_field(&mut self, expr: &ast::Expr, expected: Option<Ty>) -> ExprId {
         let span = self.span(expr.syntax());
+        if let Some(found) = self.const_parameter(expr, span) {
+            return found;
+        }
+
         if let Some((value, ty)) = self.constant_named(expr) {
             return self.push(ty, span, ExprKind::Const(value));
         }

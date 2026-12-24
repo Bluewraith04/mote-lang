@@ -85,7 +85,7 @@ impl Checker<'_, '_> {
         let (Some(value), Some(count)) = (repeat.value(), repeat.count()) else {
             return self.poison(span);
         };
-        let Some((element, wanted)) = self.expected_array(expected) else {
+        let Some((element, _)) = self.expected_array(expected) else {
             self.expr(&value, None);
             return self.not_an_array(span, false);
         };
@@ -113,25 +113,10 @@ impl Checker<'_, '_> {
                 );
                 return self.poison(span);
             }
-            // The length parameter of the expected array, by its name.
-            Length::Other if self.names_parameter(&count, wanted) => wanted,
-            Length::Other => {
-                self.unsupported(at, "array lengths other than a literal");
-                return self.poison(span);
-            }
+            Length::Other => self.constant_length(&count),
         };
         let ty = self.array_of(element, length);
         self.push(ty, span, ExprKind::Repeat { value })
-    }
-
-    fn names_parameter(&self, expr: &ast::Expr, ty: Ty) -> bool {
-        let Ty::Param(at) = ty else {
-            return false;
-        };
-        self.generics
-            .params
-            .get(at as usize)
-            .is_some_and(|param| expr.syntax().text().to_string().trim() == param.name.as_str())
     }
 
     /// `a[i]`.

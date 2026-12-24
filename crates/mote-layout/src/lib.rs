@@ -83,7 +83,13 @@ fn primitive(ty: Ty, spec: TargetSpec) -> Layout {
             let parts = [integer(IntTy::I64, spec), pointer(spec)].map(|s| Arc::new(scalar(s)));
             aggregate::structure(&parts, max_size(spec)).expect("two words fit every target")
         }
-        Ty::Adt(..) | Ty::Param(_) | Ty::Proj(..) | Ty::Var(_) | Ty::Len(_) | Ty::Error => {
+        Ty::Adt(..)
+        | Ty::Param(_)
+        | Ty::Proj(..)
+        | Ty::Var(_)
+        | Ty::Len(_)
+        | Ty::Expr(..)
+        | Ty::Error => {
             mote_base::ice!("the layout of {ty:?} was asked for")
         }
     }

@@ -93,6 +93,8 @@ pub enum Intrinsic {
     Implements(DefId),
     Location,
     InComptime,
+    /// The value of a const parameter.
+    ConstParameter,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]

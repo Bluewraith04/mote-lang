@@ -82,7 +82,7 @@ impl InferTable {
 
     fn zonk_with(&self, ty: Ty, done: &mut FxHashMap<TyList, TyList>) -> Ty {
         match self.resolve(ty) {
-            of @ (Ty::Adt(_, list) | Ty::Proj(_, list)) if list.has_vars() => {
+            of @ (Ty::Adt(_, list) | Ty::Proj(_, list) | Ty::Expr(_, list)) if list.has_vars() => {
                 let resolved = match done.get(&list) {
                     Some(&resolved) => resolved,
                     None => {
@@ -117,7 +117,7 @@ impl InferTable {
                 VarKind::Float => Ty::FLOAT,
                 VarKind::Any => Ty::Var(var),
             },
-            of @ (Ty::Adt(_, list) | Ty::Proj(_, list)) if list.has_vars() => {
+            of @ (Ty::Adt(_, list) | Ty::Proj(_, list) | Ty::Expr(_, list)) if list.has_vars() => {
                 let types: Vec<Ty> = list
                     .as_slice()
                     .iter()
@@ -169,6 +169,8 @@ impl InferTable {
                 accepted
             }
             (Ty::Error, _) | (_, Ty::Error) => true,
+            // Solving the operands may fold an expression to its value.
+            (Ty::Expr(..), _) | (_, Ty::Expr(..)) => self.zonk(a) == self.zonk(b),
             (Ty::Adt(x, xs), Ty::Adt(y, ys)) | (Ty::Proj(x, xs), Ty::Proj(y, ys)) => {
                 x == y
                     && xs.as_slice().len() == ys.as_slice().len()

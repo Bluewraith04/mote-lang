@@ -2,6 +2,8 @@
 
 use mote_base::{Id, StableHash, StableHasher, Symbol};
 
+use crate::body::BinaryOp;
+
 pub use crate::list::TyList;
 
 /// What names a definition: its parent, kind, name and place among equals.
@@ -138,6 +140,44 @@ pub enum FloatTy {
     F64,
 }
 
+/// The operation of a constant expression and the integer type it works in.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct ConstOp {
+    pub op: BinaryOp,
+    pub int: IntTy,
+}
+
+impl ConstOp {
+    /// The result on two values, `None` when it is not one of the type.
+    fn apply(self, a: u64, b: u64) -> Option<u64> {
+        let width = self.int.bits().min(64);
+        let read = |v: u64| {
+            if self.int.signed() {
+                let shift = 64 - width;
+                i128::from(((v << shift) as i64) >> shift)
+            } else {
+                i128::from(v)
+            }
+        };
+        let (a, b) = (read(a), read(b));
+        let found = match self.op {
+            BinaryOp::Add => a.checked_add(b),
+            BinaryOp::Subtract => a.checked_sub(b),
+            BinaryOp::Multiply => a.checked_mul(b),
+            BinaryOp::Divide => a.checked_div(b),
+            BinaryOp::Remainder => a.checked_rem(b),
+            _ => None,
+        }?;
+        let (low, high) = if self.int.signed() {
+            (-(1i128 << (width - 1)), (1i128 << (width - 1)) - 1)
+        } else {
+            (0, (1i128 << width) - 1)
+        };
+        let mask = u64::MAX >> (64 - width);
+        (low..=high).contains(&found).then_some(found as u64 & mask)
+    }
+}
+
 /// A type. `Var` occurs only while a body is checked.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Ty {
@@ -157,8 +197,11 @@ pub enum Ty {
     /// that no conformance fixes.
     Proj(DefId, TyList),
     Var(u32),
-    /// The length of a fixed array, its second type argument.
+    /// The value of a constant argument, the bits of an integer, `Bool` or
+    /// `Char`.
     Len(u64),
+    /// An operation on constant arguments that names a parameter.
+    Expr(ConstOp, TyList),
     /// Stands for a type that was reported; it matches every type.
     Error,
 }
@@ -172,12 +215,30 @@ impl Ty {
         Ty::Adt(def, TyList::EMPTY)
     }
 
+    /// A constant expression, folded once every operand is a value. One that
+    /// has no result stays an expression.
+    pub fn constant(op: ConstOp, args: TyList) -> Ty {
+        match args.as_slice() {
+            &[Ty::Len(a), Ty::Len(b)] => match op.apply(a, b) {
+                Some(value) => Ty::Len(value),
+                None => Ty::Expr(op, args),
+            },
+            &[a, b]
+                if matches!(op.op, BinaryOp::Add | BinaryOp::Multiply) && order(b) < order(a) =>
+            {
+                Ty::Expr(op, TyList::new(&[b, a]))
+            }
+            _ => Ty::Expr(op, args),
+        }
+    }
+
     /// The type with each parameter replaced by its argument.
     pub fn substitute(self, args: &[Ty]) -> Ty {
         match self {
             Ty::Param(at) => args.get(at as usize).copied().unwrap_or(Ty::Error),
             Ty::Adt(def, list) => Ty::Adt(def, list.substitute(args)),
             Ty::Proj(def, list) => Ty::Proj(def, list.substitute(args)),
+            Ty::Expr(op, list) => Ty::constant(op, list.substitute(args)),
             other => other,
         }
     }
@@ -194,7 +255,13 @@ impl Ty {
             Ty::Float(FloatTy::F64) => "Float64",
             Ty::String => "String",
             Ty::StrSlice => "StrSlice",
-            Ty::Adt(..) | Ty::Param(_) | Ty::Proj(..) | Ty::Var(_) | Ty::Len(_) | Ty::Error => {
+            Ty::Adt(..)
+            | Ty::Param(_)
+            | Ty::Proj(..)
+            | Ty::Var(_)
+            | Ty::Len(_)
+            | Ty::Expr(..)
+            | Ty::Error => {
                 return None;
             }
         })
@@ -203,7 +270,7 @@ impl Ty {
     /// The arguments of a struct, enum or projection.
     pub fn arguments(self) -> Option<TyList> {
         match self {
-            Ty::Adt(_, list) | Ty::Proj(_, list) => Some(list),
+            Ty::Adt(_, list) | Ty::Proj(_, list) | Ty::Expr(_, list) => Some(list),
             _ => None,
         }
     }
@@ -213,6 +280,7 @@ impl Ty {
         match self {
             Ty::Adt(def, _) => Ty::Adt(def, list),
             Ty::Proj(def, _) => Ty::Proj(def, list),
+            Ty::Expr(op, _) => Ty::constant(op, list),
             other => other,
         }
     }
@@ -249,6 +317,13 @@ impl StableHash for Ty {
             args.stable_hash(hasher);
             return;
         }
+        if let Ty::Expr(op, args) = *self {
+            hasher.write_u8(14);
+            hasher.write_u8(op.op as u8);
+            hasher.write_u8(op.int as u8);
+            args.stable_hash(hasher);
+            return;
+        }
         if let Ty::Len(length) = *self {
             hasher.write_u8(13);
             hasher.write_u64(length);
@@ -269,6 +344,7 @@ impl StableHash for Ty {
             Ty::Param(at) => (11, at),
             Ty::Proj(def, _) => (12, def.index()),
             Ty::Len(_) => (13, 0),
+            Ty::Expr(..) => (14, 0),
         };
         hasher.write_u8(tag);
         hasher.write_u32(extra);
@@ -289,5 +365,14 @@ mod tests {
         assert!(IntTy::U128.holds(u128::MAX, false));
         assert!(IntTy::I128.holds(1 << 127, true));
         assert!(!IntTy::I128.holds(1 << 127, false));
+    }
+}
+
+/// The order of the operands of `+` and `*`, so that `N + 1` is `1 + N`.
+fn order(ty: Ty) -> (u8, u64) {
+    match ty {
+        Ty::Len(value) => (0, value),
+        Ty::Param(at) => (1, u64::from(at)),
+        _ => (2, 0),
     }
 }

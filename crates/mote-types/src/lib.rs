@@ -10,6 +10,7 @@ mod coherence;
 mod collect;
 pub mod comptime;
 pub mod config;
+mod constexpr;
 pub mod defs;
 pub mod entry;
 mod exhaustive;
