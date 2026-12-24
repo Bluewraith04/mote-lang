@@ -164,3 +164,17 @@ fn the_layout_built_ins_agree_with_the_layout_of_the_type() {
          fn main() {}\n",
     );
 }
+
+#[test]
+fn a_condition_on_const_parameters_outside_a_function_is_refused() {
+    for item in [
+        "struct S<const N: USize> where { N > 1 } {}",
+        "struct S {}\nextend S where { 1 > 0 } {}",
+    ] {
+        assert_eq!(
+            check(&format!("{item}\nfn main() {{}}\n")),
+            ["E8775"],
+            "{item}"
+        );
+    }
+}

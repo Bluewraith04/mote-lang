@@ -1029,6 +1029,15 @@ impl Collector<'_, '_> {
                 let span = crate::report::token_span(file, &token);
                 self.emit(unsupported(span, "`unsafe` blocks of functions"));
             }
+            // Only a function has a condition on its const parameters.
+            let conditions = item
+                .syntax()
+                .children()
+                .filter_map(mote_syntax::ast::WhereClause::cast);
+            for value in conditions.flat_map(|c| c.predicates().filter_map(|p| p.value())) {
+                let span = crate::report::node_span(file, value.syntax());
+                self.emit(unsupported(span, "a `where` condition outside a function"));
+            }
             let listed = item.members().into_iter().flat_map(|l| l.members());
             if item.trait_type().is_some() {
                 let parent = self.map.modules[module].def;
