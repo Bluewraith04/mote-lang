@@ -428,6 +428,7 @@ dependencies = [
  "mote-ir",
  "mote-ld",
  "mote-legalize",
+ "mote-syntax",
  "mote-types",
  "wasmparser",
 ]
