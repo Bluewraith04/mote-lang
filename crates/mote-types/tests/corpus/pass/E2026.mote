@@ -11,7 +11,7 @@ struct Wrapped {
 }
 
 extend Wrapped: From<Failure> {
-    fn from(own value: Failure) -> Wrapped {
+    fn from(move value: Failure) -> Wrapped {
         Wrapped { code: value.code }
     }
 }

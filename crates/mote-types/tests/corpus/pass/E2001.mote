@@ -35,7 +35,7 @@ extend Point {
         self.y += dy
     }
 
-    fn into_x(own self) -> Int {
+    fn into_x(move self) -> Int {
         self.x
     }
 }

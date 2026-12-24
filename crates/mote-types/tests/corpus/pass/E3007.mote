@@ -3,11 +3,11 @@ struct Holder<T> {
 }
 
 extend<T> Holder<T> {
-    fn get(own self) -> T {
+    fn get(move self) -> T {
         self.value
     }
 
-    fn new(own value: T) -> Self {
+    fn new(move value: T) -> Self {
         Holder { value }
     }
 }

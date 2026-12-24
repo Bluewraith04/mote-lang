@@ -25,17 +25,17 @@ enum Either<L, R> {
 }
 
 extend<A, B> Pair<A, B> {
-    fn new(own first: A, own second: B) -> Self {
+    fn new(move first: A, move second: B) -> Self {
         Pair { first, second }
     }
 
-    fn swapped(own self) -> Pair<B, A> {
+    fn swapped(move self) -> Pair<B, A> {
         match self {
             Pair { first, second } => Pair { first: second, second: first },
         }
     }
 
-    fn with<C>(own self, own other: C) -> Pair<A, C> {
+    fn with<C>(move self, move other: C) -> Pair<A, C> {
         match self {
             Pair { first, second: _ } => Pair { first, second: other },
         }
@@ -43,7 +43,7 @@ extend<A, B> Pair<A, B> {
 }
 
 extend<T> Slot<T> {
-    fn or(own self, own fallback: T) -> T {
+    fn or(move self, move fallback: T) -> T {
         match self {
             .Full(value) => value,
             .Empty => fallback,
@@ -53,11 +53,11 @@ extend<T> Slot<T> {
 
 // One instance of a type has functions of its own.
 extend Slot<Int> {
-    fn doubled(own self) -> Int {
+    fn doubled(move self) -> Int {
         self.or(0) * 2
     }
 
-    fn kind(own self) -> Int {
+    fn kind(move self) -> Int {
         1
     }
 
@@ -67,7 +67,7 @@ extend Slot<Int> {
 }
 
 extend Slot<Bool> {
-    fn kind(own self) -> Int {
+    fn kind(move self) -> Int {
         2
     }
 
@@ -77,32 +77,32 @@ extend Slot<Bool> {
 }
 
 extend<A> Pair<A, Int> {
-    fn tag(own self) -> Int {
+    fn tag(move self) -> Int {
         self.second
     }
 }
 
 extend<T> Pair<T, T> {
-    fn shared<U>(own self, own other: U) -> U {
+    fn shared<U>(move self, move other: U) -> U {
         other
     }
 }
 
 extend<T> Cell<Cell<T>> {
-    fn inner(own self) -> T {
+    fn inner(move self) -> T {
         self.value.value
     }
 }
 
-fn identity<T>(own value: T) -> T {
+fn identity<T>(move value: T) -> T {
     value
 }
 
-fn choose<T>(flag: Bool, own a: T, own b: T) -> T {
+fn choose<T>(flag: Bool, move a: T, move b: T) -> T {
     if flag { a } else { b }
 }
 
-fn nth<T>(left: Int, own value: T) -> T {
+fn nth<T>(left: Int, move value: T) -> T {
     if left == 0 {
         value
     } else {
@@ -110,7 +110,7 @@ fn nth<T>(left: Int, own value: T) -> T {
     }
 }
 
-fn wrap<T>(own value: T) -> Slot<Cell<T>> {
+fn wrap<T>(move value: T) -> Slot<Cell<T>> {
     Slot.Full(Cell { value })
 }
 

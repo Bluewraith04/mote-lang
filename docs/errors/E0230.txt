@@ -2,7 +2,7 @@ TITLE
     call-site marker outside an argument
 
 RULE
-    "var" and "own" mark an argument of a call. A receiver takes no marker.
+    "var" and "move" mark an argument of a call. A receiver takes no marker.
 
 WHY
     The marker says what a call may do with the value.

@@ -77,7 +77,7 @@ extend<T> List<T>: Draw<T> where T: Copy {
 extend Point {
     pub const ORIGIN: Point = Point { x: 0, y: 0, z: 0 }
 
-    pub fn shift(var self, own by: Int, scale: Int = 1) {
+    pub fn shift(var self, move by: Int, scale: Int = 1) {
         self.x += by * scale
     }
 
@@ -87,7 +87,7 @@ extend Point {
 fn types(
     a: [u8; 4],
     b: (Int,),
-    c: fn(var Int, own String) -> Int + Send,
+    c: fn(var Int, move String) -> Int + Send,
     d: nosuspend fn(),
     e: dyn Draw<Int> + Send,
     f: List<List<Int>>?,
@@ -122,7 +122,7 @@ fn operators() {
 
 fn postfix() {
     call(1, b: 2)
-    obj.method(var x, own y)
+    obj.method(var x, move y)
     target.push(1)
     value.finish()
     arr[0][i + 1]

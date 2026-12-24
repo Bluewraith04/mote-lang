@@ -2,7 +2,7 @@ struct Wrap<T> {
     value: T
 }
 
-fn grow<T>(own value: T, left: Int) {
+fn grow<T>(move value: T, left: Int) {
     if left > 0 {
         grow(Wrap { value }, left - 1)
     }

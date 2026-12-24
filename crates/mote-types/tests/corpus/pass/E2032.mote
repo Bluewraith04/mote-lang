@@ -1,9 +1,9 @@
 fn read(n: Int) {}
 
-fn take(own n: Int) {}
+fn take(move n: Int) {}
 
 fn main() {
     var total = 0
     read(total)
-    take(own total)
+    take(move total)
 }

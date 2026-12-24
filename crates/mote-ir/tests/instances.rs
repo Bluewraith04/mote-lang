@@ -17,11 +17,11 @@ fn main() {
     if b && a == 1 {}
 }
 
-fn identity<T>(own value: T) -> T {
+fn identity<T>(move value: T) -> T {
     value
 }
 
-fn twice<T>(own value: T) -> T {
+fn twice<T>(move value: T) -> T {
     identity(identity(value))
 }
 ";

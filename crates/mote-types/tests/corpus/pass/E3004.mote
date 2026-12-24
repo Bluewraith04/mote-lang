@@ -3,7 +3,7 @@ enum Slot<T> {
     Empty
 }
 
-fn value_or<T>(own slot: Slot<T>, own fallback: T) -> T {
+fn value_or<T>(move slot: Slot<T>, move fallback: T) -> T {
     match slot {
         .Full(value) => value,
         .Empty => fallback,

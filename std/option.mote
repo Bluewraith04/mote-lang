@@ -18,7 +18,7 @@ extend<T> Option<T> {
     }
 
     /// The value, or `other` without one.
-    pub fn unwrap_or(own self, own other: T) -> T {
+    pub fn unwrap_or(move self, move other: T) -> T {
         match self {
             Some(value) => value,
             None => other,
@@ -26,7 +26,7 @@ extend<T> Option<T> {
     }
 
     /// This optional when it has a value, else `other`.
-    pub fn or(own self, own other: T?) -> T? {
+    pub fn or(move self, move other: T?) -> T? {
         match self {
             Some(value) => Some(value),
             None => other,
@@ -34,7 +34,7 @@ extend<T> Option<T> {
     }
 
     /// The value of the one that has one, `null` when both or neither do.
-    pub fn xor(own self, own other: T?) -> T? {
+    pub fn xor(move self, move other: T?) -> T? {
         match self {
             Some(value) => match other {
                 Some(_) => None,
@@ -45,7 +45,7 @@ extend<T> Option<T> {
     }
 
     /// `Ok` of the value, or `Err` of `error` without one.
-    pub fn ok_or<E>(own self, own error: E) -> Result<T, E> {
+    pub fn ok_or<E>(move self, move error: E) -> Result<T, E> {
         match self {
             Some(value) => Result.Ok(value),
             None => Result.Err(error),
@@ -60,7 +60,7 @@ extend<T> Option<T> {
     }
 
     /// Puts `value` in and gives what was there.
-    pub fn replace(var self, own value: T) -> T? {
+    pub fn replace(var self, move value: T) -> T? {
         let old = self
         self = Some(value)
         old

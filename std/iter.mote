@@ -13,14 +13,14 @@ pub trait IntoIter {
     type Item
     type Iter: Iter<Item = Self.Item>
 
-    fn into_iter(own self) -> Self.Iter
+    fn into_iter(move self) -> Self.Iter
 }
 
 extend<I: Iter> I: IntoIter {
     type Item = (I as Iter).Item
     type Iter = I
 
-    fn into_iter(own self) -> I {
+    fn into_iter(move self) -> I {
         self
     }
 }

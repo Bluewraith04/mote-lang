@@ -97,7 +97,7 @@ E2027 | error | types | "!" applied to a non-optional value | active | - | - | -
 E2028 | error | types | "??" left operand is not optional | active | - | - | - | -
 E2029 | error | types | "?." on a non-optional value | active | - | - | - | -
 E2031 | error | types | missing "var" marker on an argument | active | - | - | - | -
-E2032 | error | types | unexpected "var" or "own" marker | active | - | - | - | -
+E2032 | error | types | unexpected "var" or "move" marker | active | - | - | - | -
 E2033 | error | types | immutable place changed, or temporary "var" argument | active | - | - | - | -
 E2034 | error | types | retired | retired | - | - | - | -
 E2036 | error | types | wrong number of arguments | active | - | - | - | -

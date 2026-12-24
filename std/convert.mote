@@ -2,11 +2,11 @@
 
 /// A type made from a value of `T`.
 pub trait From<T> {
-    fn from(own value: T) -> Self
+    fn from(move value: T) -> Self
 }
 
 extend<T> T: From<T> {
-    fn from(own value: T) -> T {
+    fn from(move value: T) -> T {
         value
     }
 }

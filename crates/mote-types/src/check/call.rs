@@ -1,4 +1,4 @@
-//! Calls, methods, arguments and the `var` and `own` markers.
+//! Calls, methods, arguments and the `var` and `move` markers.
 
 use mote_base::{Code, Span, Symbol, intern};
 use mote_syntax::ast::{self, AstNode};
@@ -19,7 +19,7 @@ use crate::sig::{Convention, FnSig, Shape, item_signature};
 use crate::traits::trait_member;
 use crate::ty::{DefId, DefKind, Ty, TyList};
 
-/// A `var` or `own` written before an argument.
+/// A `var` or `move` written before an argument.
 #[derive(Clone, Copy)]
 struct Marker {
     var: bool,
@@ -95,7 +95,7 @@ impl Checker<'_, '_> {
     }
 
     fn unexpected_marker(&mut self, marker: Marker) {
-        let word = if marker.var { "var" } else { "own" };
+        let word = if marker.var { "var" } else { "move" };
         self.report(
             Code::E2032,
             marker.span,
@@ -868,7 +868,7 @@ impl Checker<'_, '_> {
                 let at = self.body.expr(id).span;
                 self.missing_var(at);
             }
-            (Convention::Own, Some(marker)) if !marker.var => {}
+            (Convention::Move, Some(marker)) if !marker.var => {}
             (_, Some(marker)) => self.unexpected_marker(marker),
             (_, None) => {}
         }

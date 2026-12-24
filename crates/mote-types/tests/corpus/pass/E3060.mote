@@ -24,7 +24,7 @@ extend Pair<Bool, Bool> {
 }
 
 extend<T> Pair<T, T> {
-    fn left(own self) -> T {
+    fn left(move self) -> T {
         self.first
     }
 }

@@ -12,7 +12,7 @@ extend Link: Chain {
     type Second = Self.First
 }
 
-fn second<T: Chain>(own value: T.Second) -> T.Second {
+fn second<T: Chain>(move value: T.Second) -> T.Second {
     value
 }
 

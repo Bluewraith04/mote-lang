@@ -88,7 +88,7 @@ pub enum Intrinsic {
     /// The field at this position.
     OffsetOf(u32),
     HasPadding,
-    IsFlat,
+    HasIndirections,
     TypeName,
     Implements(DefId),
     Location,

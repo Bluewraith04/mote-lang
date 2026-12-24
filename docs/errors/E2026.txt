@@ -31,7 +31,7 @@ RIGHT
         }
 
         extend Parsing: From<Reading> {
-            fn from(own value: Reading) -> Parsing {
+            fn from(move value: Reading) -> Parsing {
                 Parsing { code: value.code }
             }
         }

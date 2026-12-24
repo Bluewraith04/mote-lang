@@ -204,7 +204,7 @@ symbols! {
     ENUM = "enum", EXTEND = "extend", EXTERN = "extern", FALSE = "false",
     FN = "fn", FOR = "for", IF = "if", IMPORT = "import", IN = "in",
     INCLUDE = "include", LET = "let", LOOP = "loop", MATCH = "match",
-    NOSUSPEND = "nosuspend", NULL = "null", OWN = "own", PUB = "pub",
+    MOVE = "move", NOSUSPEND = "nosuspend", NULL = "null", PUB = "pub",
     RETURN = "return", SCOPE = "scope", SELF_VALUE = "self", SELF_TYPE = "Self",
     SPAWN = "spawn", STATIC = "static", STRUCT = "struct", SUPER = "super",
     TRAIT = "trait", TRUE = "true", TYPE = "type", UNSAFE = "unsafe",

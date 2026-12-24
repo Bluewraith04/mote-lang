@@ -123,7 +123,7 @@ impl Parser<'_> {
         self.expect(KW_FN);
         if self.at(L_PAREN) {
             self.separated(R_PAREN, |p| {
-                if matches!(p.current(), KW_VAR | KW_OWN) {
+                if matches!(p.current(), KW_VAR | KW_MOVE) {
                     p.bump();
                 }
                 p.ty();
@@ -158,7 +158,7 @@ impl Parser<'_> {
 
     fn bound(&mut self) {
         let m = self.start();
-        let marked = matches!(self.current(), KW_VAR | KW_OWN);
+        let marked = matches!(self.current(), KW_VAR | KW_MOVE);
         if marked || matches!(self.current(), KW_FN | KW_NOSUSPEND) {
             if marked {
                 self.bump();

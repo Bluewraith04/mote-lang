@@ -8,7 +8,7 @@ struct Point {
 
 extend Point: Source {}
 
-fn item<S: Source>(own value: S.Item) -> S.Item {
+fn item<S: Source>(move value: S.Item) -> S.Item {
     value
 }
 

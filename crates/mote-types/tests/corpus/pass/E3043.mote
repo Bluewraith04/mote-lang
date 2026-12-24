@@ -2,7 +2,7 @@ trait Ops<By> {
     type Out
     fn apply(var self, by: By) -> Self.Out
     fn same(self, other: Self) -> Self
-    fn generic<T: Mark>(self, own a: T) -> T
+    fn generic<T: Mark>(self, move a: T) -> T
 }
 
 trait Mark {}
@@ -22,7 +22,7 @@ extend Point: Ops<Bool> {
         Point { x: other.x }
     }
 
-    fn generic<U: Mark>(self, own a: U) -> U {
+    fn generic<U: Mark>(self, move a: U) -> U {
         a
     }
 }

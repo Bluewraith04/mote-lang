@@ -306,7 +306,7 @@ impl Parser<'_> {
         self.separated(R_PAREN, |p| {
             let param = p.start();
             p.attrs();
-            if matches!(p.current(), KW_VAR | KW_OWN) {
+            if matches!(p.current(), KW_VAR | KW_MOVE) {
                 p.bump();
             }
             let kind = match p.current() {

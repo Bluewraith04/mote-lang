@@ -19,8 +19,8 @@ Visibility = pkg:'IDENT'
 FnItem(HasName HasVisibility HasAttrs HasDocComments HasGenericParams HasWhere HasBody) =
     params:ParamList ret_type:RetType abi:'STRING' unsafe_token:'KW_UNSAFE'
 ParamList = self_param:SelfParam params:Param*
-SelfParam(HasAttrs HasDocComments) = var_token:'KW_VAR' own_token:'KW_OWN' self_token:'KW_SELF' ty:Type
-Param(HasName HasAttrs HasDocComments) = var_token:'KW_VAR' own_token:'KW_OWN' ty:Type default:ParamDefault
+SelfParam(HasAttrs HasDocComments) = var_token:'KW_VAR' move_token:'KW_MOVE' self_token:'KW_SELF' ty:Type
+Param(HasName HasAttrs HasDocComments) = var_token:'KW_VAR' move_token:'KW_MOVE' ty:Type default:ParamDefault
 ParamDefault = value:Expr
 RetType = ty:Type
 
@@ -70,7 +70,7 @@ WhereClause = predicates:WherePred*
 WherePred(HasBounds) = ty:Type value:ConstArg
 BoundList = bounds:Bound* callables:CallableBound*
 Bound = maybe_token:'QUESTION' ty:PathType
-CallableBound = var_token:'KW_VAR' own_token:'KW_OWN' ty:FnType
+CallableBound = var_token:'KW_VAR' move_token:'KW_MOVE' ty:FnType
 
 PathType = segments:PathSegment*
 PathSegment = name:NameRef generic_args:GenericArgList
@@ -105,7 +105,7 @@ StructLit = fields:StructLitField* base:StructLitBase
 StructLitField(HasAttrs) = name:NameRef value:Expr
 StructLitBase = expr:Expr
 Closure = params:ClosureParam* ret_type:RetType body:Expr
-ClosureParam = var_token:'KW_VAR' own_token:'KW_OWN' pat:Pat ty:Type
+ClosureParam = var_token:'KW_VAR' move_token:'KW_MOVE' pat:Pat ty:Type
 IfExpr = condition:Expr cond_chain:CondChain else_if:IfExpr@KW_ELSE else_block:Block@KW_ELSE
 CondChain = lets:LetCond* exprs:Expr*
 LetCond = pat:Pat value:Expr
@@ -140,7 +140,7 @@ PrefixExpr = operand:Expr
 CastExpr = expr:Expr ty:Type
 RangeExpr =
 AssignExpr = target:Expr value:Expr#1
-MarkedExpr = var_token:'KW_VAR' own_token:'KW_OWN' inner:Expr
+MarkedExpr = var_token:'KW_VAR' move_token:'KW_MOVE' inner:Expr
 FstringExpr = interpolations:FstringInterp*
 FstringInterp = expr:Expr nested:FspecInterp*
 FspecInterp = expr:Expr

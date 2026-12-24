@@ -7,12 +7,12 @@ const AT: USize = @offset_of<Point>("y")
 const SIZE: USize = @size_of<Point>()
 const ALIGN: USize = @align_of<Point>()
 const PADDED: Bool = @has_padding<Point>()
-const FLAT: Bool = @is_flat<Point>()
+const PLAIN: Bool = !@has_indirections<Point>()
 
 fn main() {
     println(AT)
     println(SIZE)
     println(ALIGN)
     println(PADDED)
-    println(FLAT)
+    println(PLAIN)
 }

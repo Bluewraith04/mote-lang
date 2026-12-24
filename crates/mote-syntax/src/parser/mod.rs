@@ -92,7 +92,7 @@ pub(crate) struct Parser<'a> {
     /// Tokens that closed a generic list, so they can end a line.
     closed: Vec<usize>,
     pub(crate) no_struct: bool,
-    /// The next expression may start with `var` or `own`.
+    /// The next expression may start with `var` or `move`.
     pub(crate) marker: bool,
     depth: u32,
     limits: &'a Limits,

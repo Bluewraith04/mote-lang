@@ -21,7 +21,7 @@ extend Point: Ops {
     fn count(self) {} //~ E3043
     fn kind(self, a: Bool) {} //~ E3043
     fn name(self, b: Int) {} //~ E3043
-    fn mode(self, own a: Int) {} //~ E3043
+    fn mode(self, move a: Int) {} //~ E3043
     fn result(self) {} //~ E3043
     fn default(self, a: Int = 1) {} //~ E3043
     fn generic(self, a: Int) {} //~ E3043
