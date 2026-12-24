@@ -1,11 +1,12 @@
 TITLE
-    invalid array length
+    invalid constant in a type
 
 RULE
-    An array has from 0 to 4294967295 elements.
+    An array length or constant argument has a value its type holds. An array
+    has from 0 to 4294967295 elements.
 
 WHY
-    A length outside this range has no layout.
+    A type without such a value has no layout.
 
 WRONG
         struct Table {
@@ -19,6 +20,8 @@ RIGHT
 
 FIXES
     1. Write a smaller, positive length.
+    2. Use arguments at which the expression does not fail, overflow or divide
+       by zero.
 
 SEE ALSO
     E2053
