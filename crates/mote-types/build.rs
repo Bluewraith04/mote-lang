@@ -51,14 +51,16 @@ fn integer(out: &mut String, name: &str, signed: bool, width: Option<u32>) {
             "WrappingSub.wrapping(0 as USize, 1)".to_string(),
         ),
     };
-    if let Some(bits) = width {
-        write!(
-            out,
-            "pub const MIN: {name} = {least}\npub const MAX: {name} = {largest}\n\
-             pub const BITS: Int = {bits}\n"
-        )
-        .expect("writing to a string");
-    }
+    let bits = width.map_or_else(
+        || "(@size_of<USize>() * 8) as Int".to_string(),
+        |bits| bits.to_string(),
+    );
+    write!(
+        out,
+        "pub const MIN: {name} = {least}\npub const MAX: {name} = {largest}\n\
+         pub const BITS: Int = {bits}\n"
+    )
+    .expect("writing to a string");
     let pair = |op: &str| format!("{op}(self, other: {name}) -> {name}");
     method(out, &pair("min"), "if other < self { other } else { self }");
     method(out, &pair("max"), "if other > self { other } else { self }");
