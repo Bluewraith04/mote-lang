@@ -37,6 +37,11 @@ impl Checker<'_, '_> {
             .unwrap_or_default();
         let (type_count, value_count) = match name {
             "size_of" | "align_of" | "has_padding" | "has_indirections" | "type_name" => (1, 0),
+            "type_info" | "fields" | "variants" => (1, 0),
+            "field" => (0, 2),
+            "variant_payload" => (0, 2),
+            "variant_index" => (0, 1),
+            "new_variant" => (1, args.len().max(1)),
             "offset_of" => (1, 1),
             "implements" => (2, 0),
             "compile_error" | "compile_warn" | "feature" | "embed_file" | "embed_str" => (0, 1),
@@ -44,11 +49,6 @@ impl Checker<'_, '_> {
             "target" | "location" | "in_comptime" => (0, 0),
             "package" => {
                 self.unsupported(span, "`@package`, which reads a package manifest");
-                return self.poison(span);
-            }
-            "type_info" | "fields" | "variants" | "field" | "variant_payload" | "new_variant"
-            | "variant_index" | "meta" => {
-                self.unsupported(span, &format!("`@{name}`, which reflects on a type"));
                 return self.poison(span);
             }
             "caller_location" => {
@@ -83,6 +83,11 @@ impl Checker<'_, '_> {
             "has_indirections" => self.query(Intrinsic::HasIndirections, &types, Ty::Bool, span),
             "type_name" => self.query(Intrinsic::TypeName, &types, Ty::StrSlice, span),
             "offset_of" => self.offset_of(&types[0], &args[0], span),
+            "type_info" | "fields" | "variants" => self.reflect_type(name, &types[0], span),
+            "field" => self.field_named(&args[0], &args[1], span),
+            "variant_payload" => self.variant_payload(&args[0], &args[1], span),
+            "variant_index" => self.variant_index(&args[0], span),
+            "new_variant" => self.new_variant(&types[0], &args, span, expected),
             "implements" => self.implements_query(&types, span),
             "compile_error" => {
                 if let Some(message) = self.comptime_string(&args[0]) {
@@ -130,7 +135,7 @@ impl Checker<'_, '_> {
         }
     }
 
-    fn unit(&mut self, span: Span) -> ExprId {
+    pub(super) fn unit(&mut self, span: Span) -> ExprId {
         let kind = ExprKind::Block {
             stmts: Vec::new(),
             tail: None,
@@ -138,15 +143,22 @@ impl Checker<'_, '_> {
         self.push(Ty::Null, span, kind)
     }
 
-    fn intrinsic(&mut self, which: Intrinsic, types: Vec<Ty>, ty: Ty, span: Span) -> ExprId {
+    pub(super) fn intrinsic(
+        &mut self,
+        which: Intrinsic,
+        types: Vec<Ty>,
+        ty: Ty,
+        span: Span,
+    ) -> ExprId {
         let types = TyList::new(&types);
         self.push(ty, span, ExprKind::Intrinsic { which, types })
     }
 
     /// The type argument of a query. Outside what an instance selects it
     /// names no parameter.
-    fn queried(&mut self, written: &ast::GenericArg, span: Span) -> Ty {
+    pub(super) fn queried(&mut self, written: &ast::GenericArg, span: Span) -> Ty {
         let ty = match written.ty() {
+            None if let Some(ty) = self.type_argument_value(written) => ty,
             Some(written) => self.lower_type(&written),
             None => Ty::Error,
         };
@@ -241,7 +253,7 @@ impl Checker<'_, '_> {
     }
 
     /// The string a compile time argument stands for.
-    fn comptime_string(&mut self, written: &ast::Expr) -> Option<Arc<str>> {
+    pub(super) fn comptime_string(&mut self, written: &ast::Expr) -> Option<Arc<str>> {
         let at = self.span(written.syntax());
         let (mut value, outer) = self.computed_argument(written, Ty::StrSlice);
         if self.table.default_of(self.ty_of(value)) == Ty::String {
@@ -266,7 +278,7 @@ impl Checker<'_, '_> {
     }
 
     /// An argument that compile time runs, and the locals before it.
-    fn computed_argument(&mut self, written: &ast::Expr, ty: Ty) -> (ExprId, u32) {
+    pub(super) fn computed_argument(&mut self, written: &ast::Expr, ty: Ty) -> (ExprId, u32) {
         let outer = self.body.locals.len() as u32;
         let first = self.body.exprs.len() as ExprId;
         self.stage();
@@ -303,7 +315,7 @@ impl Checker<'_, '_> {
     }
 
     /// The struct or enum of `std` called `name`.
-    fn std_type(&self, module: &str, name: &str) -> Ty {
+    pub(super) fn std_type(&self, module: &str, name: &str) -> Ty {
         match self.map.std_item(module, name) {
             Some(def) => Ty::adt(def),
             None => mote_base::ice!("`std.{module}.{name}` is missing"),

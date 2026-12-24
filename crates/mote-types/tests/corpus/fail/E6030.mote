@@ -1,0 +1,9 @@
+fn sizes() {
+    comptime for i in 0..2 {
+        println(@size_of<{ i }>()) //~ E6030
+    }
+}
+
+fn main() {
+    sizes()
+}

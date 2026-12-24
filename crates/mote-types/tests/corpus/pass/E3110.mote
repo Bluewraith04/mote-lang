@@ -1,0 +1,12 @@
+@derive(Eq, Ord)
+struct Line {
+    from: Int,
+}
+
+@derive(Display)
+enum Way {
+    Up,
+    Down,
+}
+
+fn main() {}

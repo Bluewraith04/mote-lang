@@ -14,6 +14,7 @@ mod obligations;
 pub(crate) mod ops;
 mod optional;
 mod pat;
+mod reflect;
 
 use std::sync::Arc;
 

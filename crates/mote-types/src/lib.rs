@@ -24,6 +24,7 @@ mod list;
 mod lower;
 pub mod modules;
 mod package;
+pub mod reflect;
 mod report;
 pub mod sig;
 mod solve;

@@ -1,0 +1,13 @@
+struct Point {
+    x: Int,
+}
+
+fn sizes() {
+    comptime for f in @fields<Point>() {
+        println(@size_of<{ f.ty }>())
+    }
+}
+
+fn main() {
+    sizes()
+}

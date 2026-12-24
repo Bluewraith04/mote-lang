@@ -1,0 +1,7 @@
+@derive(Display)
+enum Shape {
+    Empty,
+    Circle(Int), //~ E3113
+}
+
+fn main() {}

@@ -1,0 +1,11 @@
+@derive(Eq)
+struct Plain {
+    x: Int,
+}
+
+@derive(Eq)
+struct Holder {
+    plain: Plain,
+}
+
+fn main() {}

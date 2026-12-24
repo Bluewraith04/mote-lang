@@ -1,0 +1,34 @@
+TITLE
+    not a derive generator
+
+RULE
+    A generator is `@derive_fn fn name(input: DeriveInput) -> DeriveOutput`.
+
+WHY
+    `@derive` calls the function with the declaration.
+
+WRONG
+        fn json() {}
+
+        @derive(json) //~ E6092
+        struct Point {
+            x: Int,
+        }
+
+        fn main() {
+            json()
+        }
+
+RIGHT
+        @derive(Debug)
+        struct Point {
+            x: Int,
+        }
+
+        fn main() {}
+
+FIXES
+    1. Name a derivable trait.
+
+SEE ALSO
+    E3110

@@ -3,10 +3,11 @@
 use std::sync::Arc;
 
 use mote_base::{FileId, Span};
-use mote_layout::layout_of;
+use mote_layout::{Variants, layout_of};
 use mote_types::body::Intrinsic;
 use mote_types::comptime::{ConstValue, has_indirections, source_position};
 use mote_types::generics::type_name;
+use mote_types::reflect::{Placed, Reflect};
 use mote_types::{Predicate, Ty, TyList, holds};
 
 use super::{Diverged, Lowered, Lowerer};
@@ -69,6 +70,9 @@ impl Lowerer<'_, '_> {
                 ConstValue::Bool(has_indirections(self.cx, of))
             }
             (Intrinsic::TypeName, Some(of)) => text(&type_name(&self.map, of)),
+            (Intrinsic::TypeInfo | Intrinsic::Fields | Intrinsic::Variants, Some(of)) => {
+                self.reflected(which, of, span)?
+            }
             (which, Some(of)) => {
                 let Some(layout) = layout_of(self.cx, (of, self.types.target)) else {
                     self.unsupported(span, "a layout query of a type without a layout");
@@ -88,6 +92,38 @@ impl Lowerer<'_, '_> {
                 }
             }
             _ => mote_base::ice!("a built-in without a type argument"),
+        })
+    }
+}
+
+impl Lowerer<'_, '_> {
+    /// What `@type_info`, `@fields` or `@variants` gives for `of`.
+    fn reflected(&mut self, which: Intrinsic, of: Ty, span: Span) -> Result<ConstValue, Diverged> {
+        let Some(layout) = layout_of(self.cx, (of, self.types.target)) else {
+            self.unsupported(span, "reflection of a type without a layout");
+            return Err(Diverged);
+        };
+        let offsets = match &layout.variants {
+            Variants::Single => vec![layout.fields.offsets.to_vec()],
+            Variants::Tagged { variants, .. } | Variants::Niche { variants, .. } => {
+                variants.iter().map(|v| v.fields.offsets.to_vec()).collect()
+            }
+        };
+        let from = self.map.def(self.body_instance.0).map_or(0, |d| d.module);
+        let reflect = Reflect {
+            cx: self.cx,
+            map: &self.map,
+            from,
+            placed: Placed {
+                size: layout.size,
+                align: layout.align,
+                offsets,
+            },
+        };
+        Ok(match which {
+            Intrinsic::Fields => ConstValue::List(reflect.fields(of)),
+            Intrinsic::Variants => ConstValue::List(reflect.variants(of)),
+            _ => reflect.type_info(of),
         })
     }
 }

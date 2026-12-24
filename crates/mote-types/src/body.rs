@@ -95,6 +95,9 @@ pub enum Intrinsic {
     InComptime,
     /// The value of a const parameter.
     ConstParameter,
+    TypeInfo,
+    Fields,
+    Variants,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]

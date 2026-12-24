@@ -1,0 +1,38 @@
+TITLE
+    derive generator is in the same package
+
+RULE
+    A `@derive_fn` generator is declared in another package than what it expands.
+
+WHY
+    A generator is compiled before the package that uses it.
+
+WRONG
+        import std.reflect.DeriveInput
+        import std.reflect.DeriveOutput
+
+        @derive_fn
+        fn Json(input: DeriveInput) -> DeriveOutput {
+            DeriveOutput { items: String.new(), errors: List.new() }
+        }
+
+        @derive(Json) //~ E6091
+        struct Point {
+            x: Int,
+        }
+
+        fn main() {}
+
+RIGHT
+        @derive(Debug)
+        struct Point {
+            x: Int,
+        }
+
+        fn main() {}
+
+FIXES
+    1. Write the `extend` block by hand.
+
+SEE ALSO
+    E6092

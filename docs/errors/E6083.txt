@@ -1,0 +1,30 @@
+TITLE
+    nested list in @meta
+
+RULE
+    A value of `@meta` is a literal or a list of literals.
+
+WHY
+    `MetaValue` holds one level of list.
+
+WRONG
+        @meta(names = [["a"]]) //~ E6083
+        struct Point {
+            x: Int,
+        }
+
+        fn main() {}
+
+RIGHT
+        @meta(names = ["a", "b"])
+        struct Point {
+            x: Int,
+        }
+
+        fn main() {}
+
+FIXES
+    1. Write one list.
+
+SEE ALSO
+    E6080

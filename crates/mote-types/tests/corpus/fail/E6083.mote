@@ -1,0 +1,6 @@
+@meta(names = [["a"]]) //~ E6083
+struct Point {
+    x: Int,
+}
+
+fn main() {}

@@ -2,9 +2,10 @@
 
 use std::sync::Arc;
 
-use mote_base::Span;
+use mote_base::{Code, Diag, Span};
 use mote_types::body::{ExprId, LoopId};
 use mote_types::comptime::{ConstValue, comptime_values, const_value, replay};
+use mote_types::reflect::type_number;
 use mote_types::ty::DefId;
 use mote_types::{Ty, TyList, adt_instance};
 
@@ -78,6 +79,9 @@ impl Lowerer<'_, '_> {
     }
 
     fn materialize_inner(&mut self, value: &ConstValue, ty: Ty, span: Span) -> Lowered {
+        if self.refs.is_none() && value.holds_type() {
+            return self.holds_types(span);
+        }
         let Some(ir) = self.value_type(ty) else {
             return Ok(None);
         };
@@ -88,6 +92,11 @@ impl Lowerer<'_, '_> {
             ConstValue::Int(v) => Some(self.b.iconst(ir, *v)),
             ConstValue::Float(bits) => Some(self.b.emit1(Op::Fconst(*bits), ir, None)),
             ConstValue::Str(text) => self.string_value(text, ty),
+            ConstValue::Type(of) if self.refs.is_some() => {
+                let number = ConstValue::Int(type_number(*of).into());
+                self.aggregate(0, &[number], ty, false, span)?
+            }
+            ConstValue::Type(_) => return self.holds_types(span),
             ConstValue::Struct(fields) => match self.types.array(ty) {
                 Some((element, _)) => self.array_value(ty, element, fields, span)?,
                 None => self.aggregate(0, fields, ty, false, span)?,
@@ -101,6 +110,18 @@ impl Lowerer<'_, '_> {
                 return Err(Diverged);
             }
         })
+    }
+
+    /// Refuses a value with a `Type` in it where the program would hold it.
+    fn holds_types(&mut self, span: Span) -> Lowered {
+        self.failed = true;
+        let at = Span::new(span.file, span.lo() + self.offset, span.hi() + self.offset);
+        let diag = Diag::error(Code::E6030, "this value cannot exist at run time")
+            .primary(at, "it holds a `Type`")
+            .rule("A `Type` exists only while the program is compiled.")
+            .help("read what the program needs from it at compile time");
+        self.diags.push(diag);
+        Err(Diverged)
     }
 
     /// A list in compile time code, which the interpreter builds when the

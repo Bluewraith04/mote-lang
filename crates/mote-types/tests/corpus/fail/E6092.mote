@@ -1,0 +1,10 @@
+fn json() {}
+
+@derive(json) //~ E6092
+struct Point {
+    x: Int,
+}
+
+fn main() {
+    json()
+}

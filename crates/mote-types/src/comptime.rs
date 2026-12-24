@@ -37,6 +37,21 @@ pub enum ConstValue {
     Variant(u32, Vec<ConstValue>),
     /// The elements of a `List` or `Slice`.
     List(Vec<ConstValue>),
+    /// A `std.reflect.Type`, which only compile time holds.
+    Type(Ty),
+}
+
+impl ConstValue {
+    /// Whether a `Type` is part of the value.
+    pub fn holds_type(&self) -> bool {
+        match self {
+            ConstValue::Type(_) => true,
+            ConstValue::Struct(values)
+            | ConstValue::Variant(_, values)
+            | ConstValue::List(values) => values.iter().any(ConstValue::holds_type),
+            _ => false,
+        }
+    }
 }
 
 /// An expression to evaluate: the body it is the root of, for one instance.

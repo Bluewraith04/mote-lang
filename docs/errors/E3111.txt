@@ -1,0 +1,40 @@
+TITLE
+    derive needs a conformance a field lacks
+
+RULE
+    Every field of a type has the trait that is derived for the type.
+
+WHY
+    A derived method calls the same method on each field.
+
+WRONG
+        struct Plain {
+            x: Int,
+        }
+
+        @derive(Eq)
+        struct Holder {
+            plain: Plain, //~ E3111
+        }
+
+        fn main() {}
+
+RIGHT
+        @derive(Eq)
+        struct Plain {
+            x: Int,
+        }
+
+        @derive(Eq)
+        struct Holder {
+            plain: Plain,
+        }
+
+        fn main() {}
+
+FIXES
+    1. Give the type of the field the trait.
+    2. Write the `extend` block by hand.
+
+SEE ALSO
+    E3110

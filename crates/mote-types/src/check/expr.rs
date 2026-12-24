@@ -11,6 +11,7 @@ use super::generic::Written;
 use super::{Checker, Entry, Site};
 use crate::body::{Callee, ExprId, ExprKind, Literal};
 use crate::collect::name_ref;
+use crate::comptime::ConstValue;
 use crate::defs::{Entity, PathError, nearest};
 use crate::infer::VarKind;
 use crate::report::first_token;
@@ -741,7 +742,7 @@ impl Checker<'_, '_> {
     }
 
     /// The field `name` of `base`; `indexed` when it was written as a number.
-    fn field_of(
+    pub(super) fn field_of(
         &mut self,
         base: ExprId,
         name: Symbol,
@@ -784,6 +785,11 @@ impl Checker<'_, '_> {
             let fields = &adt.variants[0].fields;
             if let Some(at) = fields.iter().position(|f| f.name == name) {
                 self.check_field_access(*def, fields[at].vis, name, name_span);
+                // A field of a value known here is a value known here.
+                if let ExprKind::Const(ConstValue::Struct(values)) = &self.body.expr(base).kind {
+                    let value = values[at].clone();
+                    return self.push(fields[at].ty, span, ExprKind::Const(value));
+                }
                 let kind = ExprKind::Field {
                     base,
                     field: at as u32,

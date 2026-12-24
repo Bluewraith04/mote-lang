@@ -1,0 +1,31 @@
+TITLE
+    trait is not derivable
+
+RULE
+    `@derive` takes a trait that has a generator, and `Display` only for an enum.
+
+WHY
+    A derived conformance follows from the shape of the declaration alone.
+
+WRONG
+        @derive(Serialize) //~ E3110
+        struct Line {
+            from: Int,
+        }
+
+        fn main() {}
+
+RIGHT
+        @derive(Eq, Ord)
+        struct Line {
+            from: Int,
+        }
+
+        fn main() {}
+
+FIXES
+    1. Name a derivable trait.
+    2. Write the `extend` block by hand.
+
+SEE ALSO
+    E6092

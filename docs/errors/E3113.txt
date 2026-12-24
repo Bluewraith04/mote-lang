@@ -1,0 +1,34 @@
+TITLE
+    derived Display on an enum with a payload
+
+RULE
+    `Display` is derived only for an enum whose variants have no payload.
+
+WHY
+    A derived `Display` writes the name of a variant and nothing else.
+
+WRONG
+        @derive(Display)
+        enum Shape {
+            Empty,
+            Circle(Int), //~ E3113
+        }
+
+        fn main() {}
+
+RIGHT
+        @derive(Display)
+        enum Shape {
+            @display("nothing")
+            Empty,
+            Circle,
+        }
+
+        fn main() {}
+
+FIXES
+    1. Write `extend T: Display` by hand.
+    2. Derive `Debug`.
+
+SEE ALSO
+    E3110

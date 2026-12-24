@@ -5,3 +5,7 @@ fn peek(account: Account) -> Int {
 }
 
 fn main() {}
+
+fn read_by_name(account: Account) -> Int {
+    @field(account, "balance") //~ E1032
+}

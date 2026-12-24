@@ -58,11 +58,27 @@ pub(crate) fn admit(config: BuildConfig, file: FileId, node: &SyntaxNode) -> (bo
                 diags: &mut diags,
             };
             keep &= eval.all(&attr);
+        } else if attr_name(&attr) == "meta" && nests_lists(&attr) {
+            diags.push(error(
+                Code::E6083,
+                node_span(file, attr.syntax()),
+                "a list of `@meta` cannot hold a list",
+                "The values of `@meta` are literals and lists of literals.",
+                "write one level of list",
+            ));
         } else if !takes(node.kind(), &attr_name(&attr)) {
             diags.push(attribute(file, &attr));
         }
     }
     (keep, diags)
+}
+
+/// Whether an argument of an attribute is a list inside a list.
+fn nests_lists(attr: &ast::Attr) -> bool {
+    attr.args().any(|arg| {
+        let tokens = arg.syntax().children_with_tokens();
+        tokens.filter(|e| e.kind() == SyntaxKind::L_BRACKET).count() > 1
+    })
 }
 
 /// Whether a node exists in this build; its attributes are not reported.

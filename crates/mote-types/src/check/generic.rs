@@ -73,6 +73,9 @@ impl Checker<'_, '_> {
         }
         list.args()
             .map(|arg| {
+                if let Some(ty) = self.type_argument_value(&arg) {
+                    return ty;
+                }
                 if matches!(arg.ty(), Some(ast::Type::InferType(_))) {
                     return self.table.fresh(VarKind::Any);
                 }

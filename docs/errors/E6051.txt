@@ -2,10 +2,10 @@ TITLE
     built-in applied to the wrong kind of type
 
 RULE
-    A built-in that names a field takes a struct or a tuple.
+    A reflection built-in takes the kind of type it is made for.
 
 WHY
-    Other types have no fields.
+    Only structs and tuples have fields, and only enums have variants.
 
 WRONG
         const AT: USize = @offset_of<Int>("x")
@@ -22,7 +22,7 @@ RIGHT
         fn main() {}
 
 FIXES
-    1. Name a struct.
+    1. Give it a type of that kind.
 
 SEE ALSO
     E6052

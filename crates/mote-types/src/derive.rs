@@ -870,15 +870,7 @@ pub(crate) fn requested(
             continue;
         };
         if parsed.has_errors() {
-            let diag = crate::report::error(
-                Code::E6093,
-                at,
-                format!("the text that the generator of `{name}` wrote does not parse"),
-                "A generator writes whole items.",
-                "report the generator",
-            );
-            report(diag.note(output.items.to_string()));
-            continue;
+            mote_base::ice!("the generator of `{name}` wrote text that does not parse");
         }
         found.push(Requested {
             file: generated,
