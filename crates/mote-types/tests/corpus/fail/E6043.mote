@@ -1,0 +1,12 @@
+fn count(limit: Int) -> Int {
+    var total = 0
+    comptime for i in 0..3 {
+        if i > limit {
+            break //~ E6043
+        }
+        total += 1
+    }
+    total
+}
+
+fn main() {}

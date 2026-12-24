@@ -38,7 +38,7 @@ pub use registry::{Code, CodeInfo, Status};
 pub use render::{ColorChoice, RenderOptions, render_human, render_json_line, render_json_summary};
 pub use source::{FileId, LoadError, NormPath, SourceMap, SourceProvider};
 pub use span::{DUMMY_SPAN, Expansion, ExpansionKind, ExpansionTable, ExpnId, Span, Spanned};
-pub use target::{Target, TargetSpec};
+pub use target::{Abi, Arch, Os, Target, TargetSpec};
 pub use text::{
     BytePos, CroppedLine, DisplayCol, LineIndex, ScalarCol, Utf16Col, crop_line, display_width,
 };

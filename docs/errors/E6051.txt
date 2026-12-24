@@ -1,0 +1,28 @@
+TITLE
+    built-in applied to the wrong kind of type
+
+RULE
+    A built-in that names a field takes a struct or a tuple.
+
+WHY
+    Other types have no fields.
+
+WRONG
+        const AT: USize = @offset_of<Int>("x")
+
+        fn main() {}
+
+RIGHT
+        struct Point {
+            x: Int
+        }
+
+        const AT: USize = @offset_of<Point>("x")
+
+        fn main() {}
+
+FIXES
+    1. Name a struct.
+
+SEE ALSO
+    E6052

@@ -1,0 +1,26 @@
+TITLE
+    cyclic constant definitions
+
+RULE
+    A constant is computed from values that do not depend on it.
+
+WHY
+    A constant that needs itself has no value.
+
+WRONG
+        const A: Int = B + 1 //~ E6010
+        const B: Int = A + 1
+
+        fn main() {}
+
+RIGHT
+        const A: Int = B + 1
+        const B: Int = 1
+
+        fn main() {}
+
+FIXES
+    1. Give one of the constants a value of its own.
+
+SEE ALSO
+    E6011

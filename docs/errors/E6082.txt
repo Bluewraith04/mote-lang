@@ -1,0 +1,40 @@
+TITLE
+    @when field and its initializer disagree
+
+RULE
+    An initializer exists in the builds where its field does.
+
+WHY
+    Otherwise the value is complete in some builds and not in others.
+
+WRONG
+        struct Config {
+            size: Int
+            @when(os = "browser")
+            handle: Int
+        }
+
+        fn main() {
+            let _ = Config { size: 1, handle: 2 } //~ E6082
+        }
+
+RIGHT
+        struct Config {
+            size: Int
+            @when(os = "browser")
+            handle: Int
+        }
+
+        fn main() {
+            let _ = Config {
+                size: 1,
+                @when(os = "browser")
+                handle: 2,
+            }
+        }
+
+FIXES
+    1. Write the same `@when` on the field and on its initializer.
+
+SEE ALSO
+    E6081

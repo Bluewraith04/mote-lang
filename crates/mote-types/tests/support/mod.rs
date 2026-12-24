@@ -16,6 +16,15 @@ pub fn check(files: &[(String, String)]) -> Vec<Found> {
 
 /// [`check`] under other limits.
 pub fn check_with(files: &[(String, String)], limits: Limits) -> Vec<Found> {
+    check_embedding(files, &[], limits)
+}
+
+/// [`check_with`] for a package that embeds these files.
+pub fn check_embedding(
+    files: &[(String, String)],
+    embedded: &[(&str, &[u8])],
+    limits: Limits,
+) -> Vec<Found> {
     let mut db = TestDb::with_options(DbOptions {
         limits,
         ..DbOptions::default()
@@ -37,6 +46,10 @@ pub fn check_with(files: &[(String, String)], limits: Limits) -> Vec<Found> {
                 prelude: true,
             },
         );
+        mote_types::comptime::set_engine(writer, mote_ir::interp::engine);
+        for &(path, bytes) in embedded {
+            mote_types::comptime::set_embedded_file(writer, path.to_string(), bytes.to_vec());
+        }
     });
     let mut levels = LintLevels::default();
     levels

@@ -3,17 +3,20 @@
 use mote_base::{Code, FileId, Span, Symbol, intern};
 use mote_db::Cx;
 use mote_db::syntax::{AstId, Item, ast_node, item_tree, parse_file};
+use mote_syntax::SyntaxNode;
 use mote_syntax::ast::Item as AstItem;
 use mote_syntax::ast::*;
 use rustc_hash::FxHashMap;
 
+use crate::config::build_config;
 use crate::defs::{
     Binding, DefData, DefMap, Entity, ImportData, ModuleData, PathError, Vis, in_prelude,
 };
 use crate::lang::Lang;
 use crate::modules::{module_tree, package};
-use crate::report::{attributes, error, node_span, unsupported, warning};
+use crate::report::{error, node_span, unsupported, warning};
 use crate::ty::{DefId, DefKey, DefKind};
+use crate::when;
 
 /// One name of an import line before it is resolved.
 struct RawImport {
@@ -195,6 +198,13 @@ impl Collector<'_, '_> {
         }
     }
 
+    /// Whether `@when` keeps a node, reporting what is wrong with its attributes.
+    fn admits(&self, file: FileId, node: &SyntaxNode) -> bool {
+        let (keep, diags) = when::admit(build_config(self.cx), file, node);
+        diags.into_iter().for_each(|d| self.emit(d));
+        keep
+    }
+
     fn file_attributes(&self, file: FileId, source: &SourceFile) {
         for attr in source.file_attrs() {
             let span = node_span(file, attr.syntax());
@@ -244,7 +254,9 @@ impl Collector<'_, '_> {
             let Some(entry) = listed.find(|i| i.kind == item.syntax().kind()) else {
                 continue;
             };
-            self.declare_item(module, file, item, entry);
+            if self.admits(file, item.syntax()) {
+                self.declare_item(module, file, item, entry);
+            }
         }
     }
 
@@ -270,6 +282,7 @@ impl Collector<'_, '_> {
                     .variants()
                     .into_iter()
                     .flat_map(|list| list.variants())
+                    .filter(|v| when::exists(build_config(self.cx), file, v.syntax()))
                     .filter_map(|v| Some(name_of(file, &v)?.0))
                     .collect();
                 self.declare_def(module, file, e, DefKind::Enum, entry, &variants);
@@ -279,7 +292,6 @@ impl Collector<'_, '_> {
             }
             AstItem::TraitItem(t) => self.declare_trait(module, file, t, entry),
             AstItem::ImportItem(i) => {
-                attributes(file, i).into_iter().for_each(|d| self.emit(d));
                 if let Some(tree) = i.tree() {
                     let mut leaf = 0;
                     let base = ImportData {
@@ -300,8 +312,12 @@ impl Collector<'_, '_> {
                 ast: entry.id,
             }),
             AstItem::ClassItem(c) => not_supported(self, &|| name_of(file, c), "classes"),
-            AstItem::ConstItem(c) => not_supported(self, &|| name_of(file, c), "constants"),
-            AstItem::StaticItem(s) => not_supported(self, &|| name_of(file, s), "statics"),
+            AstItem::ConstItem(c) => {
+                self.declare_def(module, file, c, DefKind::Const, entry, &[]);
+            }
+            AstItem::StaticItem(s) => {
+                self.declare_def(module, file, s, DefKind::Const, entry, &[]);
+            }
             AstItem::IncludeItem(i) => {
                 not_supported(self, &|| name_of(file, i), "foreign libraries");
             }
@@ -328,9 +344,6 @@ impl Collector<'_, '_> {
         entry: &Item,
         variants: &[Symbol],
     ) {
-        attributes(file, node)
-            .into_iter()
-            .for_each(|d| self.emit(d));
         let Some((name, span)) = name_of(file, node) else {
             return;
         };
@@ -404,21 +417,16 @@ impl Collector<'_, '_> {
             let Some(entry) = listed.find(|i| i.kind == member.syntax().kind()) else {
                 continue;
             };
+            if !self.admits(file, member.syntax()) {
+                continue;
+            }
             let (kind, found, public) = match &member {
                 Member::FnItem(f) => {
                     self.function_qualifiers(file, f);
-                    attributes(file, f).into_iter().for_each(|d| self.emit(d));
                     (DefKind::Function, name_of(file, f), f.visibility())
                 }
-                Member::AssocConst(c) => {
-                    attributes(file, c).into_iter().for_each(|d| self.emit(d));
-                    self.literal_value(file, c);
-                    (DefKind::Const, name_of(file, c), c.visibility())
-                }
-                Member::AssocType(t) => {
-                    attributes(file, t).into_iter().for_each(|d| self.emit(d));
-                    (DefKind::AssocType, name_of(file, t), t.visibility())
-                }
+                Member::AssocConst(c) => (DefKind::Const, name_of(file, c), c.visibility()),
+                Member::AssocType(t) => (DefKind::AssocType, name_of(file, t), t.visibility()),
             };
             let Some((name, span)) = found else {
                 continue;
@@ -484,22 +492,6 @@ impl Collector<'_, '_> {
             assoc: Vec::new(),
             variants: Vec::new(),
         });
-    }
-
-    /// The value of an associated constant is a literal.
-    fn literal_value(&mut self, file: FileId, c: &AssocConst) {
-        let Some(value) = c.value() else {
-            return;
-        };
-        let literal = match &value {
-            Expr::Literal(_) => true,
-            Expr::PrefixExpr(negated) => matches!(negated.operand(), Some(Expr::Literal(_))),
-            _ => false,
-        };
-        if !literal {
-            let span = node_span(file, value.syntax());
-            self.emit(unsupported(span, "constants that are not literals"));
-        }
     }
 
     /// Records what `std.prelude` gives and the traits of `std` the compiler
@@ -1033,12 +1025,18 @@ impl Collector<'_, '_> {
                 members,
                 ast,
             } = extend;
-            attributes(file, &item)
-                .into_iter()
-                .for_each(|d| self.emit(d));
             if let Some(token) = item.unsafe_token() {
                 let span = crate::report::token_span(file, &token);
                 self.emit(unsupported(span, "`unsafe` blocks of functions"));
+            }
+            // Only a function has a condition on its const parameters.
+            let conditions = item
+                .syntax()
+                .children()
+                .filter_map(mote_syntax::ast::WhereClause::cast);
+            for value in conditions.flat_map(|c| c.predicates().filter_map(|p| p.value())) {
+                let span = crate::report::node_span(file, value.syntax());
+                self.emit(unsupported(span, "a `where` condition outside a function"));
             }
             let listed = item.members().into_iter().flat_map(|l| l.members());
             if item.trait_type().is_some() {
@@ -1076,22 +1074,17 @@ impl Collector<'_, '_> {
                 let Some(entry) = entries.find(|i| i.kind == member.syntax().kind()) else {
                     continue;
                 };
+                if !self.admits(file, member.syntax()) {
+                    continue;
+                }
                 let (kind, found, vis) = match &member {
                     Member::FnItem(f) => {
                         self.function_qualifiers(file, f);
-                        attributes(file, f).into_iter().for_each(|d| self.emit(d));
                         (DefKind::Function, name_of(file, f), visibility(f))
                     }
-                    Member::AssocConst(c) => {
-                        attributes(file, c).into_iter().for_each(|d| self.emit(d));
-                        self.literal_value(file, c);
-                        (DefKind::Const, name_of(file, c), visibility(c))
-                    }
+                    Member::AssocConst(c) => (DefKind::Const, name_of(file, c), visibility(c)),
                     // A type with a name of its own is an alias the type owns.
-                    Member::AssocType(t) => {
-                        attributes(file, t).into_iter().for_each(|d| self.emit(d));
-                        (DefKind::Alias, name_of(file, t), visibility(t))
-                    }
+                    Member::AssocType(t) => (DefKind::Alias, name_of(file, t), visibility(t)),
                 };
                 if let Some(found) = found {
                     self.member(module, owner, kind, found, vis, entry.id);

@@ -22,6 +22,8 @@ pub struct GenericParam {
     pub name: Symbol,
     /// What an omitted argument in a type stands for.
     pub default: Option<Written>,
+    /// The type of a const parameter.
+    pub constant: Option<Ty>,
 }
 
 /// A default of a type parameter.
@@ -64,6 +66,7 @@ impl StableHash for Generics {
         for param in &self.params {
             param.name.stable_hash(hasher);
             param.default.stable_hash(hasher);
+            param.constant.stable_hash(hasher);
         }
         hasher.write_u64(self.inherited as u64);
         self.self_ty.stable_hash(hasher);
@@ -77,6 +80,8 @@ pub(crate) struct Site<'a, 'db> {
     pub map: &'a DefMap,
     pub module: usize,
     pub file: FileId,
+    /// The item the lists belong to.
+    pub def: Option<DefId>,
     pub imports: &'a mut Vec<u32>,
     pub diags: &'a mut Vec<Diag>,
     /// Whether the list being read is that of a member of a trait.
@@ -91,6 +96,7 @@ impl<'db> Site<'_, 'db> {
             module: self.module,
             file: self.file,
             context: None,
+            owner: self.def,
             self_ty: None,
             params,
             used: self.imports,
@@ -109,11 +115,14 @@ impl<'db> Site<'_, 'db> {
         let Some(list) = list else {
             return;
         };
-        for constant in list.const_params() {
-            self.report_unsupported(constant.syntax(), "const generics");
-        }
         let first = params.len();
-        for param in list.params() {
+        for node in list.syntax().children() {
+            let Some(param) = ast::GenericParam::cast(node.clone()) else {
+                if let Some(constant) = ast::ConstGenericParam::cast(node) {
+                    self.declare_constant(&constant, params);
+                }
+                continue;
+            };
             let Some((name, span)) = name_of(self.file, &param) else {
                 continue;
             };
@@ -153,8 +162,58 @@ impl<'db> Site<'_, 'db> {
                     "give it a default or move it forward",
                 ));
             }
-            params.push(GenericParam { name, default });
+            params.push(GenericParam {
+                name,
+                default,
+                constant: None,
+            });
         }
+    }
+
+    /// Adds a const parameter to those in scope.
+    fn declare_constant(&mut self, param: &ast::ConstGenericParam, params: &mut Vec<GenericParam>) {
+        let Some((name, span)) = name_of(self.file, param) else {
+            return;
+        };
+        if params.iter().any(|p| p.name == name) {
+            self.diags.push(error(
+                Code::E3002,
+                span,
+                format!("the parameter `{name}` is declared twice"),
+                "A parameter name is unique among the parameters in scope.",
+                "rename one of the two",
+            ));
+        }
+        let before = params.clone();
+        let ty = param
+            .ty()
+            .map_or(Ty::Error, |written| self.scope(&before).lower(&written));
+        let ty = match ty {
+            Ty::Int(_) | Ty::Bool | Ty::Char | Ty::Error => ty,
+            _ => {
+                self.diags.push(error(
+                    Code::E3009,
+                    span,
+                    format!("`{name}` has a type no const parameter can have"),
+                    "A const parameter is an integer, a `Bool` or a `Char`.",
+                    "write one of those types",
+                ));
+                Ty::Error
+            }
+        };
+        let default = param.default().map(|written| {
+            let block = written.block().map(ast::Expr::Block);
+            let value = block.or_else(|| written.literal().map(ast::Expr::Literal));
+            Written::Type(match value {
+                Some(value) => self.scope(&before).constant_expr(&value, Some(ty)).0,
+                None => Ty::Error,
+            })
+        });
+        params.push(GenericParam {
+            name,
+            default,
+            constant: Some(ty),
+        });
     }
 
     /// Whether a written type names an associated type of an inherent block.
@@ -288,7 +347,11 @@ fn compute_projected(cx: &Cx<'_>, def: DefId, at: usize) -> Projected {
             _ => at.checked_sub(generics.inherited)?,
         };
         let list = node.children().find_map(ast::GenericParamList::cast)?;
-        let param = list.params().nth(listed)?;
+        let mut declared = list.syntax().children().filter(|node| {
+            ast::GenericParam::cast(node.clone()).is_some()
+                || ast::ConstGenericParam::cast(node.clone()).is_some()
+        });
+        let param = ast::GenericParam::cast(declared.nth(listed)?)?;
         Some((file, param.default()?))
     });
     let ty = match (written, map.def(def)) {
@@ -298,6 +361,7 @@ fn compute_projected(cx: &Cx<'_>, def: DefId, at: usize) -> Projected {
             module: data.module,
             file,
             context: Some(def),
+            owner: Some(def),
             self_ty: generics.self_ty,
             params: &generics.params[..at],
             used: &mut imports,
@@ -415,6 +479,7 @@ fn self_param() -> GenericParam {
     GenericParam {
         name: mote_base::intern("Self"),
         default: None,
+        constant: None,
     }
 }
 
@@ -435,6 +500,7 @@ fn compute(cx: &Cx<'_>, def: DefId) -> Generics {
         file,
         imports: &mut imports,
         diags: &mut diags,
+        def: Some(def),
         trait_member: data
             .owner
             .and_then(|o| map.def(o))
@@ -450,6 +516,7 @@ fn compute(cx: &Cx<'_>, def: DefId) -> Generics {
             map: &map,
             module: data.module,
             file,
+            def: Some(def),
             imports: &mut *site.imports,
             diags: &mut unused,
             trait_member: false,
@@ -467,6 +534,7 @@ fn compute(cx: &Cx<'_>, def: DefId) -> Generics {
             map: &map,
             module: data.module,
             file,
+            def: Some(def),
             imports: &mut *site.imports,
             diags: &mut unused,
             trait_member: false,
@@ -571,7 +639,9 @@ fn substituted(cx: &Cx<'_>, adt: &AdtSig, args: &[Ty]) -> AdtSig {
 
 query! {
     /// The variants and fields of one instance of a struct or enum.
-    pub struct AdtInstance as fn adt_instance(cx, key: (DefId, TyList)) -> Option<Arc<AdtSig>> {
+    pub struct AdtInstance as fn adt_instance(cx, key: (DefId, TyList)) -> Option<Arc<AdtSig>>,
+    recover = instance_of_itself
+    {
         let (def, args) = key;
         let signature = item_signature(cx, def);
         let SigKind::Adt(adt) = &signature.kind else {
@@ -581,9 +651,18 @@ query! {
     }
 }
 
+fn instance_of_itself(
+    cx: &Cx<'_>,
+    key: (DefId, TyList),
+    participants: &[Participant],
+) -> Option<Arc<AdtSig>> {
+    crate::comptime::evaluation_cycle(cx, key.0, participants);
+    None
+}
+
 /// The name of a type as it is written from the package root.
 pub fn type_name(map: &DefMap, ty: Ty) -> String {
-    if let Ty::Len(length) = ty {
+    if let Ty::Len(length, _) = ty {
         return length.to_string();
     }
     let Ty::Adt(def, args) = ty else {

@@ -140,7 +140,10 @@ impl Checker<'_, '_> {
             P::StructPat(record) => {
                 let target = record.path().and_then(|p| self.pattern_path(&p));
                 let parts = Parts::Named {
-                    fields: record.fields().collect(),
+                    fields: record
+                        .fields()
+                        .filter(|f| self.admits(f.syntax()))
+                        .collect(),
                     rest: record.rest().is_some(),
                 };
                 self.named_pattern(target, parts, span, ty, mutable, bindings)
@@ -151,7 +154,10 @@ impl Checker<'_, '_> {
                     Parts::Tuple(inferred.elements().collect())
                 } else if has_token(node, SyntaxKind::L_BRACE) {
                     Parts::Named {
-                        fields: inferred.fields().collect(),
+                        fields: inferred
+                            .fields()
+                            .filter(|f| self.admits(f.syntax()))
+                            .collect(),
                         rest: !children::<ast::RestPat>(node).is_empty(),
                     }
                 } else {

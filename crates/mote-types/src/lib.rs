@@ -8,6 +8,10 @@ pub mod body;
 mod check;
 mod coherence;
 mod collect;
+pub mod comptime;
+pub mod config;
+mod constcode;
+mod constexpr;
 pub mod defs;
 pub mod entry;
 mod exhaustive;
@@ -25,6 +29,7 @@ mod solve;
 pub mod traits;
 pub mod ty;
 pub mod typecheck;
+mod when;
 
 use mote_base::{LintLevels, Report};
 use mote_db::{Cx, Root};
@@ -38,10 +43,12 @@ pub use generics::{
 pub use lang::SOURCES as STD_SOURCES;
 pub use modules::{PackageSources, module_tree, set_package};
 pub use sig::{AliasType, ItemSignature, alias_type, item_signature};
-pub use solve::normalize_concrete;
+pub use solve::{holds, normalize_concrete};
+pub use traits::Predicate;
 pub use ty::{DefId, Ty, TyList};
 pub use typecheck::{CheckedBody, InstanceBody, defaults_of, instance_body, typecheck_body};
 
+use comptime::{ComptimeDiagnostics, ConstDiagnostics};
 use defs::DefMapQuery;
 use package::{PackageChecks, StdChecks};
 use ty::DefKind;
@@ -63,10 +70,20 @@ pub fn check(cx: &Cx<'_>, levels: LintLevels, deny_warnings: bool) -> Report {
                 roots.push(Root::new::<ItemSignature>(data.def));
             }
             DefKind::Function | DefKind::Const => {
+                if data.kind == DefKind::Const
+                    && !map.is_std(data.module)
+                    && generics_of(cx, data.def).params.is_empty()
+                {
+                    roots.push(Root::new::<ConstDiagnostics>(data.def));
+                }
                 roots.push(Root::new::<ItemSignature>(data.def));
                 // The bodies of `std` are the same in every package.
                 if !map.is_std(data.module) {
                     roots.push(Root::new::<BodyDiagnostics>(data.def));
+                    if data.kind == DefKind::Function && generics_of(cx, data.def).params.is_empty()
+                    {
+                        roots.push(Root::new::<ComptimeDiagnostics>(data.def));
+                    }
                 }
             }
             DefKind::Module | DefKind::Trait | DefKind::Extend | DefKind::AssocType => {}

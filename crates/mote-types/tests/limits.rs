@@ -63,3 +63,26 @@ fn bodies_with_too_many_variables_are_an_error() {
     );
     assert_eq!(codes(&main_file(text.to_string()), small), ["E2552"]);
 }
+
+fn embedding(written: &str, bytes: &[u8], limits: Limits) -> Vec<String> {
+    let files = main_file(format!("fn main() {{\n    let found = {written}\n}}\n"));
+    let found = support::check_embedding(&files, &[("data.bin", bytes)], limits);
+    found.into_iter().map(|(_, _, code)| code).collect()
+}
+
+#[test]
+fn an_embedded_text_is_utf_8() {
+    let text = "@embed_str(\"data.bin\")";
+    assert_eq!(embedding(text, b"hello", Limits::default()), [""; 0]);
+    assert_eq!(embedding(text, &[0xff, 0xfe], Limits::default()), ["E6072"]);
+}
+
+#[test]
+fn an_embedded_file_is_bounded() {
+    let small = Limits {
+        comptime_memory: 1 << 12,
+        ..Limits::default()
+    };
+    let text = "@embed_str(\"data.bin\")";
+    assert_eq!(embedding(text, &[b'a'; 1 << 13], small), ["E6006"]);
+}

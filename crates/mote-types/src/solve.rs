@@ -12,6 +12,7 @@ use mote_db::{Cx, query};
 use crate::generics::generics_of;
 use crate::infer::{InferTable, VarKind};
 use crate::traits::{Predicate, assoc_info, conformance, head, impls_of, predicates_of};
+use crate::ty::ConstType;
 use crate::ty::{DefId, Ty, TyList};
 
 /// The deepest chain of goals one goal needs.
@@ -65,7 +66,7 @@ impl<'a, 'db> Solver<'a, 'db> {
         let Some(list) = ty.arguments() else {
             return ty;
         };
-        if !matches!(ty, Ty::Proj(..)) && !list.has_projections() {
+        if !matches!(ty, Ty::Proj(..) | Ty::Code(..)) && !list.has_projections() {
             return ty;
         }
         let types: Vec<Ty> = list
@@ -74,6 +75,19 @@ impl<'a, 'db> Solver<'a, 'db> {
             .map(|&t| mote_base::stack_guard(|| self.normalize(table, t)))
             .collect();
         let ty = ty.with_arguments(TyList::new(&types));
+        if let Ty::Code(code, args) = ty {
+            // Code runs once every argument is known; one that fails stays.
+            if args.as_slice().contains(&Ty::Error) {
+                return Ty::Error;
+            }
+            if args.has_vars() || args.has_params() {
+                return ty;
+            }
+            let of = ConstType::of(code.ty()).unwrap_or(ConstType::LENGTH);
+            return code
+                .run(self.cx, args)
+                .map_or(ty, |value| Ty::Len(value, of));
+        }
         let Ty::Proj(assoc, args) = ty else {
             return ty;
         };
@@ -182,8 +196,16 @@ impl<'a, 'db> Solver<'a, 'db> {
                 .ok_or_else(|| Failure::Unmet(goal.clone())),
             [extend] => self.apply(table, goal, extend),
             _ if unknown => Err(Failure::Ambiguous),
-            // Overlapping blocks are reported where they are declared.
-            [first, ..] => self.apply(table, goal, first),
+            // Of two blocks that may both be declared, the one for every
+            // type never holds for a type that has a block of its own. Other
+            // overlaps are reported where they are declared.
+            [first, ..] => {
+                let own = fitting.iter().copied().find(|&extend| {
+                    conformance(self.cx, extend)
+                        .is_some_and(|c| !matches!(c.self_ty(), Ty::Param(_)))
+                });
+                self.apply(table, goal, own.unwrap_or(first))
+            }
         }
     }
 
@@ -351,8 +373,8 @@ fn unify_all(table: &mut InferTable, a: TyList, b: TyList) -> bool {
 
 /// The type with no parameters, with its associated types replaced.
 pub fn normalize_concrete(cx: &Cx<'_>, ty: Ty) -> Ty {
-    let projects =
-        matches!(ty, Ty::Proj(..)) || ty.arguments().is_some_and(TyList::has_projections);
+    let projects = matches!(ty, Ty::Proj(..) | Ty::Code(..))
+        || ty.arguments().is_some_and(TyList::has_projections);
     if !projects {
         return ty;
     }

@@ -1,0 +1,3 @@
+fn main() {
+    let text: StrSlice = @embed_str("../secret.txt") //~ E6071
+}

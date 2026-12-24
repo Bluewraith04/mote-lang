@@ -129,6 +129,9 @@ impl Flow<'_> {
             }
             ExprKind::Repeat { value } => self.expr(*value),
             ExprKind::Len(base) => self.expr(*base),
+            ExprKind::Comptime { value, .. } => self.expr(*value),
+            ExprKind::Const(_) | ExprKind::Intrinsic { .. } => {}
+            ExprKind::Unroll { id, copies } => self.unroll(*id, copies),
             ExprKind::Call { receiver, args, .. } => {
                 if let Some(receiver) = *receiver {
                     self.expr(receiver);
@@ -288,6 +291,26 @@ impl Flow<'_> {
             failed = join(failed, self.state.clone());
         }
         failed
+    }
+
+    /// The copies of a `comptime for`, one after another. `continue` leads to
+    /// the next copy and `break` out of the last.
+    fn unroll(&mut self, id: LoopId, copies: &[ExprId]) {
+        let mut breaks = None;
+        for &copy in copies {
+            self.loops.push(Loop {
+                id,
+                breaks: None,
+                continues: None,
+            });
+            self.expr(copy);
+            let Some(finished) = self.loops.pop() else {
+                return;
+            };
+            self.state = join(self.state.take(), finished.continues);
+            breaks = join(breaks, finished.breaks);
+        }
+        self.state = join(self.state.take(), breaks);
     }
 
     /// A loop. `conditions` is `None` where only `break` leaves it.

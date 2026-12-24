@@ -1,0 +1,20 @@
+TITLE
+    value cannot be embedded or used as a runtime value
+
+RULE
+    A value leaves compile time only when the program can hold it.
+
+WHY
+    What exists only while compiling has no form in the program.
+
+WRONG
+        // No program this compiler accepts reaches this.
+
+RIGHT
+        const SIZE: Int = 4096
+
+FIXES
+    1. Compute a value made of numbers, strings, structs, enums and arrays.
+
+SEE ALSO
+    E2080

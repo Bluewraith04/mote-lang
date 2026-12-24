@@ -428,6 +428,7 @@ dependencies = [
  "mote-ir",
  "mote-ld",
  "mote-legalize",
+ "mote-syntax",
  "mote-types",
  "wasmparser",
 ]
@@ -483,6 +484,7 @@ version = "0.1.0"
 dependencies = [
  "mote-base",
  "mote-db",
+ "mote-ir",
  "mote-syntax",
  "rustc-hash",
 ]

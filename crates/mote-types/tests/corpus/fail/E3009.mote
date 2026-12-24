@@ -1,0 +1,3 @@
+fn scale<const F: Float>() {} //~ E3009
+
+fn main() {}

@@ -3,7 +3,7 @@
 use std::sync::Arc;
 
 use mote_base::{Code, Span, Symbol, intern};
-use mote_syntax::ast::{self, AstNode, HasAttrs};
+use mote_syntax::ast::{self, AstNode};
 use mote_syntax::{SyntaxKind, literals};
 
 use super::call::Target;
@@ -98,8 +98,8 @@ impl Checker<'_, '_> {
             E::BinaryExpr(binary) => return self.binary(binary, span, expected),
             E::AssignExpr(assign) => return self.assign(assign, span),
             E::CastExpr(cast) => return self.cast(cast, span),
-            E::IfExpr(e) => return self.if_expr(e, span, expected),
-            E::MatchExpr(e) => return self.match_expr(e, span, expected),
+            E::IfExpr(e) => return self.branching(|c| c.if_expr(e, span, expected)),
+            E::MatchExpr(e) => return self.branching(|c| c.match_expr(e, span, expected)),
             E::LoopExpr(e) => return self.loop_expr(e, span, expected),
             E::WhileExpr(e) => return self.while_expr(e, span),
             E::ForExpr(e) => return self.for_expr(e, span),
@@ -114,9 +114,9 @@ impl Checker<'_, '_> {
             E::FstringExpr(_) => "f-strings",
             E::WithExpr(_) => "`with`",
             E::ScopeExpr(_) | E::SpawnExpr(_) => "tasks",
-            E::ComptimeExpr(_) => "`comptime`",
+            E::ComptimeExpr(e) => return self.comptime_expr(e, span, expected),
             E::UnsafeExpr(_) => "`unsafe`",
-            E::BuiltinCall(_) => "built-in calls",
+            E::BuiltinCall(e) => return self.builtin_call(e, span, expected),
             E::TryExpr(e) => return self.try_expr(e, span),
             E::UnwrapExpr(e) => return self.unwrap(e, span, expected),
             E::OptChainExpr(e) => return self.opt_field(e, span),
@@ -214,8 +214,12 @@ impl Checker<'_, '_> {
         self.push(ty, span, ExprKind::Literal(value))
     }
 
-    fn scoped(&mut self, name: Symbol) -> Option<Entry> {
-        let entry = self.scope.iter().rev().find(|(n, _)| *n == name)?.1;
+    fn scoped(&mut self, name: Symbol, at: Span) -> Option<Entry> {
+        let found = self.scope.iter().rposition(|(n, _)| *n == name)?;
+        let entry = self.scope[found].1;
+        if let Entry::Local(local) = entry {
+            self.used_at_compile_time(found, local, name, at);
+        }
         if let Entry::Entity(_, Some(import)) = entry {
             self.block_imports[import].used = true;
         }
@@ -231,9 +235,10 @@ impl Checker<'_, '_> {
             return None;
         }
         let name = path.segment()?.name()?;
-        match self.scoped(name_ref(self.file, &name)?.0)? {
+        let (name, at) = name_ref(self.file, &name)?;
+        match self.scoped(name, at)? {
             Entry::Local(local) => Some(local),
-            Entry::Entity(..) => None,
+            Entry::Entity(..) | Entry::Constant(_) => None,
         }
     }
 
@@ -251,6 +256,12 @@ impl Checker<'_, '_> {
                 let Some((name, span)) = name_ref(self.file, &name) else {
                     return Resolved::Value;
                 };
+                // What follows a constant is a field of its value.
+                if let Entity::Def(def) = entity
+                    && self.kind_of(def) == Some(DefKind::Const)
+                {
+                    return Resolved::Value;
+                }
                 let (entity, mut written) = self.member_written(entity, written, name, span);
                 let arguments = field
                     .syntax()
@@ -313,9 +324,9 @@ impl Checker<'_, '_> {
         span: Span,
         name_span: Span,
     ) -> Option<Entity> {
-        if let Some(entry) = self.scoped(name) {
+        if let Some(entry) = self.scoped(name, name_span) {
             return match entry {
-                Entry::Local(_) => None,
+                Entry::Local(_) | Entry::Constant(_) => None,
                 Entry::Entity(entity, _) => Some(entity),
             };
         }
@@ -465,6 +476,13 @@ impl Checker<'_, '_> {
 
     fn path_or_field(&mut self, expr: &ast::Expr, expected: Option<Ty>) -> ExprId {
         let span = self.span(expr.syntax());
+        if let Some(found) = self.const_parameter(expr, span) {
+            return found;
+        }
+
+        if let Some((value, ty)) = self.constant_named(expr) {
+            return self.push(ty, span, ExprKind::Const(value));
+        }
         if let Some(local) = self.local_named(expr) {
             let ty = self.body.local(local).ty;
             return self.push(ty, span, ExprKind::Local(local));
@@ -882,14 +900,24 @@ impl Checker<'_, '_> {
         });
 
         let mut fields: Vec<(u32, ExprId)> = Vec::new();
+        // Fields whose initializer `@when` removed.
+        let mut stripped = Vec::new();
         for written in literal.fields() {
-            self.diags
-                .extend(crate::report::attributes(self.file, &written));
-            let _ = written.attrs();
+            let kept = self.admits(written.syntax());
             let Some((name, name_span)) = written.name().and_then(|n| name_ref(self.file, &n))
             else {
                 continue;
             };
+            if !kept {
+                stripped.push((name, name_span));
+                continue;
+            }
+            if let Some((_, _, v, _)) = &sig
+                && v.removed.contains(&name)
+            {
+                self.conditions_differ(name, name_span);
+                continue;
+            }
             let declared = sig.as_ref().and_then(|(_, _, v, _)| {
                 let at = v.fields.iter().position(|f| f.name == name)?;
                 Some((at as u32, v.fields[at].ty))
@@ -964,6 +992,11 @@ impl Checker<'_, '_> {
                 "Only a struct literal takes the rest from another value.",
                 "set every field",
             );
+        } else if let Some(&(name, at)) = stripped
+            .iter()
+            .find(|(name, _)| missing.contains(&name.as_str()))
+        {
+            self.conditions_differ(name, at);
         } else if base.is_none() && !missing.is_empty() {
             let list = missing.join("`, `");
             self.report(
@@ -981,6 +1014,16 @@ impl Checker<'_, '_> {
             base,
         };
         self.push(ty, span, kind)
+    }
+
+    fn conditions_differ(&mut self, name: Symbol, span: Span) {
+        self.report(
+            Code::E6082,
+            span,
+            format!("the field `{name}` and its initializer have different conditions"),
+            "An initializer exists in the builds where its field does.",
+            "write the same `@when` on both",
+        );
     }
 
     /// E1033: building a value needs every field to be visible.
@@ -1010,7 +1053,7 @@ impl Checker<'_, '_> {
     }
 
     fn shorthand(&mut self, name: Symbol, span: Span) -> ExprId {
-        match self.scoped(name) {
+        match self.scoped(name, span) {
             Some(Entry::Local(local)) => {
                 let ty = self.body.local(local).ty;
                 self.push(ty, span, ExprKind::Local(local))

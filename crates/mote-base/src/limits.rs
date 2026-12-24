@@ -24,6 +24,14 @@ pub struct Limits {
     pub interner_bytes: u64,
     /// Parsed files whose trees are kept; `None` keeps all.
     pub lru_files: Option<usize>,
+    /// Most instructions one compile time evaluation runs.
+    pub comptime_steps: u64,
+    /// Most bytes one compile time evaluation holds.
+    pub comptime_memory: u64,
+    /// Most compile time calls inside one another.
+    pub comptime_depth: u32,
+    /// Most copies of a body a `comptime for` makes.
+    pub comptime_unroll: u64,
 }
 
 impl Default for Limits {
@@ -40,6 +48,10 @@ impl Default for Limits {
             arena_items: MAX_ITEMS,
             interner_bytes: 4 << 30,
             lru_files: None,
+            comptime_steps: 10_000_000,
+            comptime_memory: 256 << 20,
+            comptime_depth: 1000,
+            comptime_unroll: 10_000,
         }
     }
 }

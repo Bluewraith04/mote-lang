@@ -6,6 +6,7 @@ use mote_syntax::ast::{self, *};
 use mote_syntax::{SyntaxKind, SyntaxNode};
 
 use crate::collect::name_ref;
+use crate::constexpr::fit;
 use crate::defs::{DefMap, Entity, PathError};
 use crate::generics::{GenericParam, default_at, generics_of, inherent_args};
 use crate::report::{error, first_token, node_span, unsupported};
@@ -14,7 +15,8 @@ use crate::traits::{
     Predicate, Subject, assoc_info, elaborate, scopes_of, segment_name, trait_member,
     written_bounds,
 };
-use crate::ty::{DefId, DefKind, Ty, TyList};
+use crate::ty::ConstType;
+use crate::ty::{DefId, DefKind, IntTy, Ty, TyList};
 
 /// What is written as the length of an array.
 pub(crate) enum Length {
@@ -54,6 +56,8 @@ pub struct TypeScope<'a, 'db> {
     pub file: FileId,
     /// The definition whose bounds give associated types their meaning.
     pub context: Option<DefId>,
+    /// The item the type is written in.
+    pub owner: Option<DefId>,
     /// The type of `Self`, inside a type or an `extend` block.
     pub self_ty: Option<Ty>,
     /// The type parameters in scope.
@@ -95,7 +99,7 @@ impl TypeScope<'_, '_> {
         };
         let span = node_span(self.file, written.syntax());
         let length = match array_length(&written) {
-            Length::Known(length) => length,
+            Length::Known(length) => Ty::Len(length, ConstType::LENGTH),
             Length::Invalid => {
                 self.diags.push(error(
                     Code::E2054,
@@ -107,19 +111,19 @@ impl TypeScope<'_, '_> {
                 return Ty::Error;
             }
             Length::NotInteger => {
-                self.diags.push(error(
-                    Code::E2053,
-                    span,
-                    "an array length is a constant integer",
-                    "The length of an array is known when the program is compiled.",
-                    "write an integer",
-                ));
+                self.not_a_length(span);
                 return Ty::Error;
             }
             Length::Other => {
-                self.diags
-                    .push(unsupported(span, "array lengths other than a literal"));
-                return Ty::Error;
+                let (length, ty) = self.constant_expr(&written, Some(Ty::Int(IntTy::USize)));
+                if length == Ty::Error {
+                    return Ty::Error;
+                }
+                if ty != Ty::Int(IntTy::USize) && !matches!(length, Ty::Len(..)) {
+                    self.not_a_length(span);
+                    return Ty::Error;
+                }
+                length
             }
         };
         if element == Ty::StrSlice {
@@ -133,8 +137,18 @@ impl TypeScope<'_, '_> {
             return Ty::Error;
         }
         self.map.array_def().map_or(Ty::Error, |def| {
-            Ty::Adt(def, TyList::new(&[element, Ty::Len(length)]))
+            Ty::Adt(def, TyList::new(&[element, length]))
         })
+    }
+
+    fn not_a_length(&mut self, span: Span) {
+        self.diags.push(error(
+            Code::E2053,
+            span,
+            "an array length is a constant `USize`",
+            "The length of an array is known when the program is compiled.",
+            "write an integer or a `USize` constant",
+        ));
     }
 
     /// `(A, B)`, a struct of `std`.
@@ -187,10 +201,39 @@ impl TypeScope<'_, '_> {
         ));
     }
 
+    /// The value of the constant a type written as one name stands for.
+    fn named_constant(&mut self, written: &ast::Type) -> Option<Ty> {
+        let ast::Type::PathType(path) = written else {
+            return None;
+        };
+        let mut segments = path.segments();
+        let (Some(segment), None) = (segments.next(), segments.next()) else {
+            return None;
+        };
+        let name = segment_name(self.file, &segment)?;
+        if segment.generic_args().is_some() || self.params.iter().any(|p| p.name == name) {
+            return None;
+        }
+        let binding = self.map.resolve(self.module, &[name], &mut |_| {}).ok()?;
+        let Entity::Def(def) = binding.entity else {
+            return None;
+        };
+        if self.map.def(def)?.kind != DefKind::Const {
+            return None;
+        }
+        self.used.extend(binding.import);
+        Some(
+            self.constant_value(def, node_span(self.file, written.syntax()))
+                .0,
+        )
+    }
+
     /// The type written as one argument of a list.
     pub fn argument(&mut self, arg: &GenericArg) -> Ty {
         let span = node_span(self.file, arg.syntax());
         match arg.ty() {
+            // A bare name of a constant is a constant argument.
+            Some(written) if let Some(value) = self.named_constant(&written) => value,
             Some(written) => {
                 let ty = mote_base::stack_guard(|| self.lower(&written));
                 if ty == Ty::StrSlice {
@@ -206,14 +249,26 @@ impl TypeScope<'_, '_> {
                 ty
             }
             None => {
-                self.diags.push(error(
-                    Code::E3005,
-                    span,
-                    "a value is given for a type parameter",
-                    "A type parameter takes a type.",
-                    "write a type",
-                ));
-                Ty::Error
+                let value = arg.value();
+                let written = value.as_ref().and_then(|v| {
+                    let block = v.block().map(ast::Expr::Block);
+                    block.or_else(|| v.literal().map(ast::Expr::Literal))
+                });
+                match written {
+                    Some(written) => {
+                        let negated = value
+                            .and_then(|v| first_token(v.syntax()))
+                            .is_some_and(|t| t.text() == "-");
+                        let found = self.constant_expr(&written, None).0;
+                        match (negated, found) {
+                            (true, Ty::Len(bits, ConstType::Literal { .. })) => {
+                                Ty::Len(bits.wrapping_neg(), ConstType::Literal { negated: true })
+                            }
+                            _ => found,
+                        }
+                    }
+                    None => Ty::Error,
+                }
             }
         }
     }
@@ -253,6 +308,15 @@ impl TypeScope<'_, '_> {
             return None;
         }
         let mut args = written;
+        for (param, arg) in generics.params.iter().zip(&mut args) {
+            match fit(param, self.params, *arg, span) {
+                Ok(fitted) => *arg = fitted,
+                Err(diag) => {
+                    self.diags.push(*diag);
+                    return None;
+                }
+            }
+        }
         for at in args.len()..total {
             args.push(default_at(self.cx, def, at).substitute(&args));
         }
@@ -637,6 +701,16 @@ impl TypeScope<'_, '_> {
             };
             self.wrong_count(span, name.as_str(), takes, written.len());
             return None;
+        }
+        let mut written = written;
+        for (param, arg) in params.iter().zip(&mut written) {
+            match fit(param, self.params, *arg, span) {
+                Ok(fitted) => *arg = fitted,
+                Err(diag) => {
+                    self.diags.push(*diag);
+                    return None;
+                }
+            }
         }
         let mut args = vec![subject];
         args.extend(&written);

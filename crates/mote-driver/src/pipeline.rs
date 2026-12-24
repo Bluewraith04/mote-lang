@@ -1,13 +1,14 @@
 //! The steps the commands share: loading the package, checking and lowering
 //! it, and rendering what goes wrong.
 
+use std::collections::BTreeSet;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use mote_base::{
-    BytePos, Code, Diag, FileId, Level, LintLevels, NormPath, RenderOptions, Report, Severity,
-    SourceMap, SourceProvider, Span, Target,
+    BytePos, Code, Diag, FileId, Level, Limits, LintLevels, NormPath, RenderOptions, Report,
+    Severity, SourceMap, SourceProvider, Span, Target,
 };
 use mote_db::syntax::Sources;
 use mote_db::{Cx, Db, DbOptions, Durability, Root};
@@ -21,6 +22,9 @@ use mote_ir::text::{parse_module, print_module};
 use mote_ir::{Loc, Module};
 use mote_legalize::legalize;
 use mote_legalize::{LegalizedIr, legalized_ir};
+use mote_syntax::SyntaxKind;
+use mote_types::comptime::{set_embedded_file, set_engine};
+use mote_types::config::{BuildConfig, Profile, set_build_config};
 use mote_types::entry::{MainForm, main_form, main_function};
 use mote_types::ty::DefKind;
 use mote_types::{PackageSources, TyList, def_map, generics_of, set_package};
@@ -67,9 +71,11 @@ fn add_start(cx: &Cx<'_>, target: Target, module: &mut Module) {
 /// What a package is checked and lowered for.
 pub(crate) struct Settings<'c> {
     pub target: Target,
+    pub profile: Profile,
     pub levels: Vec<(String, Level)>,
     pub deny_warnings: bool,
     pub error_limit: Option<usize>,
+    pub comptime_steps: Option<u64>,
     pub jobs: Option<usize>,
     /// Where lowered modules are kept between runs.
     pub cache: Option<&'c Cache>,
@@ -128,12 +134,17 @@ fn load(root: &Path, s: &Settings<'_>) -> Result<Loaded, Rendered> {
     if let Some(limit) = s.error_limit {
         options.limits.max_errors = limit;
     }
+    if let Some(steps) = s.comptime_steps {
+        options.limits.comptime_steps = steps;
+    }
     if let Some(jobs) = s.jobs {
         options.threads = jobs;
     }
+    let limits = options.limits;
     let mut db = Db::new(options);
     let mut files = Vec::new();
     let mut root_file = None;
+    let mut embeds = BTreeSet::new();
     let mut inputs = Vec::new();
     for path in &paths {
         let name = NormPath::from_path(path)
@@ -154,6 +165,7 @@ fn load(root: &Path, s: &Settings<'_>) -> Result<Loaded, Rendered> {
         if path == root {
             root_file = Some(file);
         }
+        embeds.extend(embedded_paths(&text, file, &limits));
         files.push(file);
     }
     let Some(root_file) = root_file else {
@@ -168,12 +180,51 @@ fn load(root: &Path, s: &Settings<'_>) -> Result<Loaded, Rendered> {
                 prelude: true,
             },
         );
+        set_build_config(
+            w,
+            BuildConfig {
+                target: s.target,
+                profile: s.profile,
+            },
+        );
+        set_engine(w, mote_ir::interp::engine);
     });
+    for path in embeds {
+        // A file that cannot be read is reported where it is named.
+        if let Ok(bytes) = fs::read(folder.join(&path)) {
+            inputs.push((format!("embed:{path}"), bytes.clone()));
+            db.write(|w| set_embedded_file(w, path, bytes));
+        }
+    }
     Ok(Loaded {
         db,
         root_file,
         inputs,
     })
+}
+
+/// The files inside the package that a source file embeds.
+fn embedded_paths(text: &Arc<str>, file: FileId, limits: &Limits) -> Vec<String> {
+    if !text.contains("@embed_") {
+        return Vec::new();
+    }
+    let Ok(parse) = mote_syntax::parse_file(text, file, limits, None) else {
+        return Vec::new();
+    };
+    let tree = parse.syntax();
+    let calls = tree.descendants();
+    calls
+        .filter(|node| node.kind() == SyntaxKind::BUILTIN_CALL)
+        .filter(|node| node.text().trim_start().starts_with("@embed_"))
+        .filter_map(|node| {
+            let written = node.text();
+            let path = written.split('"').nth(1)?.to_string();
+            let inside = !path.starts_with('/')
+                && !path.contains(['\\', ':'])
+                && path.split('/').all(|part| part != "..");
+            inside.then_some(path)
+        })
+        .collect()
 }
 
 /// Every `.mote` file under a folder.
@@ -194,7 +245,9 @@ fn collect(folder: &Path, found: &mut Vec<PathBuf>) -> std::io::Result<()> {
 fn lowered_key(inputs: &[(String, Vec<u8>)], s: &Settings<'_>) -> mote_base::Fingerprint {
     let mut key = KeyBuilder::new("lowered")
         .text(s.target.spec().triple)
-        .text(&format!("{}", s.deny_warnings));
+        .text(s.profile.name())
+        .text(&format!("{}", s.deny_warnings))
+        .text(&format!("{:?}", s.comptime_steps));
     for (name, level) in &s.levels {
         key = key.text(name).text(&format!("{level:?}"));
     }

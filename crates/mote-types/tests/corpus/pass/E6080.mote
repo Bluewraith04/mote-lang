@@ -1,0 +1,4 @@
+@when(@not(os = "browser"))
+fn open() {}
+
+fn main() {}

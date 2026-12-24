@@ -1,7 +1,9 @@
 //! Checks one function: the context, coercions and the final pass over types.
 
 mod array;
+mod builtin;
 mod call;
+mod comptime;
 mod control;
 mod expr;
 mod generic;
@@ -9,7 +11,7 @@ mod index;
 mod iterate;
 mod method;
 mod obligations;
-mod ops;
+pub(crate) mod ops;
 mod optional;
 mod pat;
 
@@ -22,10 +24,11 @@ use mote_syntax::ast::{self, AstNode};
 use rustc_hash::FxHashSet;
 
 use crate::body::{
-    Callee, Expr, ExprId, ExprKind, Literal, LocalId, LoopId, PatId, PatKind, TypedBody,
+    BinaryOp, Callee, Expr, ExprId, ExprKind, Literal, LocalId, LoopId, PatId, PatKind, TypedBody,
 };
+use crate::comptime::ConstValue;
 use crate::defs::{DefMap, Entity};
-use crate::generics::{Generics, generics_of};
+use crate::generics::{GenericParam, Generics, generics_of};
 use crate::infer::{InferTable, VarKind};
 use crate::report::{error, node_span, warning};
 use crate::sig::{FnSig, item_signature};
@@ -40,6 +43,8 @@ const NAMED_DEPTH: u32 = 6;
 #[derive(Clone, Copy)]
 enum Entry {
     Local(LocalId),
+    /// A binding of a `comptime for`; the index is into `Checker::constants`.
+    Constant(usize),
     /// A block import or item; the index is into `Checker::block_imports`.
     Entity(Entity, Option<usize>),
 }
@@ -54,6 +59,10 @@ struct BlockImport {
 enum LoopKind {
     Loop,
     While,
+    /// A `comptime for`; `branches` is the run time branches around it.
+    Unroll {
+        branches: u32,
+    },
     For,
 }
 
@@ -128,6 +137,25 @@ impl Flags {
 }
 
 pub(crate) struct Checker<'a, 'db> {
+    /// Errors found by evaluating, with spans in their files.
+    placed: Vec<mote_base::Diagnostic>,
+    /// The values of the `comptime for` bindings in scope.
+    constants: Vec<(ConstValue, Ty)>,
+    /// The run time branches around the expression being checked.
+    branches: u32,
+    /// The `break` and `continue` found in copies of `comptime for` bodies,
+    /// and whether each is a `break`.
+    jumped: Vec<(LoopId, bool)>,
+    /// The type arguments of the instance being checked.
+    instance: Option<TyList>,
+    /// The code being checked is that of one instance.
+    replacing: bool,
+    /// The `comptime if` conditions and `comptime for` sequences around.
+    conditions: u32,
+    /// The copies of `comptime for` bodies made so far.
+    unrolled: u64,
+    /// The `comptime` expressions being checked, outermost first.
+    stages: Vec<comptime::Stage>,
     cx: &'a Cx<'db>,
     map: &'a DefMap,
     module: usize,
@@ -164,48 +192,117 @@ pub(crate) struct Checked {
     pub body: TypedBody,
     pub diags: Vec<Diag>,
     pub imports: Vec<u32>,
+    pub placed: Vec<mote_base::Diagnostic>,
 }
 
-pub(crate) fn check_function(cx: &Cx<'_>, map: &DefMap, def: DefId, root: SyntaxNode) -> Checked {
+/// Checks a body; `instance` holds the type arguments of the instance whose
+/// dependent branches are checked.
+pub(crate) fn check_function(
+    cx: &Cx<'_>,
+    map: &DefMap,
+    def: DefId,
+    root: SyntaxNode,
+    instance: Option<TyList>,
+) -> Checked {
     let data = map.def(def);
     let signature = item_signature(cx, def);
     let predicates = predicates_of(cx, def);
     let env = elaborate(cx, &predicates.list);
     let mut checker = Checker {
-        cx,
-        map,
-        module: data.map_or(0, |d| d.module),
-        file: data.map_or(FileId::from_u32(0), |d| map.modules[d.module].file),
-        def,
-        generics: generics_of(cx, def),
-        body: TypedBody::default(),
-        table: InferTable::new(cx.limits().inference_vars),
-        diags: Vec::new(),
-        used: predicates.imports.clone(),
-        scope: Vec::new(),
-        block_imports: Vec::new(),
-        ret: Ty::Error,
-        loops: Vec::new(),
-        next_loop: 0,
-        depth: 0,
-        too_deep: false,
-        negated: FxHashSet::default(),
-        env,
-        pending: Vec::new(),
-        spine: Vec::new(),
-        links: Vec::new(),
+        instance,
+        ..Checker::new(
+            cx,
+            map,
+            def,
+            data.map_or(0, |d| d.module),
+            data.map_or(FileId::from_u32(0), |d| map.modules[d.module].file),
+            generics_of(cx, def),
+        )
     };
+    checker.env = env;
+    checker.used.clone_from(&predicates.imports);
     if let Some(signature) = signature.as_fn() {
         if let Some(function) = ast::FnItem::cast(root.clone()) {
             checker.function(&function, signature);
             if checker.table.overflowed {
                 checker.too_many_variables(&function);
             }
-        } else if let Some(constant) = ast::AssocConst::cast(root) {
+        } else if let Some(constant) = Constant::cast(root) {
             checker.constant(&constant, signature);
         }
     }
     checker.finish()
+}
+
+/// Checks an expression written where a type is. It sees `params` and the
+/// names of the module.
+pub(crate) fn check_constant(
+    cx: &Cx<'_>,
+    map: &DefMap,
+    (def, module, file): (DefId, usize, FileId),
+    params: &[GenericParam],
+    self_ty: Option<Ty>,
+    expr: &ast::Expr,
+    wanted: Option<Ty>,
+) -> Checked {
+    let generics = Arc::new(Generics {
+        params: params.to_vec(),
+        inherited: 0,
+        self_ty,
+        imports: Vec::new(),
+    });
+    let mut checker = Checker::new(cx, map, def, module, file, generics);
+    let id = checker.expr(expr, wanted);
+    checker.body.root = match wanted {
+        Some(wanted) => checker.coerce(id, wanted, Site::Plain),
+        None => id,
+    };
+    checker.finish()
+}
+
+impl<'a, 'db> Checker<'a, 'db> {
+    fn new(
+        cx: &'a Cx<'db>,
+        map: &'a DefMap,
+        def: DefId,
+        module: usize,
+        file: FileId,
+        generics: Arc<Generics>,
+    ) -> Checker<'a, 'db> {
+        Checker {
+            cx,
+            map,
+            module,
+            file,
+            def,
+            generics,
+            body: TypedBody::default(),
+            table: InferTable::new(cx.limits().inference_vars),
+            diags: Vec::new(),
+            used: Vec::new(),
+            scope: Vec::new(),
+            block_imports: Vec::new(),
+            ret: Ty::Error,
+            loops: Vec::new(),
+            next_loop: 0,
+            depth: 0,
+            too_deep: false,
+            negated: FxHashSet::default(),
+            env: Vec::new(),
+            pending: Vec::new(),
+            spine: Vec::new(),
+            links: Vec::new(),
+            stages: Vec::new(),
+            placed: Vec::new(),
+            constants: Vec::new(),
+            branches: 0,
+            jumped: Vec::new(),
+            unrolled: 0,
+            instance: None,
+            replacing: false,
+            conditions: 0,
+        }
+    }
 }
 
 use mote_syntax::ast::HasBody;
@@ -226,13 +323,35 @@ impl Checker<'_, '_> {
     }
 
     /// Checks the value of an associated constant, a body without parameters.
-    fn constant(&mut self, constant: &ast::AssocConst, signature: &FnSig) {
+    fn constant(&mut self, constant: &Constant, signature: &FnSig) {
+        if let Some(token) = constant.var_token() {
+            self.report(
+                Code::E2081,
+                crate::report::token_span(self.file, &token),
+                "a static cannot be mutable",
+                "Shared mutable state is an atomic in a static.",
+                "remove `var`",
+            );
+        }
         let Some(value) = constant.value() else {
             return;
         };
         let span = self.span(value.syntax());
         self.ret = self.normalize(signature.ret, span);
         let ret = self.ret;
+        if !crate::comptime::is_static_type(self.cx, ret) {
+            let span = constant
+                .ty()
+                .map_or(span, |written| self.span(written.syntax()));
+            let name = self.name_of_ty(ret);
+            self.report(
+                Code::E2080,
+                span,
+                format!("a constant cannot have the type `{name}`"),
+                "A constant has a type whose values can be put in the program.",
+                "use an array, or compute the value at run time",
+            );
+        }
         let id = self.expr(&value, Some(ret));
         self.body.root = self.coerce(id, ret, Site::Plain);
     }
@@ -275,6 +394,7 @@ impl Checker<'_, '_> {
             self.scope.push((sig.name, Entry::Local(local)));
         }
 
+        self.const_constraints(function);
         let Some(block) = function.body() else {
             return;
         };
@@ -301,6 +421,14 @@ impl Checker<'_, '_> {
                 "end with an expression or a `return`",
             );
         }
+    }
+
+    /// Whether `@when` keeps a node, reporting what is wrong with its attributes.
+    fn admits(&mut self, node: &SyntaxNode) -> bool {
+        let (keep, diags) =
+            crate::when::admit(crate::config::build_config(self.cx), self.file, node);
+        self.diags.extend(diags);
+        keep
     }
 
     fn span(&self, node: &SyntaxNode) -> Span {
@@ -428,7 +556,23 @@ impl Checker<'_, '_> {
                 let of = self.name_within(self_ty, depth.saturating_sub(1));
                 format!("{of}.{}", self.name_of_def(assoc))
             }
-            Ty::Len(length) => length.to_string(),
+            Ty::Len(length, _) => length.to_string(),
+            Ty::Code(code, _) => code.written(),
+            Ty::Expr(op, args) => {
+                let operands: Vec<String> = args
+                    .as_slice()
+                    .iter()
+                    .map(|&t| self.name_of_ty(t))
+                    .collect();
+                let symbol = match op.op {
+                    BinaryOp::Add => " + ",
+                    BinaryOp::Subtract => " - ",
+                    BinaryOp::Multiply => " * ",
+                    BinaryOp::Divide => " / ",
+                    _ => " % ",
+                };
+                format!("{{{}}}", operands.join(symbol))
+            }
             Ty::Error => "{unknown}".into(),
         }
     }
@@ -552,7 +696,7 @@ impl Checker<'_, '_> {
             .iter()
             .any(|d| d.code().info().severity == mote_base::Severity::Error);
         exhaustive::check(self.cx, self.map, &body, &mut self.diags);
-        if clean {
+        if clean && (self.instance.is_some() || !body.dependent) {
             flow::check(&body, &mut self.diags);
         }
         body.params.shrink_to_fit();
@@ -562,6 +706,7 @@ impl Checker<'_, '_> {
             body,
             diags: self.diags,
             imports: self.used,
+            placed: self.placed,
         }
     }
 
@@ -709,5 +854,47 @@ impl Checker<'_, '_> {
     fn pat_id(&mut self, ty: Ty, span: Span, kind: PatKind) -> PatId {
         self.body.pats.push(crate::body::Pat { ty, span, kind });
         self.body.pats.len() as u32 - 1
+    }
+}
+
+/// A declaration of a constant or a static.
+enum Constant {
+    Associated(ast::AssocConst),
+    Item(ast::ConstItem),
+    Static(ast::StaticItem),
+}
+
+impl Constant {
+    fn cast(node: SyntaxNode) -> Option<Constant> {
+        if let Some(found) = ast::AssocConst::cast(node.clone()) {
+            Some(Constant::Associated(found))
+        } else if let Some(found) = ast::ConstItem::cast(node.clone()) {
+            Some(Constant::Item(found))
+        } else {
+            ast::StaticItem::cast(node).map(Constant::Static)
+        }
+    }
+
+    fn value(&self) -> Option<ast::Expr> {
+        match self {
+            Constant::Associated(c) => c.value(),
+            Constant::Item(c) => c.value(),
+            Constant::Static(c) => c.value(),
+        }
+    }
+
+    fn ty(&self) -> Option<ast::Type> {
+        match self {
+            Constant::Associated(c) => c.ty(),
+            Constant::Item(c) => c.ty(),
+            Constant::Static(c) => c.ty(),
+        }
+    }
+
+    fn var_token(&self) -> Option<mote_syntax::SyntaxToken> {
+        match self {
+            Constant::Static(c) => c.var_token(),
+            _ => None,
+        }
     }
 }

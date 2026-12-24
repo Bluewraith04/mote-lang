@@ -1,0 +1,7 @@
+struct Point {
+    x: Int
+}
+
+const AT: USize = @offset_of<Point>("y") //~ E6052
+
+fn main() {}

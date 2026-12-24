@@ -1,0 +1,24 @@
+TITLE
+    @compile_assert failed
+
+RULE
+    The condition of `@compile_assert` is true.
+
+WHY
+    The program states what it relies on, and the build checks it.
+
+WRONG
+        fn main() {
+            @compile_assert(@size_of<Int>() == 4, "an `Int` is four bytes")
+        }
+
+RIGHT
+        fn main() {
+            @compile_assert(@size_of<Int>() == 8, "an `Int` is eight bytes")
+        }
+
+FIXES
+    1. Compile a configuration for which the condition holds.
+
+SEE ALSO
+    E6060

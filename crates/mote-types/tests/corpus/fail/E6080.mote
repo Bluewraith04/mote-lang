@@ -1,0 +1,4 @@
+@when(system = "linux") //~ E6080
+fn open() {}
+
+fn main() {}

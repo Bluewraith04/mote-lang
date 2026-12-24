@@ -1,0 +1,24 @@
+TITLE
+    embedded file missing or outside the package
+
+RULE
+    An embedded file is named by a path from the package root, inside it.
+
+WHY
+    A build reads only the files of its package.
+
+WRONG
+        fn main() {
+            let text: StrSlice = @embed_str("../secret.txt")
+        }
+
+RIGHT
+        fn main() {
+            let text: StrSlice = "a text"
+        }
+
+FIXES
+    1. Name a file inside the package, written with `/`.
+
+SEE ALSO
+    E6072

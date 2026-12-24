@@ -1,0 +1,25 @@
+TITLE
+    @when on an unsupported position
+
+RULE
+    `@when` removes an item, a member, a field, a variant, an arm or a statement.
+
+WHY
+    Removing part of an expression would leave no program to check.
+
+WRONG
+        fn run(@when(os = "linux") size: Int) {} //~ E6081
+
+        fn main() {}
+
+RIGHT
+        @when(os = "linux")
+        fn run(size: Int) {}
+
+        fn main() {}
+
+FIXES
+    1. Use `comptime if` or separate items.
+
+SEE ALSO
+    E6080

@@ -10,5 +10,8 @@ mote-db = { version = "0.1.0", path = "../mote-db" }
 mote-syntax = { version = "0.1.0", path = "../mote-syntax" }
 rustc-hash = "2.1.5"
 
+[dev-dependencies]
+mote-ir = { path = "../mote-ir" }
+
 [lints]
 workspace = true

@@ -2,10 +2,11 @@ TITLE
     array length is not a constant USize
 
 RULE
-    The length of an array is a constant integer.
+    The length of an array is a constant USize. A constant argument is an
+    integer, a Bool or a Char.
 
 WHY
-    The length is known when the program is compiled.
+    The value is known when the program is compiled and is part of the type.
 
 WRONG
         struct Table {

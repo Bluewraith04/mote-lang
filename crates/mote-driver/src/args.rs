@@ -27,6 +27,8 @@ const COMMANDS: &[(&str, &str)] = &[
 enum Scope {
     /// Every command.
     All,
+    /// `check`.
+    Check,
     /// `check`, `build` and `run`.
     Compile,
     /// `build` and `run`.
@@ -114,6 +116,22 @@ const FLAGS: &[Flag] = &[
         false,
         Scope::Compile,
         "the target to compile for",
+    ),
+    flag(
+        "all-targets",
+        None,
+        None,
+        false,
+        Scope::Check,
+        "check the program for every target",
+    ),
+    flag(
+        "comptime-steps",
+        None,
+        Some("N"),
+        false,
+        Scope::Compile,
+        "most steps of one compile time evaluation",
     ),
     flag(
         "opt",
@@ -250,6 +268,9 @@ pub struct CompileFlags {
     pub deny_warnings: bool,
     pub levels: Vec<(String, Level)>,
     pub error_limit: Option<usize>,
+    /// Whether `check` runs for every target.
+    pub all_targets: bool,
+    pub comptime_steps: Option<u64>,
     pub db_cache: bool,
     pub object_cache: bool,
     pub output: Option<PathBuf>,
@@ -394,6 +415,7 @@ struct Given {
 fn commands_of(scope: Scope) -> &'static str {
     match scope {
         Scope::All => "every command",
+        Scope::Check => "`check`",
         Scope::Compile => "`check`, `build` and `run`",
         Scope::Code => "`build` and `run`",
         Scope::Build => "`build`",
@@ -403,6 +425,7 @@ fn commands_of(scope: Scope) -> &'static str {
 fn in_scope(scope: Scope, command: &str) -> bool {
     match scope {
         Scope::All => true,
+        Scope::Check => command == "check",
         Scope::Compile => matches!(command, "check" | "build" | "run"),
         Scope::Code => matches!(command, "build" | "run"),
         Scope::Build => command == "build",
@@ -785,6 +808,22 @@ pub fn parse(args: &[String]) -> Result<Invocation, UsageError> {
             _ => return Err(bad_value(args, g, "give a number above 0")),
         },
     };
+    let comptime_steps = match value_of("comptime-steps") {
+        None => None,
+        Some(g) => match g.value.as_deref().and_then(|v| v.parse::<u64>().ok()) {
+            Some(n) if n > 0 => Some(n),
+            _ => return Err(bad_value(args, g, "give a number above 0")),
+        },
+    };
+    if let (Some(all), true) = (value_of("all-targets"), has("target")) {
+        return Err(usage(
+            Code::E8771,
+            args,
+            Some(all.at),
+            "`--target` and `--all-targets` conflict".to_string(),
+            "give one of them",
+        ));
+    }
     let flags = CompileFlags {
         file: PathBuf::from(file),
         target: resolve_target(args, value_of("target"), command)?,
@@ -793,6 +832,8 @@ pub fn parse(args: &[String]) -> Result<Invocation, UsageError> {
         deny_warnings: has("deny-warnings"),
         levels,
         error_limit,
+        all_targets: has("all-targets"),
+        comptime_steps,
         db_cache: !has("no-db-cache"),
         object_cache: !has("no-object-cache"),
         output: value_of("output")

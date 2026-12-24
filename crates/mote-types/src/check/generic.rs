@@ -5,12 +5,14 @@ use mote_syntax::ast::{self, AstNode};
 
 use super::Checker;
 use super::method::Member;
+use crate::constexpr::fit;
 use crate::defs::{Entity, PathError, nearest};
 use crate::generics::{Generics, default_at, generics_of, headers_unify, is_specialised};
 use crate::infer::VarKind;
 use crate::lower::TypeScope;
+use crate::sig::FnSig;
 use crate::sig::{AdtSig, VariantSig, alias_type};
-use crate::ty::{DefId, DefKind, Ty, TyList};
+use crate::ty::{DefId, DefKind, IntTy, Ty, TyList};
 
 /// Which function of a name a type has.
 pub(super) enum Choice {
@@ -40,6 +42,7 @@ impl Checker<'_, '_> {
             module: self.module,
             file: self.file,
             context: Some(self.def),
+            owner: Some(self.def),
             self_ty: self.generics.self_ty,
             params: &self.generics.params,
             used: &mut self.used,
@@ -47,6 +50,7 @@ impl Checker<'_, '_> {
             projecting: 0,
         }
         .lower(written);
+        let ty = self.replaced(ty);
         let span = self.span(written.syntax());
         self.require_well_formed(ty, span);
         self.normalize(ty, span)
@@ -78,6 +82,7 @@ impl Checker<'_, '_> {
                     module: self.module,
                     file: self.file,
                     context: Some(self.def),
+                    owner: Some(self.def),
                     self_ty: self.generics.self_ty,
                     params: &self.generics.params,
                     used: &mut self.used,
@@ -85,6 +90,7 @@ impl Checker<'_, '_> {
                     projecting: 0,
                 }
                 .argument(&arg);
+                let ty = self.replaced(ty);
                 let span = self.span(arg.syntax());
                 self.require_well_formed(ty, span);
                 self.normalize(ty, span)
@@ -131,8 +137,13 @@ impl Checker<'_, '_> {
             self.wrong_arguments(span, name.as_str(), takes, written.len());
             return args;
         }
-        for (&arg, &given) in args[from..].iter().zip(written) {
-            self.table.unify(arg, given);
+        for ((&arg, &given), param) in args[from..].iter().zip(written).zip(own) {
+            match fit(param, &self.generics.params, given, span) {
+                Err(diag) => self.diags.push(*diag),
+                Ok(given) => {
+                    self.table.unify(arg, given);
+                }
+            }
         }
         args
     }
@@ -437,5 +448,67 @@ impl Checker<'_, '_> {
 
     pub(super) fn adt_type(def: DefId, args: &[Ty]) -> Ty {
         Ty::Adt(def, TyList::new(args))
+    }
+}
+
+impl Checker<'_, '_> {
+    /// The length a constant expression other than a literal stands for.
+    pub(super) fn constant_length(&mut self, written: &ast::Expr) -> Ty {
+        let length = TypeScope {
+            cx: self.cx,
+            map: self.map,
+            module: self.module,
+            file: self.file,
+            context: Some(self.def),
+            owner: Some(self.def),
+            self_ty: self.generics.self_ty,
+            params: &self.generics.params,
+            used: &mut self.used,
+            diags: &mut self.diags,
+            projecting: 0,
+        }
+        .constant_expr(written, Some(Ty::Int(IntTy::USize)))
+        .0;
+        self.replaced(length)
+    }
+}
+
+impl Checker<'_, '_> {
+    /// Reports a const parameter that the arguments of a call cannot give,
+    /// because no parameter or result names it on its own.
+    pub(super) fn require_constants(
+        &mut self,
+        generics: &Generics,
+        signature: &FnSig,
+        args: &[Ty],
+        span: Span,
+    ) {
+        for (at, (param, &arg)) in generics.params.iter().zip(args).enumerate() {
+            if param.constant.is_none() || !matches!(self.table.zonk(arg), Ty::Var(_)) {
+                continue;
+            }
+            let at = at as u32;
+            let named = signature.params.iter().any(|p| names(p.ty, at));
+            if named || names(signature.ret, at) {
+                continue;
+            }
+            self.report(
+                Code::E3011,
+                span,
+                format!("the const parameter `{}` cannot be inferred", param.name),
+                "A const parameter is inferred only from a length that is the parameter itself.",
+                "write the argument between `<` and `>`",
+            );
+            self.table.unify(arg, Ty::Error);
+        }
+    }
+}
+
+/// Whether a type names the parameter outside a constant expression.
+fn names(ty: Ty, param: u32) -> bool {
+    match ty {
+        Ty::Param(at) => at == param,
+        Ty::Adt(_, args) | Ty::Proj(_, args) => args.as_slice().iter().any(|&t| names(t, param)),
+        _ => false,
     }
 }

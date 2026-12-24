@@ -2,14 +2,13 @@
 //! `main` and gives what it returned to the function of `std` that reports an
 //! error.
 
-use mote_base::Target;
+use mote_base::{Span, Target};
 use mote_db::Cx;
 use mote_types::sig::SigKind;
 use mote_types::{DefId, Ty, TyList, def_map, instance_body, item_signature};
 
-use super::{Builder, Lowerer, Types, concrete, instance_name};
-use crate::Level;
-use crate::ir::{Callee, CalleeRef, Function, Op, Signature, ValueId};
+use super::{Lowerer, concrete, instance_name};
+use crate::ir::{Callee, CalleeRef, Function, Op, ValueId};
 
 /// The name of the function.
 pub const START: &str = "pkg.main|start";
@@ -26,28 +25,8 @@ pub fn lower_start(
     let map = def_map(cx, ());
     let body = instance_body(cx, (main, TyList::EMPTY));
     let (file, offset) = mote_types::sig::declaration_site(cx, &map, main)?;
-    let skeleton = Function::new(
-        START,
-        Level::L0,
-        target.spec().pointer_width,
-        Signature::default(),
-    );
-    let mut lowerer = Lowerer {
-        cx,
-        map,
-        types: Types::new(cx, target),
-        b: Builder::new(skeleton),
-        body,
-        file: file.index(),
-        offset,
-        locals: Vec::new(),
-        loops: Vec::new(),
-        faults: Default::default(),
-        strings: Default::default(),
-        in_default: false,
-        failed: false,
-        diags: Vec::new(),
-    };
+    let at = Span::new(file, offset, offset);
+    let mut lowerer = Lowerer::new(cx, target, START, body, (main, TyList::EMPTY), at);
     let entry = lowerer.b.create_block();
     lowerer.b.seal(entry);
     lowerer.b.switch_to(entry);

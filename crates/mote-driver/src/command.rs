@@ -1,6 +1,7 @@
 //! What `check`, `build` and `run` do before they part ways.
 
 use mote_codegen_cranelift::Opt;
+use mote_types::config::Profile;
 
 use crate::args::CompileFlags;
 use crate::cache::Cache;
@@ -20,6 +21,30 @@ pub(crate) struct Prepared<'c> {
     pub opt: Opt,
 }
 
+/// What the flags of a command ask of the compiler.
+pub(crate) fn settings<'c>(
+    flags: &CompileFlags,
+    out: &Output<'_>,
+    cache: &'c Cache,
+    default_opt: Opt,
+) -> Settings<'c> {
+    Settings {
+        target: flags.target,
+        profile: match flags.opt.unwrap_or(default_opt) {
+            Opt::Debug => Profile::Debug,
+            Opt::Speed => Profile::Speed,
+            Opt::Size => Profile::Size,
+        },
+        levels: flags.levels.clone(),
+        deny_warnings: flags.deny_warnings,
+        error_limit: flags.error_limit,
+        comptime_steps: flags.comptime_steps,
+        jobs: out.global.jobs,
+        cache: flags.db_cache.then_some(cache),
+        render: out.render_options(),
+    }
+}
+
 /// Checks and lowers the package of a command, and prints what it found.
 ///
 /// The `Err` is the exit status of a command that cannot go on.
@@ -30,15 +55,7 @@ pub(crate) fn prepare<'c>(
     default_opt: Opt,
     need_main: bool,
 ) -> Result<Prepared<'c>, u8> {
-    let settings = Settings {
-        target: flags.target,
-        levels: flags.levels.clone(),
-        deny_warnings: flags.deny_warnings,
-        error_limit: flags.error_limit,
-        jobs: out.global.jobs,
-        cache: flags.db_cache.then_some(cache),
-        render: out.render_options(),
-    };
+    let settings = settings(flags, out, cache, default_opt);
     let analysis = match analyze(&flags.file, &settings) {
         Ok(analysis) => analysis,
         Err(rendered) => {

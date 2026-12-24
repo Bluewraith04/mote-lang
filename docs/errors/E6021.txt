@@ -1,0 +1,20 @@
+TITLE
+    invalid memory operation detected at compile time
+
+RULE
+    Compile time code checks every access.
+
+WHY
+    An access that is not defined has no value to give.
+
+WRONG
+        // No program this compiler accepts reaches this.
+
+RIGHT
+        const VALUE: Int = 1
+
+FIXES
+    1. Read and write only live, initialized memory.
+
+SEE ALSO
+    E6022

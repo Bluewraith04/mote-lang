@@ -1,0 +1,26 @@
+TITLE
+    invalid @when condition
+
+RULE
+    A condition is `key = value`, `@any(..)`, `@all(..)` or `@not(..)`.
+
+WHY
+    A condition that cannot be read would silently keep or remove code.
+
+WRONG
+        @when(system = "linux") //~ E6080
+        fn open() {}
+
+        fn main() {}
+
+RIGHT
+        @when(@not(os = "browser"))
+        fn open() {}
+
+        fn main() {}
+
+FIXES
+    1. Use one of the keys os, arch, abi, pointer_width, endian, cpu, target, feature, profile.
+
+SEE ALSO
+    E6081

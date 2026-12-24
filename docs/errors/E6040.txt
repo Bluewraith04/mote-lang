@@ -1,0 +1,27 @@
+TITLE
+    runtime value used in comptime code
+
+RULE
+    Compile time code reads constants and the locals it declares.
+
+WHY
+    A local of the running program has no value while the program is compiled.
+
+WRONG
+        fn main() {
+            let width = 4
+            let _ = comptime { width * 2 } //~ E6040
+        }
+
+RIGHT
+        const WIDTH: Int = 4
+
+        fn main() {
+            let _ = comptime { WIDTH * 2 }
+        }
+
+FIXES
+    1. Make the value a constant, or evaluate at run time.
+
+SEE ALSO
+    E6042

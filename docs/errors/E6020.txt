@@ -1,0 +1,31 @@
+TITLE
+    operation not allowed at compile time
+
+RULE
+    Compile time code is sandboxed: it only computes values.
+
+WHY
+    A build gives the same program wherever and whenever it runs.
+
+WRONG
+        fn greet() -> Int {
+            println("hello")
+            1
+        }
+
+        const VALUE: Int = greet()
+
+RIGHT
+        fn greet() {
+            println("hello")
+        }
+
+        fn main() {
+            greet()
+        }
+
+FIXES
+    1. Do the operation at run time.
+
+SEE ALSO
+    E6001

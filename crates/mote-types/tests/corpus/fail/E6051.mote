@@ -1,0 +1,3 @@
+const AT: USize = @offset_of<Int>("x") //~ E6051
+
+fn main() {}

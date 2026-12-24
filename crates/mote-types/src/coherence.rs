@@ -5,12 +5,13 @@ use mote_base::{Code, Diag, Span, Symbol};
 use mote_db::Cx;
 use mote_syntax::ast::{self, AstNode, HasBody};
 
+use crate::constcode::{has_no_value, no_value};
 use crate::defs::{DefData, DefMap, Entity};
 use crate::generics::{default_at, generics_of, mentions};
 use crate::infer::{InferTable, VarKind};
 use crate::lang::Lang;
 use crate::lower::TypeScope;
-use crate::report::{error, node_span, warning};
+use crate::report::{error, node_span, unsupported, warning};
 use crate::sig::{FnSig, declaration, emit_all, item_signature, name_span};
 use crate::solve::{Solver, holds};
 use crate::traits::{
@@ -40,6 +41,9 @@ pub(crate) fn check_std(cx: &Cx<'_>, map: &DefMap) {
 fn declarations(cx: &Cx<'_>, map: &DefMap, std: bool, diags: &mut Vec<Diag>) {
     for data in map.defs.iter().filter(|d| map.is_std(d.module) == std) {
         alias_bounds(cx, map, data, diags);
+        if !matches!(data.kind, DefKind::Function | DefKind::Extend) {
+            constraints(cx, map, data, diags);
+        }
         // A default is checked whether or not an argument is ever omitted.
         for at in 0..generics_of(cx, data.def).params.len() {
             default_at(cx, data.def, at);
@@ -117,6 +121,7 @@ fn alias_bounds(cx: &Cx<'_>, map: &DefMap, data: &DefData, diags: &mut Vec<Diag>
             module: data.module,
             file,
             context: Some(data.def),
+            owner: Some(data.def),
             self_ty: generics.self_ty,
             params: &generics.params,
             used: &mut used,
@@ -564,6 +569,11 @@ struct WellFormed<'a, 'db> {
 
 impl WellFormed<'_, '_> {
     fn check(&self, ty: Ty, span: Span, diags: &mut Vec<Diag>) {
+        if has_no_value(self.cx, ty) {
+            let name = shown(self.map, self.cx, self.def, ty);
+            diags.push(no_value(&format!("`{name}`"), span));
+            return;
+        }
         let Some(list) = ty.arguments() else {
             return;
         };
@@ -676,6 +686,20 @@ fn vacuous(cx: &Cx<'_>, map: &DefMap, data: &DefData, diags: &mut Vec<Diag>) {
             format!("`{subject}` never implements `{needed}`"),
             "An item with a bound that cannot hold is never used.",
             "remove the bound",
+        ));
+    }
+}
+
+/// Refuses a `where` condition on const parameters, which only a function has.
+fn constraints(cx: &Cx<'_>, map: &DefMap, data: &DefData, diags: &mut Vec<Diag>) {
+    let Some((file, node)) = declaration(cx, map, data.def) else {
+        return;
+    };
+    let clauses = node.children().filter_map(ast::WhereClause::cast);
+    for value in clauses.flat_map(|c| c.predicates().filter_map(|p| p.value())) {
+        diags.push(unsupported(
+            node_span(file, value.syntax()),
+            "a `where` condition outside a function",
         ));
     }
 }

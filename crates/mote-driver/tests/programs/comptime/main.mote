@@ -1,0 +1,160 @@
+struct Point {
+    x: Int
+    y: Int
+}
+
+enum Shape {
+    Empty
+    Square(Int)
+}
+
+struct Buffer<T, const N: USize> {
+    items: [T; N]
+}
+
+struct P {}
+
+extend P {
+    const BASE: Int = 4
+    const DOUBLE: Int = P.BASE * 2
+}
+
+fn check(passed: Bool) {
+    if !passed {
+        let zero = 0
+        let unused = 1 / zero
+    }
+}
+
+fn fib(n: Int) -> Int {
+    var a = 0
+    var b = 1
+    var i = 0
+    while i < n {
+        let next = a + b
+        a = b
+        b = next
+        i += 1
+    }
+    a
+}
+
+fn mix(seed: UInt32) -> UInt32 {
+    var x = seed
+    var i = 0
+    while i < 100 {
+        x = x.wrapping_mul(1664525).wrapping_add(1013904223)
+        i += 1
+    }
+    x
+}
+
+fn divide(a: Int, b: Int) -> (Int, Int) {
+    (a / b, a % b)
+}
+
+fn narrow(a: Int) -> Int8 {
+    a as Int8
+}
+
+fn corners() -> [Point; 3] {
+    [Point { x: 0, y: 0 }, Point { x: fib(10), y: 1 }, Point { x: 2, y: fib(12) }]
+}
+
+fn squares() -> List<Int> {
+    var out: List<Int> = List.new()
+    for i in 0..6 {
+        out.push(i * i)
+    }
+    out
+}
+
+fn total() -> Int {
+    var sum = 0
+    for v in squares() {
+        sum += v
+    }
+    sum
+}
+
+fn sum<const N: USize>(a: [Int; N]) -> Int {
+    var found = 0
+    for v in a {
+        found += v
+    }
+    found
+}
+
+fn twice<const N: USize>(a: [Int; N]) -> [Int; N * 2] {
+    [a[0]; N * 2]
+}
+
+fn size<T>() -> Int {
+    comptime if @size_of<T>() > 4 { 2 } else { 1 }
+}
+
+fn mode() -> Int {
+    comptime if @in_comptime() { 1 } else { 2 }
+}
+
+const FIB: Int = fib(30)
+const MIXED: UInt32 = mix(7)
+const PARTS: (Int, Int) = divide(-17, 5)
+const NARROW: Int8 = narrow(200)
+const CORNERS: [Point; 3] = corners()
+const SHAPE: Shape = Shape.Square(P.DOUBLE)
+const NAME: String = "mote"
+const TOTAL: Int = total()
+const WIDTH: USize = 3
+const MODE: Int = mode()
+
+static ORIGINS: [Point; 2] = [Point { x: 1, y: 2 }, Point { x: 3, y: 4 }]
+
+fn main() {
+    check(FIB == fib(30))
+    check(MIXED == mix(7))
+    let parts = divide(-17, 5)
+    check(PARTS.0 == parts.0)
+    check(PARTS.1 == parts.1)
+    check(NARROW == narrow(200))
+
+    let at_run_time = corners()
+    var i = 0
+    while i < 3 {
+        check(CORNERS[i].x == at_run_time[i].x)
+        check(CORNERS[i].y == at_run_time[i].y)
+        i += 1
+    }
+    match SHAPE {
+        .Square(side) => check(side == 8)
+        .Empty => check(false)
+    }
+    check(NAME.len() == 4)
+    check(TOTAL == 55)
+    check(ORIGINS[1].y == 4)
+
+    var changed = CORNERS
+    changed[0].x = 9
+    check(changed[0].x == 9)
+    check(CORNERS[0].x == 0)
+
+    check(comptime { fib(20) } == fib(20))
+
+    var unrolled = 0
+    comptime for k in 0..4 {
+        unrolled += k
+    }
+    check(unrolled == 6)
+
+    let buffer: Buffer<Int, WIDTH> = Buffer { items: [5, 6, 7] }
+    check(sum(buffer.items) == 18)
+    check(sum(twice(buffer.items)) == 30)
+
+    check(size<Int8>() == 1)
+    check(size<Point>() == 2)
+    check(MODE == 1)
+    check(mode() == 2)
+    check(USize.BITS == 64 || USize.BITS == 32)
+
+    println("comptime ok")
+}

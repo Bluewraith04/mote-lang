@@ -1,0 +1,9 @@
+struct Config {
+    size: Int
+    @when(os = "browser")
+    handle: Int
+}
+
+fn main() {
+    let _ = Config { size: 1, handle: 2 } //~ E6082
+}

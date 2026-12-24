@@ -1,0 +1,24 @@
+TITLE
+    a comptime string is required
+
+RULE
+    A name or a message given to a built-in is a string known while compiling.
+
+WHY
+    The built-in reads it while the program is compiled.
+
+WRONG
+        fn main() {
+            @compile_warn(1)
+        }
+
+RIGHT
+        fn main() {
+            @compile_assert(1 + 1 == 2, "arithmetic holds")
+        }
+
+FIXES
+    1. Write a string literal or a compile time `StrSlice`.
+
+SEE ALSO
+    E6040

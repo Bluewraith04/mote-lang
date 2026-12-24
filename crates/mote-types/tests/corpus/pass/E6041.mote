@@ -1,0 +1,5 @@
+fn size() -> Int {
+    comptime { 4 }
+}
+
+fn main() {}

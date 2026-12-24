@@ -1,0 +1,3 @@
+static COUNT: Int = 0
+
+fn main() {}

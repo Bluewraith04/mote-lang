@@ -1,0 +1,6 @@
+fn main() {
+    var total = 0
+    comptime for i in 0..100000 { //~ E6005
+        total += i
+    }
+}

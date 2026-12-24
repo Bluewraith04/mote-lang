@@ -128,7 +128,8 @@ impl Parser<'_> {
     }
 
     fn statement(&mut self, first: bool) -> Stmt {
-        if self.at(AT) {
+        // A built-in is an expression wherever it is written.
+        if self.at(AT) && !is_builtin(self.nth_text(1)) {
             return self.attributed();
         }
         if self.starts_local_item() {
@@ -288,4 +289,36 @@ impl Parser<'_> {
             self.block();
         }
     }
+}
+
+/// Whether `@name` is a built-in and not an attribute.
+fn is_builtin(name: &str) -> bool {
+    matches!(
+        name,
+        "size_of"
+            | "align_of"
+            | "offset_of"
+            | "has_padding"
+            | "is_flat"
+            | "implements"
+            | "type_name"
+            | "type_info"
+            | "fields"
+            | "variants"
+            | "field"
+            | "try_payload"
+            | "new_variant"
+            | "variant_index"
+            | "compile_error"
+            | "compile_assert"
+            | "compile_warn"
+            | "target"
+            | "feature"
+            | "package"
+            | "embed_file"
+            | "embed_str"
+            | "location"
+            | "caller_location"
+            | "in_comptime"
+    )
 }

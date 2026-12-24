@@ -1,0 +1,5 @@
+fn size() -> Int {
+    comptime { return 4 } //~ E6041
+}
+
+fn main() {}

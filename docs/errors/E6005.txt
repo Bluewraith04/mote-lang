@@ -1,0 +1,30 @@
+TITLE
+    comptime for unrolls too many bodies
+
+RULE
+    A function has at most 10000 unrolled bodies.
+
+WHY
+    Each copy is checked and compiled, so their number is bounded.
+
+WRONG
+        fn main() {
+            var total = 0
+            comptime for i in 0..100000 {
+                total += i
+            }
+        }
+
+RIGHT
+        fn main() {
+            var total = 0
+            for i in 0..100000 {
+                total += i
+            }
+        }
+
+FIXES
+    1. Use a loop that runs at run time.
+
+SEE ALSO
+    E6002

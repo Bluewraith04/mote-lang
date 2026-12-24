@@ -1,0 +1,4 @@
+fn main() {
+    let width = 4
+    let _ = comptime { width * 2 } //~ E6040
+}

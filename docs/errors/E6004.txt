@@ -1,0 +1,31 @@
+TITLE
+    comptime call depth exceeded
+
+RULE
+    Compile time calls are at most 1000 deep.
+
+WHY
+    A recursion that does not end would stop the compiler.
+
+WRONG
+        fn down(n: Int) -> Int {
+            down(n + 1)
+        }
+
+        const VALUE: Int = down(0)
+
+RIGHT
+        fn down(n: Int) -> Int {
+            if n == 0 {
+                return 0
+            }
+            down(n - 1)
+        }
+
+        const VALUE: Int = down(10)
+
+FIXES
+    1. End the recursion.
+
+SEE ALSO
+    E6002

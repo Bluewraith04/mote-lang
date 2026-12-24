@@ -1,0 +1,20 @@
+TITLE
+    pointer address used at compile time
+
+RULE
+    Addresses at compile time have no number.
+
+WHY
+    The address differs in the running program.
+
+WRONG
+        // No program this compiler accepts reaches this.
+
+RIGHT
+        const VALUE: Int = 1
+
+FIXES
+    1. Compare values, not addresses.
+
+SEE ALSO
+    E6021

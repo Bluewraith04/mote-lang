@@ -187,6 +187,7 @@ fn extend_headers(cx: &Cx<'_>, map: &DefMap) -> Vec<u32> {
             file: map.modules[module].file,
             imports: &mut imports,
             diags: &mut diags,
+            def: None,
             trait_member: false,
         }
         .extend_header(&item);

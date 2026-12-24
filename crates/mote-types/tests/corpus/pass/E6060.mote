@@ -1,0 +1,5 @@
+fn main() {
+    comptime if @target.pointer_width == 16 {
+        @compile_error("this build is not supported")
+    }
+}

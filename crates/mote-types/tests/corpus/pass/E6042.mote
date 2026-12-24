@@ -1,0 +1,4 @@
+fn main() {
+    comptime if 1 > 0 {
+    }
+}

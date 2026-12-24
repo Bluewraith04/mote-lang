@@ -41,11 +41,20 @@ impl Checker<'_, '_> {
         let imports = self.block_imports.len();
         self.block_items(block);
 
-        let statements: Vec<ast::Stmt> = block
+        let written: Vec<ast::Stmt> = block
             .statements()
             .filter(|s| matches!(s, ast::Stmt::LetStmt(_) | ast::Stmt::ExprStmt(_)))
             .collect();
-        let tail_at = ends_in_value(block)
+        let count = written.len();
+        let mut kept_last = false;
+        let mut statements = Vec::new();
+        for (at, statement) in written.into_iter().enumerate() {
+            if self.admits(statement.syntax()) {
+                kept_last = at + 1 == count;
+                statements.push(statement);
+            }
+        }
+        let tail_at = (kept_last && ends_in_value(block))
             .then(|| statements.len().checked_sub(1))
             .flatten();
         let mut stmts = Vec::new();
@@ -71,7 +80,6 @@ impl Checker<'_, '_> {
                     stmts.extend(stmt);
                 }
                 ast::Stmt::ExprStmt(statement) => {
-                    self.diags.extend(attributes(self.file, statement));
                     let Some(expr) = statement.expr() else {
                         continue;
                     };
@@ -95,6 +103,11 @@ impl Checker<'_, '_> {
                     }
                 }
                 _ => {}
+            }
+            // The rest of a copy that `break` or `continue` left is no part
+            // of the program.
+            if self.copy_left() {
+                break;
             }
         }
 
@@ -125,7 +138,9 @@ impl Checker<'_, '_> {
             match statement {
                 ast::Stmt::LetStmt(_) | ast::Stmt::ExprStmt(_) | ast::Stmt::EmptyStmt(_) => {}
                 ast::Stmt::ImportItem(import) => {
-                    self.diags.extend(attributes(self.file, &import));
+                    if !self.admits(import.syntax()) {
+                        continue;
+                    }
                     if let Some(tree) = import.tree() {
                         let mut leaves = Vec::new();
                         self.leaves(&tree, &mut Vec::new(), &mut leaves);
@@ -265,7 +280,6 @@ impl Checker<'_, '_> {
     /// Returns the statement and whether it never finishes.
     fn let_statement(&mut self, statement: &ast::LetStmt) -> (Option<Stmt>, bool) {
         let span = self.span(statement.syntax());
-        self.diags.extend(attributes(self.file, statement));
         let annotation = statement.ty().map(|written| self.lower_type(&written));
         let init = statement.init().map(|value| {
             let id = self.expr(&value, annotation);
@@ -281,6 +295,7 @@ impl Checker<'_, '_> {
             (None, Some(id)) if !init_never => self.ty_of(id),
             (None, _) => self.table.fresh(crate::infer::VarKind::Any),
         };
+        self.branches += 1;
         let otherwise = statement.else_branch().map(|block| {
             let id = self.block(&block, None);
             if !matches!(self.ty_of(id), Ty::Never | Ty::Error) {
@@ -295,6 +310,7 @@ impl Checker<'_, '_> {
             }
             id
         });
+        self.branches -= 1;
         let Some(pattern) = statement.pat() else {
             return (None, init_never);
         };
@@ -390,6 +406,7 @@ impl Checker<'_, '_> {
             self.scope.truncate(scope);
             return self.poison(span);
         };
+        let first = self.body.exprs.len() as ExprId;
         let then = if has_else {
             let hint = join.expected;
             let id = self.block(&then, hint);
@@ -411,6 +428,7 @@ impl Checker<'_, '_> {
             id
         };
         self.scope.truncate(scope);
+        let second = self.body.exprs.len() as ExprId;
         let otherwise = if let Some(next) = expr.else_if() {
             let next = ast::Expr::IfExpr(next);
             Some(self.branch(&mut join, &next, Code::E2056))
@@ -422,6 +440,14 @@ impl Checker<'_, '_> {
             None
         };
         let ty = if has_else { join.result() } else { Ty::Null };
+        // Mono leaves out what only the interpreter runs.
+        if let Some(positive) = self.body.mode_test(&conditions) {
+            let last = self.body.exprs.len() as ExprId;
+            self.body.staged.push(match positive {
+                true => (first, second),
+                false => (second, last),
+            });
+        }
         let kind = ExprKind::If {
             conditions,
             then,
@@ -459,7 +485,9 @@ impl Checker<'_, '_> {
         let mut join = Join::new(expected);
         let mut arms = Vec::new();
         for arm in expr.arms() {
-            self.diags.extend(attributes(self.file, &arm));
+            if !self.admits(arm.syntax()) {
+                continue;
+            }
             let scope = self.scope.len();
             let Some(pattern) = arm.pat() else {
                 continue;
@@ -507,6 +535,7 @@ impl Checker<'_, '_> {
             kind,
             join: Join::new(expected),
         });
+        self.branches += 1;
         let body = expr.loop_body().map(|block| {
             let body = self.block(&block, None);
             let ty = self.ty_of(body);
@@ -515,6 +544,7 @@ impl Checker<'_, '_> {
             }
             body
         });
+        self.branches -= 1;
         let info = self.loops.pop().unwrap_or(LoopInfo {
             id,
             label,
@@ -681,6 +711,14 @@ impl Checker<'_, '_> {
         });
         let written = expr.value();
         let mut value = written.map(|v| self.expr(&v, hint));
+        if let Some(at) = target
+            && self.leaves_stage(Some(at), span, "break")
+        {
+            return self.poison(span);
+        }
+        if let Some(at) = target {
+            self.jump(at, true, span);
+        }
         let Some(at) = target else {
             return self.push(Ty::Never, span, ExprKind::Error);
         };
@@ -718,7 +756,9 @@ impl Checker<'_, '_> {
 
     pub(super) fn continue_expr(&mut self, expr: &ast::ContinueExpr, span: Span) -> ExprId {
         match self.target(expr.label(), span, "continue") {
+            Some(at) if self.leaves_stage(Some(at), span, "continue") => self.poison(span),
             Some(at) => {
+                self.jump(at, false, span);
                 let target = self.loops[at].id;
                 self.push(Ty::Never, span, ExprKind::Continue { target })
             }
@@ -727,6 +767,9 @@ impl Checker<'_, '_> {
     }
 
     pub(super) fn return_expr(&mut self, expr: &ast::ReturnExpr, span: Span) -> ExprId {
+        if self.leaves_stage(None, span, "return") {
+            return self.poison(span);
+        }
         let ret = self.ret;
         let value = match expr.value() {
             Some(value) => {
@@ -754,7 +797,7 @@ impl Checker<'_, '_> {
     pub(super) fn entity_in_scope(&mut self, name: Symbol) -> Option<Entity> {
         let found = self.scope.iter().rev().find(|(n, _)| *n == name)?.1;
         match found {
-            Entry::Local(_) => None,
+            Entry::Local(_) | Entry::Constant(_) => None,
             Entry::Entity(entity, import) => {
                 if let Some(import) = import {
                     self.block_imports[import].used = true;

@@ -1,0 +1,13 @@
+fn half(n: USize) -> USize {
+    100 / n
+}
+
+fn make<const N: USize>() -> USize {
+    let a: [Int; half(N)] = [0; half(N)]
+    a.len() as USize
+}
+
+fn main() {
+    println(make<4>())
+    println(make<0>())
+}

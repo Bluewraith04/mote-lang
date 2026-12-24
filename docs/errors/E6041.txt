@@ -1,0 +1,28 @@
+TITLE
+    return or break leaves a comptime block
+
+RULE
+    A `comptime` block is evaluated on its own, before the code around it runs.
+
+WHY
+    The block is over before the function or loop it would leave is running.
+
+WRONG
+        fn size() -> Int {
+            comptime { return 4 } //~ E6041
+        }
+
+        fn main() {}
+
+RIGHT
+        fn size() -> Int {
+            comptime { 4 }
+        }
+
+        fn main() {}
+
+FIXES
+    1. Move the jump outside the block.
+
+SEE ALSO
+    E6040

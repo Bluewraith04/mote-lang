@@ -1,0 +1,4 @@
+@when(os = "linux")
+fn run(size: Int) {}
+
+fn main() {}

@@ -1,0 +1,32 @@
+TITLE
+    reflection on a type parameter before instantiation
+
+RULE
+    A type parameter is queried only in a `comptime if` or a `comptime for`.
+
+WHY
+    A generic body is checked once, before its type arguments are known.
+
+WRONG
+        fn size<T>() -> USize {
+            @size_of<T>()
+        }
+
+        fn main() {}
+
+RIGHT
+        fn small<T>() -> Bool {
+            comptime if @size_of<T>() <= 8 {
+                true
+            } else {
+                false
+            }
+        }
+
+        fn main() {}
+
+FIXES
+    1. Move the query into a `comptime if`.
+
+SEE ALSO
+    E6051

@@ -7,6 +7,7 @@ use std::sync::Arc;
 
 use mote_base::{Span, Symbol};
 
+use crate::comptime::ConstValue;
 use crate::defs::Builtin;
 use crate::ty::{DefId, Ty, TyList};
 
@@ -78,8 +79,32 @@ pub enum Callee {
     Builtin(Builtin),
 }
 
+/// A built-in that lowering gives a value, which depends on the instance or on
+/// where and when it runs.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Intrinsic {
+    SizeOf,
+    AlignOf,
+    /// The field at this position.
+    OffsetOf(u32),
+    HasPadding,
+    IsFlat,
+    TypeName,
+    Implements(DefId),
+    Location,
+    InComptime,
+    /// The value of a const parameter.
+    ConstParameter,
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum ExprKind {
+    /// A built-in whose value the instance decides.
+    Intrinsic {
+        which: Intrinsic,
+        /// The type arguments, then the arguments of the trait it names.
+        types: TyList,
+    },
     Error,
     Literal(Literal),
     Local(LocalId),
@@ -195,6 +220,19 @@ pub enum ExprKind {
     },
     /// The length of a fixed array.
     Len(ExprId),
+    /// An expression evaluated at compile time. The locals before `outer` are
+    /// not part of it.
+    Comptime {
+        value: ExprId,
+        outer: u32,
+    },
+    /// A value known at compile time.
+    Const(ConstValue),
+    /// A `comptime for`: one copy of the body per element.
+    Unroll {
+        id: LoopId,
+        copies: Vec<ExprId>,
+    },
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -279,6 +317,12 @@ pub struct TypedBody {
     pub root: ExprId,
     /// The default of each parameter that has one, by position.
     pub defaults: Vec<(u32, ExprId)>,
+    /// Expressions that only compile time runs, from the first to the one
+    /// before the second.
+    pub staged: Vec<(ExprId, ExprId)>,
+    /// A `comptime if` or `comptime for` depends on a type parameter, so each
+    /// instance is checked on its own.
+    pub dependent: bool,
 }
 
 impl TypedBody {
@@ -299,6 +343,9 @@ impl TypedBody {
         let mut body = self.clone();
         for expr in &mut body.exprs {
             expr.ty = expr.ty.substitute(args);
+            if let ExprKind::Intrinsic { types, .. } = &mut expr.kind {
+                *types = types.substitute(args);
+            }
             if let ExprKind::Call {
                 callee: Callee::Function(_, of),
                 ..
@@ -314,5 +361,31 @@ impl TypedBody {
             local.ty = local.ty.substitute(args);
         }
         body
+    }
+}
+
+impl TypedBody {
+    /// For a condition that is `@in_comptime()` or its negation, whether the
+    /// first branch is the one the interpreter runs.
+    pub fn mode_test(&self, conditions: &[Condition]) -> Option<bool> {
+        let [Condition::Test(tested)] = conditions else {
+            return None;
+        };
+        let is_mode = |id: ExprId| {
+            matches!(
+                self.expr(id).kind,
+                ExprKind::Intrinsic {
+                    which: Intrinsic::InComptime,
+                    ..
+                }
+            )
+        };
+        match self.expr(*tested).kind {
+            ExprKind::Unary {
+                op: UnaryOp::Not,
+                operand,
+            } if is_mode(operand) => Some(false),
+            _ => is_mode(*tested).then_some(true),
+        }
     }
 }

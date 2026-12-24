@@ -1,0 +1,148 @@
+//! What `@target` says about the target of the build.
+
+/// The operating system.
+pub enum Os {
+    Linux,
+    Windows,
+    Macos,
+    Browser,
+    Wasi,
+    Freestanding
+}
+
+/// The instruction set.
+pub enum Arch {
+    X86_64,
+    Aarch64,
+    Riscv64,
+    Wasm32
+}
+
+/// The binary interface.
+pub enum Abi {
+    Gnu,
+    Musl,
+    Msvc,
+    None
+}
+
+/// The byte order.
+pub enum Endian {
+    Little,
+    Big
+}
+
+/// The CPU features of a build.
+pub struct Features {
+    pub names: String
+}
+
+extend Features {
+    /// Whether the feature `name` is enabled.
+    pub fn has(self, name: StrSlice) -> Bool {
+        loop {}
+    }
+}
+
+/// The target of a build.
+pub struct TargetInfo {
+    pub os: Os,
+    pub arch: Arch,
+    pub abi: Abi,
+    pub pointer_width: Int,
+    pub endian: Endian,
+    pub cpu: String,
+    pub features: Features
+}
+
+extend Os: Eq {
+    fn eq(self, other: Os) -> Bool {
+        match self {
+            .Linux => match other {
+                .Linux => true,
+                _ => false,
+            },
+            .Windows => match other {
+                .Windows => true,
+                _ => false,
+            },
+            .Macos => match other {
+                .Macos => true,
+                _ => false,
+            },
+            .Browser => match other {
+                .Browser => true,
+                _ => false,
+            },
+            .Wasi => match other {
+                .Wasi => true,
+                _ => false,
+            },
+            .Freestanding => match other {
+                .Freestanding => true,
+                _ => false,
+            },
+        }
+    }
+}
+
+extend Arch: Eq {
+    fn eq(self, other: Arch) -> Bool {
+        match self {
+            .X86_64 => match other {
+                .X86_64 => true,
+                _ => false,
+            },
+            .Aarch64 => match other {
+                .Aarch64 => true,
+                _ => false,
+            },
+            .Riscv64 => match other {
+                .Riscv64 => true,
+                _ => false,
+            },
+            .Wasm32 => match other {
+                .Wasm32 => true,
+                _ => false,
+            },
+        }
+    }
+}
+
+extend Abi: Eq {
+    fn eq(self, other: Abi) -> Bool {
+        match self {
+            .Gnu => match other {
+                .Gnu => true,
+                _ => false,
+            },
+            .Musl => match other {
+                .Musl => true,
+                _ => false,
+            },
+            .Msvc => match other {
+                .Msvc => true,
+                _ => false,
+            },
+            .None => match other {
+                .None => true,
+                _ => false,
+            },
+        }
+    }
+}
+
+extend Endian: Eq {
+    fn eq(self, other: Endian) -> Bool {
+        match self {
+            .Little => match other {
+                .Little => true,
+                _ => false,
+            },
+            .Big => match other {
+                .Big => true,
+                _ => false,
+            },
+        }
+    }
+}

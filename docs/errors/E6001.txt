@@ -1,0 +1,20 @@
+TITLE
+    fault during compile time evaluation (kind shown)
+
+RULE
+    A fault during compile time evaluation is a compile error.
+
+WHY
+    The value the program asks for does not exist.
+
+WRONG
+        const SHARE: Int = 100 / 0
+
+RIGHT
+        const SHARE: Int = 100 / 4
+
+FIXES
+    1. Change the values or check them first.
+
+SEE ALSO
+    E6021

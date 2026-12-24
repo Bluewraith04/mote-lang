@@ -53,7 +53,7 @@ pub(super) enum Place {
 }
 
 /// The operator token of a node.
-fn operator(node: &SyntaxNode) -> Option<SyntaxToken> {
+pub(crate) fn operator(node: &SyntaxNode) -> Option<SyntaxToken> {
     node.children_with_tokens()
         .filter_map(SyntaxElement::into_token)
         .find(|t| {
@@ -64,7 +64,7 @@ fn operator(node: &SyntaxNode) -> Option<SyntaxToken> {
         })
 }
 
-fn binary_op(text: &str) -> Option<BinaryOp> {
+pub(crate) fn binary_op(text: &str) -> Option<BinaryOp> {
     Some(match text {
         "+" => BinaryOp::Add,
         "-" => BinaryOp::Subtract,
@@ -109,7 +109,7 @@ impl Checker<'_, '_> {
                 Some(VarKind::Float) => Class::Float,
                 _ => Class::Unknown,
             },
-            Ty::Error | Ty::Never | Ty::Len(_) => Class::Unknown,
+            Ty::Error | Ty::Never | Ty::Len(..) | Ty::Expr(..) | Ty::Code(..) => Class::Unknown,
             Ty::Null | Ty::Adt(..) | Ty::Param(_) | Ty::Proj(..) => Class::Other,
         }
     }
@@ -204,7 +204,7 @@ impl Checker<'_, '_> {
                 this.coerce_as(id, Ty::Bool, Site::Plain, Code::E2008, "not a condition")
             };
             let lhs = side(self, &lhs);
-            let rhs = side(self, &rhs);
+            let rhs = self.branching(|c| side(c, &rhs));
             return self.push(Ty::Bool, span, ExprKind::Binary { op, lhs, rhs });
         }
         let compares = matches!(

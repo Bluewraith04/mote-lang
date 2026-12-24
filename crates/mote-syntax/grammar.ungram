@@ -50,7 +50,8 @@ ExtendItem(HasVisibility HasAttrs HasDocComments HasGenericParams HasWhere) =
 ExtendMemberList = members:Member*
 
 ConstItem(HasName HasVisibility HasAttrs HasDocComments) = ty:Type value:Expr@EQ
-StaticItem(HasName HasVisibility HasAttrs HasDocComments) = ty:Type value:Expr@EQ
+StaticItem(HasName HasVisibility HasAttrs HasDocComments) =
+    var_token:'KW_VAR' ty:Type value:Expr@EQ
 TypeItem(HasName HasVisibility HasAttrs HasDocComments HasGenericParams) = ty:Type@EQ
 ImportItem(HasVisibility HasAttrs HasDocComments) = tree:ImportTree
 ImportTree(HasName) = path:ImportPath list:ImportList underscore_token:'UNDERSCORE'
@@ -66,7 +67,7 @@ GenericParamList = params:GenericParam* const_params:ConstGenericParam*
 GenericParam(HasName HasBounds) = default:Type
 ConstGenericParam(HasName) = ty:Type default:ConstArg
 WhereClause = predicates:WherePred*
-WherePred(HasBounds) = ty:Type
+WherePred(HasBounds) = ty:Type value:ConstArg
 BoundList = bounds:Bound* callables:CallableBound*
 Bound = maybe_token:'QUESTION' ty:PathType
 CallableBound = var_token:'KW_VAR' own_token:'KW_OWN' ty:FnType
@@ -151,7 +152,7 @@ RangePat =
 PathPat = path:PathType
 TupleStructPat = path:PathType fields:Pat*
 StructPat = path:PathType fields:FieldPat* rest:RestPat
-FieldPat = var_token:'KW_VAR' name:NameRef pat:Pat
+FieldPat(HasAttrs) = var_token:'KW_VAR' name:NameRef pat:Pat
 TuplePat = elements:Pat*
 SlicePat = elements:Pat*
 RestPat(HasName) = var_token:'KW_VAR'

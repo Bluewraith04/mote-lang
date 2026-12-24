@@ -1,0 +1,7 @@
+fn half<const N: USize>() -> USize where { N % 2 == 0 } {
+    N / 2
+}
+
+fn main() {
+    let found = half<4>()
+}

@@ -53,6 +53,21 @@ extend Char {
 }
 
 extend String {
+    /// A string without text. Compile time only.
+    pub fn new() -> String {
+        loop {}
+    }
+
+    /// Adds a character at the end. Compile time only.
+    pub fn push(var self, c: Char) {
+        loop {}
+    }
+
+    /// Adds text at the end. Compile time only.
+    pub fn push_str(var self, text: StrSlice) {
+        loop {}
+    }
+
     /// The length in bytes.
     pub fn len(self) -> Int {
         sys.byte_length(self)

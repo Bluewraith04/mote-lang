@@ -1,0 +1,4 @@
+@when(pointer_width = 64)
+fn connect() {}
+
+fn main() {}

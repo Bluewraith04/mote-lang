@@ -1,0 +1,26 @@
+TITLE
+    unknown feature name
+
+RULE
+    A feature is declared in the manifest of its package.
+
+WHY
+    A misspelled feature would silently remove code.
+
+WRONG
+        @when(feature = "tls") //~ E6070
+        fn connect() {}
+
+        fn main() {}
+
+RIGHT
+        @when(pointer_width = 64)
+        fn connect() {}
+
+        fn main() {}
+
+FIXES
+    1. Remove the condition.
+
+SEE ALSO
+    E6080

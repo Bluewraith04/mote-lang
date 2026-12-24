@@ -17,6 +17,8 @@ pub import pkg.hash.Hash
 pub import pkg.hash.Hasher
 pub import pkg.iter.IntoIter
 pub import pkg.iter.Iter
+pub import pkg.list.List
+pub import pkg.list.Slice
 pub import pkg.range.Range
 pub import pkg.range.RangeInclusive
 pub import pkg.clone.Clone

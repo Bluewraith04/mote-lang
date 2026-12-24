@@ -1,0 +1,20 @@
+TITLE
+    embedded data exceeds the limit
+
+RULE
+    An embedded file is no larger than the compile time memory limit.
+
+WHY
+    The bytes are held while the program is compiled.
+
+WRONG
+        // The file is larger than the compile time memory limit.
+
+RIGHT
+        fn main() {}
+
+FIXES
+    1. Embed a smaller file, or read it at run time.
+
+SEE ALSO
+    E6071

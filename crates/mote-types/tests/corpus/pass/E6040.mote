@@ -1,0 +1,5 @@
+const WIDTH: Int = 4
+
+fn main() {
+    let _ = comptime { WIDTH * 2 }
+}

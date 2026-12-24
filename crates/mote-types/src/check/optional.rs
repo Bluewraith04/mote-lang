@@ -421,6 +421,9 @@ impl Checker<'_, '_> {
         let Some(inner) = expr.inner() else {
             return self.poison(span);
         };
+        if self.leaves_stage(None, span, "?") {
+            return self.poison(span);
+        }
         let value = self.expr(&inner, None);
         self.select();
         let ty = self.ty_of(value);

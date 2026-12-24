@@ -1,0 +1,7 @@
+const SIZE: USize = 3
+
+fn half() -> USize where { SIZE % 2 == 0 } { //~ E3012
+    SIZE / 2
+}
+
+fn main() {}
