@@ -118,3 +118,18 @@ impl StableHash for Target {
         hasher.write_bytes(self.spec().triple.as_bytes());
     }
 }
+
+impl TargetSpec {
+    /// The CPU features every machine of the baseline has.
+    pub fn features(self) -> &'static [&'static str] {
+        match (self.arch, self.os) {
+            (Arch::X86_64, _) => &[
+                "sse", "sse2", "sse3", "ssse3", "sse4.1", "sse4.2", "popcnt", "cx16",
+            ],
+            (Arch::Aarch64, Os::Macos) => &["neon", "fp", "crc", "lse", "aes", "sha2", "dotprod"],
+            (Arch::Aarch64, _) => &["neon", "fp"],
+            (Arch::Riscv64, _) => &["g", "c"],
+            (Arch::Wasm32, _) => &[],
+        }
+    }
+}

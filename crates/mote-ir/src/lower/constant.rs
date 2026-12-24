@@ -95,11 +95,38 @@ impl Lowerer<'_, '_> {
             ConstValue::Variant(variant, fields) => {
                 self.aggregate(*variant, fields, ty, true, span)?
             }
+            ConstValue::List(_) if self.refs.is_some() => self.listed(value, ty, span),
             ConstValue::List(_) => {
                 self.unsupported(span, "a `List` at run time");
                 return Err(Diverged);
             }
         })
+    }
+
+    /// A list in compile time code, which the interpreter builds when the
+    /// code gets there.
+    fn listed(&mut self, value: &ConstValue, ty: Ty, span: Span) -> Val {
+        use mote_base::{StableHash, StableHasher};
+        let mut hasher = StableHasher::new();
+        format!("{value:?}").stable_hash(&mut hasher);
+        ty.stable_hash(&mut hasher);
+        let name = format!("value|{:?}", hasher.finish());
+        let rets: Vec<Type> = self.value_type(ty).into_iter().collect();
+        let callee = Callee::Direct(CalleeRef {
+            name: name.clone(),
+            sig: Signature {
+                rets: rets.clone(),
+                ..Signature::default()
+            },
+            suspends: false,
+        });
+        self.refer(name, Ref::Value(value.clone(), ty));
+        let loc = self.loc(span);
+        let op = Op::Call {
+            callee,
+            args: Vec::new(),
+        };
+        self.b.emit(op, &rets, Some(loc)).first().copied()
     }
 
     fn string_value(&mut self, text: &Arc<str>, ty: Ty) -> Val {

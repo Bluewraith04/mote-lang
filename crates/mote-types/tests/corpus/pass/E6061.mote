@@ -1,0 +1,3 @@
+fn main() {
+    @compile_assert(@size_of<Int>() == 8, "an `Int` is eight bytes")
+}

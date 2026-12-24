@@ -1,0 +1,20 @@
+TITLE
+    embedded file is not valid UTF-8
+
+RULE
+    `@embed_str` reads a file of UTF-8 text.
+
+WHY
+    A string holds text.
+
+WRONG
+        // The file named has bytes that are not UTF-8.
+
+RIGHT
+        fn main() {}
+
+FIXES
+    1. Use `@embed_file`.
+
+SEE ALSO
+    E6071

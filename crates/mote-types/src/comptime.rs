@@ -5,7 +5,11 @@
 
 use std::sync::Arc;
 
-use mote_base::{Code, Diag, DiagSink, Diagnostic, Severity, Span, StableHash, StableHasher};
+use mote_base::{
+    BytePos, Code, Diag, DiagSink, Diagnostic, FileId, Severity, Span, StableHash, StableHasher,
+    Symbol,
+};
+use mote_db::syntax::line_index;
 use mote_db::{Cx, Durability, Participant, Writer, input, query};
 
 use crate::body::{ExprId, ExprKind, TypedBody};
@@ -74,6 +78,19 @@ input! {
 /// Gives the database its interpreter.
 pub fn set_engine(writer: &mut Writer<'_>, engine: Engine) {
     writer.set::<EngineInput>((), EngineValue(engine), Durability::High);
+}
+
+input! {
+    /// The bytes of a file a package embeds, by its path from the root.
+    pub struct EmbeddedInput as fn embedded_input(Symbol) -> Arc<Vec<u8>>
+}
+
+pub(crate) fn embedded_file(cx: &Cx<'_>, path: &str) -> Option<Arc<Vec<u8>>> {
+    embedded_input(cx, mote_base::intern(path))
+}
+
+pub fn set_embedded_file(writer: &mut Writer<'_>, path: String, bytes: Vec<u8>) {
+    writer.set::<EmbeddedInput>(mote_base::intern(&path), Arc::new(bytes), Durability::Low);
 }
 
 /// Evaluates one expression.
@@ -354,6 +371,7 @@ pub enum CompileOp {
     StringNew,
     StringPush,
     StringPushStr,
+    HasFeature,
 }
 
 /// The operation a function of `std` stands for.
@@ -371,6 +389,68 @@ pub fn compile_op(map: &DefMap, def: DefId) -> Option<CompileOp> {
         ("std.text", "new") => CompileOp::StringNew,
         ("std.text", "push") => CompileOp::StringPush,
         ("std.text", "push_str") => CompileOp::StringPushStr,
+        ("std.target", "has") => CompileOp::HasFeature,
         _ => return None,
     })
+}
+
+/// A place in a file of the package, as a program sees it.
+pub struct Position {
+    /// The path from the package root.
+    pub file: String,
+    pub line: u32,
+    /// Counts characters.
+    pub column: u32,
+}
+
+/// The position of a byte of a file.
+pub fn source_position(cx: &Cx<'_>, file: FileId, offset: u32) -> Position {
+    let root = crate::modules::package(cx, ()).map(|p| cx.file_path(p.root).to_string());
+    let path = cx.file_path(file).to_string();
+    let directory = root
+        .as_deref()
+        .and_then(|r| r.rfind('/').map(|at| &r[..=at]));
+    let relative = directory
+        .and_then(|d| path.strip_prefix(d))
+        .unwrap_or(&path);
+    let (mut line, mut column) = (0, 0);
+    if let Some(lines) = line_index(cx, file) {
+        let at = lines.index().floor_boundary(BytePos(offset));
+        line = lines.index().line_of(at);
+        let start = lines.index().line_range(line).start;
+        column = lines.index().line_text(line)[..at.0 as usize - start]
+            .chars()
+            .count() as u32
+            + 1;
+    }
+    Position {
+        file: relative.to_string(),
+        line,
+        column,
+    }
+}
+
+/// Whether a value of the type holds no reference, pointer or borrow.
+pub fn is_flat(cx: &Cx<'_>, ty: Ty) -> bool {
+    match ty {
+        Ty::Null | Ty::Never | Ty::Bool | Ty::Char | Ty::Int(_) | Ty::Float(_) => true,
+        Ty::Adt(def, args) => {
+            let map = def_map(cx, ());
+            if map.array_def() == Some(def) {
+                return args.as_slice().first().is_some_and(|&e| is_flat(cx, e));
+            }
+            if map.std_item("list", "List") == Some(def)
+                || map.std_item("list", "Slice") == Some(def)
+            {
+                return false;
+            }
+            crate::generics::adt_instance(cx, (def, args)).is_some_and(|adt| {
+                adt.variants
+                    .iter()
+                    .flat_map(|v| &v.fields)
+                    .all(|f| mote_base::stack_guard(|| is_flat(cx, f.ty)))
+            })
+        }
+        _ => false,
+    }
 }

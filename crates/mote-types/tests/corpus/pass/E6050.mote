@@ -1,0 +1,24 @@
+fn small<T>() -> Bool {
+    comptime if @size_of<T>() <= 8 {
+        true
+    } else {
+        false
+    }
+}
+
+fn named<T>() -> Int {
+    comptime if @implements<T, Eq>() {
+        1
+    } else {
+        0
+    }
+}
+
+struct Unit {}
+
+fn main() {
+    let found = small<Int>()
+    let none = named<Unit>()
+    println(found)
+    println(none)
+}

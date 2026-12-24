@@ -1,6 +1,7 @@
 //! Checks one function: the context, coercions and the final pass over types.
 
 mod array;
+mod builtin;
 mod call;
 mod comptime;
 mod control;
@@ -149,6 +150,8 @@ pub(crate) struct Checker<'a, 'db> {
     instance: Option<TyList>,
     /// The code being checked is that of one instance.
     replacing: bool,
+    /// The `comptime if` conditions and `comptime for` sequences around.
+    conditions: u32,
     /// The copies of `comptime for` bodies made so far.
     unrolled: u64,
     /// The `comptime` expressions being checked, outermost first.
@@ -236,6 +239,7 @@ pub(crate) fn check_function(
         unrolled: 0,
         instance,
         replacing: false,
+        conditions: 0,
     };
     if let Some(signature) = signature.as_fn() {
         if let Some(function) = ast::FnItem::cast(root.clone()) {

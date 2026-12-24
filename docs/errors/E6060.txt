@@ -1,0 +1,26 @@
+TITLE
+    @compile_error
+
+RULE
+    `@compile_error` stops the build where it is reached.
+
+WHY
+    The program says that this configuration or instance is not supported.
+
+WRONG
+        fn main() {
+            @compile_error("this build is not supported")
+        }
+
+RIGHT
+        fn main() {
+            comptime if @target.pointer_width == 16 {
+                @compile_error("this build is not supported")
+            }
+        }
+
+FIXES
+    1. Compile a configuration that does not reach it.
+
+SEE ALSO
+    E6061, W6001

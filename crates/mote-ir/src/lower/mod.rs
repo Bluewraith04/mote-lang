@@ -4,6 +4,7 @@ mod array;
 mod call;
 mod constant;
 mod expr;
+mod intrinsic;
 mod ops;
 mod pat;
 mod start;
@@ -15,7 +16,7 @@ use std::sync::Arc;
 use mote_base::{Code, Diag, Span, Target};
 use mote_db::Cx;
 use mote_types::body::{ExprId, ExprKind, LocalId, LoopId};
-use mote_types::comptime::{CompileOp, Request};
+use mote_types::comptime::{CompileOp, ConstValue, Request};
 use mote_types::sig::{Convention, FnSig, SigKind};
 use mote_types::traits::conformance;
 use mote_types::ty::{DefId, DefKind};
@@ -104,13 +105,15 @@ pub struct Lowering {
 }
 
 /// What a name called by compile time code stands for.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Ref {
     Function(Instance),
     /// A named constant of this type.
     Constant(Instance, Ty),
     /// An operation of the interpreter, on elements of this type.
     Operation(CompileOp, Ty),
+    /// A value of this type that only compile time has.
+    Value(ConstValue, Ty),
 }
 
 impl<'a, 'cx> Lowerer<'a, 'cx> {

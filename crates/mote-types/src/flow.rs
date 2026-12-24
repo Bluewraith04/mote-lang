@@ -130,7 +130,7 @@ impl Flow<'_> {
             ExprKind::Repeat { value } => self.expr(*value),
             ExprKind::Len(base) => self.expr(*base),
             ExprKind::Comptime { value, .. } => self.expr(*value),
-            ExprKind::Const(_) => {}
+            ExprKind::Const(_) | ExprKind::Intrinsic { .. } => {}
             ExprKind::Unroll { id, copies } => self.unroll(*id, copies),
             ExprKind::Call { receiver, args, .. } => {
                 if let Some(receiver) = *receiver {

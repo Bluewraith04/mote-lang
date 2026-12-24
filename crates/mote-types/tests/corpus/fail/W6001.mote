@@ -1,0 +1,3 @@
+fn main() {
+    @compile_warn("this path is slow") //~ W6001
+}

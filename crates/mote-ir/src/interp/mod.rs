@@ -99,7 +99,7 @@ impl Loader for Functions<'_, '_> {
             .refs
             .iter()
             .find(|(known, _)| known == name)
-            .map(|&(_, to)| to);
+            .map(|(_, to)| to.clone());
         let Some(to) = found else {
             mote_base::ice!("a call of `{name}`, which lowering did not record");
         };
@@ -108,7 +108,7 @@ impl Loader for Functions<'_, '_> {
                 let ir = comptime_ir(self.cx, (instance, self.target));
                 for (name, to) in &ir.refs {
                     if !self.refs.iter().any(|(known, _)| known == name) {
-                        self.refs.push((name.clone(), *to));
+                        self.refs.push((name.clone(), to.clone()));
                     }
                 }
                 ir.function.clone().map(machine::Target::Function)
@@ -124,6 +124,7 @@ impl Loader for Functions<'_, '_> {
                     aggregate: matches!(element, Ty::Adt(..) | Ty::StrSlice),
                 })
             }
+            Ref::Value(value, ty) => Some(machine::Target::Value(value, ty)),
             Ref::Constant(instance, ty) => match &const_value(self.cx, instance).0 {
                 Ok(value) => Some(machine::Target::Value(value.clone(), ty)),
                 Err(diags) => {

@@ -9,6 +9,7 @@ mote-codegen-wasm = { version = "0.1.0", path = "../mote-codegen-wasm" }
 mote-base = { version = "0.1.0", path = "../mote-base" }
 mote-codegen-cranelift = { version = "0.1.0", path = "../mote-codegen-cranelift" }
 mote-db = { version = "0.1.0", path = "../mote-db" }
+mote-syntax = { version = "0.1.0", path = "../mote-syntax" }
 mote-ld = { version = "0.1.0", path = "../mote-ld" }
 mote-ir = { version = "0.1.0", path = "../mote-ir" }
 mote-legalize = { version = "0.1.0", path = "../mote-legalize" }

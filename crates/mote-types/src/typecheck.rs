@@ -140,7 +140,11 @@ fn check_dependent(
             diag.note(instance.clone()).emit(&mut sink);
         }
     }
-    let diags = sink.into_diagnostics();
+    let mut diags = sink.into_diagnostics();
+    if let Some((_, node)) = declaration(cx, map, def) {
+        let offset = node.text_range().start;
+        diags.iter_mut().for_each(|diag| place(diag, offset));
+    }
     crate::comptime::replay(cx, &diags);
     CheckedBody {
         typed: checked.body,

@@ -1,0 +1,3 @@
+fn main() {
+    @compile_warn(1) //~ E6054
+}

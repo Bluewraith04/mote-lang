@@ -1,0 +1,13 @@
+fn main() {
+    @compile_assert(1 + 1 == 2, "arithmetic holds")
+    let here = @location()
+    println(here.line)
+    comptime if @target.features.has("sse2") {
+        println("has sse2")
+    }
+    comptime if @in_comptime() {
+        println("interpreted")
+    } else {
+        println("compiled")
+    }
+}

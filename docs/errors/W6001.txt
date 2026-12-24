@@ -1,0 +1,22 @@
+TITLE
+    @compile_warn
+
+RULE
+    `@compile_warn` warns where it is reached.
+
+WHY
+    The program says that this configuration or instance deserves a look.
+
+WRONG
+        fn main() {
+            @compile_warn("this path is slow")
+        }
+
+RIGHT
+        fn main() {}
+
+FIXES
+    1. Compile a configuration that does not reach it.
+
+SEE ALSO
+    E6060

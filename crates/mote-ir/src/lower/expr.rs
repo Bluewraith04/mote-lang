@@ -186,6 +186,7 @@ impl Lowerer<'_, '_> {
                 self.b.br(cont, &[]);
                 Err(Diverged)
             }
+            ExprKind::Intrinsic { which, types } => self.intrinsic(*which, *types, expr.ty, span),
             ExprKind::Const(value) => self.materialize(value, expr.ty, span),
             ExprKind::Comptime { value, .. } => {
                 if self.refs.is_some() {
@@ -846,6 +847,13 @@ impl Lowerer<'_, '_> {
         then: ExprId,
         otherwise: Option<ExprId>,
     ) -> Lowered {
+        if let Some(positive) = self.typed().typed.mode_test(conditions) {
+            let taken = positive == self.refs.is_some();
+            return match if taken { Some(then) } else { otherwise } {
+                Some(branch) => self.lower_expr(branch),
+                None => Ok(None),
+            };
+        }
         let ty = self.ty_of(id);
         let (join, param) = self.join_block(ty);
         let else_block = self.b.create_block();

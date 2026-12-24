@@ -1,0 +1,5 @@
+fn size<T>() -> USize {
+    @size_of<T>() //~ E6050
+}
+
+fn main() {}

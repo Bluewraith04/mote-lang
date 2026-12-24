@@ -1,0 +1,3 @@
+fn main() {
+    @compile_assert(@size_of<Int>() == 4, "an `Int` is four bytes") //~ E6061
+}

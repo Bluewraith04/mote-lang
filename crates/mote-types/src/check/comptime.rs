@@ -10,7 +10,7 @@ use mote_syntax::SyntaxKind;
 use mote_syntax::ast::{self, AstNode, HasLoopBody};
 
 use super::{Checker, Entry, Join, LoopInfo, LoopKind, Site};
-use crate::body::{Callee, ExprId, ExprKind, LocalId, PatId, PatKind, TypedBody};
+use crate::body::{Callee, ExprId, ExprKind, Intrinsic, LocalId, PatId, PatKind, TypedBody};
 use crate::collect::name_ref;
 use crate::comptime::{ConstValue, Request, evaluate};
 use crate::config::build_config;
@@ -71,7 +71,7 @@ impl Checker<'_, '_> {
         true
     }
 
-    fn stage(&mut self) {
+    pub(super) fn stage(&mut self) {
         self.stages.push(Stage {
             scope: self.scope.len(),
             loops: self.loops.len(),
@@ -119,9 +119,14 @@ impl Checker<'_, '_> {
             );
             return self.poison(span);
         };
+        // Both branches run, each in its mode.
+        if is_mode_test(&written) {
+            return self.if_expr(expr, span, expected);
+        }
         let outer = self.body.locals.len() as u32;
         self.stage();
         let first = self.body.exprs.len() as ExprId;
+        self.conditions += 1;
         let condition = self.expr(&written, Some(Ty::Bool));
         let condition = self.coerce_as(
             condition,
@@ -130,6 +135,7 @@ impl Checker<'_, '_> {
             Code::E6042,
             "not a `comptime` condition",
         );
+        self.conditions -= 1;
         self.stages.pop();
         self.body
             .staged
@@ -139,6 +145,10 @@ impl Checker<'_, '_> {
         }
         let dependent = self.depends(first as usize);
         let at = self.body.expr(condition).span;
+        if self.reads_mode(first as usize) {
+            self.unsupported(at, "`@in_comptime()` combined with another condition");
+            return self.poison(span);
+        }
         let Some(value) = self.evaluate_now(condition, outer, at) else {
             return self.poison(span);
         };
@@ -288,7 +298,9 @@ impl Checker<'_, '_> {
     /// Checks one copy of the body for each element of a sequence.
     fn comptime_for(&mut self, expr: &ast::ForExpr, span: Span) -> ExprId {
         let first = self.body.exprs.len() as ExprId;
+        self.conditions += 1;
         let walked = self.sequence(expr, span);
+        self.conditions -= 1;
         self.body
             .staged
             .push((first, self.body.exprs.len() as ExprId));
@@ -534,16 +546,38 @@ impl Checker<'_, '_> {
 
 impl Checker<'_, '_> {
     /// Whether an expression from `first` on depends on a type parameter.
-    fn depends(&self, first: usize) -> bool {
+    pub(super) fn depends(&self, first: usize) -> bool {
         self.body.exprs[first..].iter().any(|expr| {
+            let named = match &expr.kind {
+                ExprKind::Call {
+                    callee: Callee::Function(_, args),
+                    ..
+                } => *args,
+                ExprKind::Intrinsic { types, .. } => *types,
+                _ => TyList::EMPTY,
+            };
             has_param(self.table.default_of(expr.ty))
-                || matches!(&expr.kind, ExprKind::Call { callee: Callee::Function(_, args), .. }
-                    if args.as_slice().iter().any(|&t| has_param(self.table.default_of(t))))
+                || named
+                    .as_slice()
+                    .iter()
+                    .any(|&t| has_param(self.table.default_of(t)))
+        })
+    }
+
+    fn reads_mode(&self, first: usize) -> bool {
+        self.body.exprs[first..].iter().any(|expr| {
+            matches!(
+                expr.kind,
+                ExprKind::Intrinsic {
+                    which: Intrinsic::InComptime,
+                    ..
+                }
+            )
         })
     }
 
     /// Whether what depends on a parameter is left to the instances.
-    fn left_to_instances(&mut self, first: usize) -> bool {
+    pub(super) fn left_to_instances(&mut self, first: usize) -> bool {
         let left = self.instance.is_none() && self.depends(first);
         self.body.dependent |= left;
         left
@@ -599,9 +633,16 @@ impl Checker<'_, '_> {
     }
 }
 
-fn has_param(ty: Ty) -> bool {
+pub(super) fn has_param(ty: Ty) -> bool {
     matches!(ty, Ty::Param(_) | Ty::Proj(..))
         || ty
             .arguments()
             .is_some_and(|list| list.as_slice().iter().any(|&t| has_param(t)))
+}
+
+/// Whether the expression is `@in_comptime()` or its negation.
+fn is_mode_test(expr: &ast::Expr) -> bool {
+    let written = expr.syntax().text();
+    let text: String = written.chars().filter(|c| !c.is_whitespace()).collect();
+    matches!(text.as_str(), "@in_comptime()" | "!@in_comptime()")
 }

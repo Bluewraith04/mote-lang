@@ -79,8 +79,30 @@ pub enum Callee {
     Builtin(Builtin),
 }
 
+/// A built-in that lowering gives a value, which depends on the instance or on
+/// where and when it runs.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Intrinsic {
+    SizeOf,
+    AlignOf,
+    /// The field at this position.
+    OffsetOf(u32),
+    HasPadding,
+    IsFlat,
+    TypeName,
+    Implements(DefId),
+    Location,
+    InComptime,
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum ExprKind {
+    /// A built-in whose value the instance decides.
+    Intrinsic {
+        which: Intrinsic,
+        /// The type arguments, then the arguments of the trait it names.
+        types: TyList,
+    },
     Error,
     Literal(Literal),
     Local(LocalId),
@@ -319,6 +341,9 @@ impl TypedBody {
         let mut body = self.clone();
         for expr in &mut body.exprs {
             expr.ty = expr.ty.substitute(args);
+            if let ExprKind::Intrinsic { types, .. } = &mut expr.kind {
+                *types = types.substitute(args);
+            }
             if let ExprKind::Call {
                 callee: Callee::Function(_, of),
                 ..
@@ -334,5 +359,31 @@ impl TypedBody {
             local.ty = local.ty.substitute(args);
         }
         body
+    }
+}
+
+impl TypedBody {
+    /// For a condition that is `@in_comptime()` or its negation, whether the
+    /// first branch is the one the interpreter runs.
+    pub fn mode_test(&self, conditions: &[Condition]) -> Option<bool> {
+        let [Condition::Test(tested)] = conditions else {
+            return None;
+        };
+        let is_mode = |id: ExprId| {
+            matches!(
+                self.expr(id).kind,
+                ExprKind::Intrinsic {
+                    which: Intrinsic::InComptime,
+                    ..
+                }
+            )
+        };
+        match self.expr(*tested).kind {
+            ExprKind::Unary {
+                op: UnaryOp::Not,
+                operand,
+            } if is_mode(operand) => Some(false),
+            _ => is_mode(*tested).then_some(true),
+        }
     }
 }

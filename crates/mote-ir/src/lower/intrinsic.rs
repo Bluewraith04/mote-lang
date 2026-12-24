@@ -1,0 +1,79 @@
+//! The values of the built-ins that an instance decides.
+
+use std::sync::Arc;
+
+use mote_base::{FileId, Span};
+use mote_layout::layout_of;
+use mote_types::body::Intrinsic;
+use mote_types::comptime::{ConstValue, is_flat, source_position};
+use mote_types::generics::type_name;
+use mote_types::{Predicate, Ty, TyList, holds};
+
+use super::{Diverged, Lowered, Lowerer};
+
+impl Lowerer<'_, '_> {
+    pub(crate) fn intrinsic(
+        &mut self,
+        which: Intrinsic,
+        types: TyList,
+        ty: Ty,
+        span: Span,
+    ) -> Lowered {
+        let value = self.intrinsic_value(which, types, span)?;
+        self.materialize(&value, ty, span)
+    }
+
+    fn intrinsic_value(
+        &mut self,
+        which: Intrinsic,
+        types: TyList,
+        span: Span,
+    ) -> Result<ConstValue, Diverged> {
+        let of = types.as_slice().first().copied();
+        let text = |t: &str| ConstValue::Str(Arc::from(t));
+        let int = |v: u64| ConstValue::Int(v.into());
+        Ok(match (which, of) {
+            (Intrinsic::InComptime, _) => ConstValue::Bool(self.refs.is_some()),
+            (Intrinsic::Location, _) => {
+                let at = self.offset + span.lo();
+                let position = source_position(self.cx, FileId::from_u32(self.file), at);
+                let name = self.map.def(self.body_instance.0);
+                ConstValue::Struct(vec![
+                    text(&position.file),
+                    int(position.line.into()),
+                    int(position.column.into()),
+                    text(name.map_or("", |d| d.name.as_str())),
+                ])
+            }
+            (Intrinsic::Implements(trait_), Some(_)) => {
+                let goal = Predicate {
+                    trait_,
+                    args: types,
+                    bindings: Vec::new(),
+                };
+                ConstValue::Bool(holds(self.cx, &[], &goal))
+            }
+            (Intrinsic::IsFlat, Some(of)) => ConstValue::Bool(is_flat(self.cx, of)),
+            (Intrinsic::TypeName, Some(of)) => text(&type_name(&self.map, of)),
+            (which, Some(of)) => {
+                let Some(layout) = layout_of(self.cx, (of, self.types.target)) else {
+                    self.unsupported(span, "a layout query of a type without a layout");
+                    return Err(Diverged);
+                };
+                match which {
+                    Intrinsic::SizeOf => int(layout.size),
+                    Intrinsic::AlignOf => int(layout.align),
+                    Intrinsic::HasPadding => ConstValue::Bool(!layout.padding.is_empty()),
+                    Intrinsic::OffsetOf(field) => int(layout
+                        .fields
+                        .offsets
+                        .get(field as usize)
+                        .copied()
+                        .unwrap_or(0)),
+                    _ => mote_base::ice!("a built-in without a type argument"),
+                }
+            }
+            _ => mote_base::ice!("a built-in without a type argument"),
+        })
+    }
+}

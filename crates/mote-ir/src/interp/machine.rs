@@ -1161,6 +1161,25 @@ impl Memory {
                 self.append(target(0)?, &text, pointer)?;
                 None
             }
+            CompileOp::HasFeature => {
+                let names = match &args[0] {
+                    V::Ptr(p) => Some(*p),
+                    V::Agg(blob) => blob.ptrs.get(&0).copied(),
+                    V::Int(_) => None,
+                };
+                let names = names
+                    .and_then(|p| self.read_string(p, None))
+                    .ok_or(Stop::Invalid("features without names"))?;
+                let V::Agg(slice) = &args[1] else {
+                    mote_base::ice!("text that is not a string slice");
+                };
+                let length = slice.int(0, 8) as u64;
+                let wanted = (slice.ptrs.get(&8))
+                    .and_then(|&data| self.read_string(data, Some(length)))
+                    .ok_or(Stop::Invalid("bytes that are not text"))?;
+                let found = names.split(' ').any(|name| name == &*wanted);
+                Some(V::Int(u128::from(found)))
+            }
         })
     }
 }

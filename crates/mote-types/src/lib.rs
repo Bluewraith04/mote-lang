@@ -41,7 +41,8 @@ pub use generics::{
 pub use lang::SOURCES as STD_SOURCES;
 pub use modules::{PackageSources, module_tree, set_package};
 pub use sig::{AliasType, ItemSignature, alias_type, item_signature};
-pub use solve::normalize_concrete;
+pub use solve::{holds, normalize_concrete};
+pub use traits::Predicate;
 pub use ty::{DefId, Ty, TyList};
 pub use typecheck::{CheckedBody, InstanceBody, defaults_of, instance_body, typecheck_body};
 

@@ -406,6 +406,7 @@ impl Checker<'_, '_> {
             self.scope.truncate(scope);
             return self.poison(span);
         };
+        let first = self.body.exprs.len() as ExprId;
         let then = if has_else {
             let hint = join.expected;
             let id = self.block(&then, hint);
@@ -427,6 +428,7 @@ impl Checker<'_, '_> {
             id
         };
         self.scope.truncate(scope);
+        let second = self.body.exprs.len() as ExprId;
         let otherwise = if let Some(next) = expr.else_if() {
             let next = ast::Expr::IfExpr(next);
             Some(self.branch(&mut join, &next, Code::E2056))
@@ -438,6 +440,14 @@ impl Checker<'_, '_> {
             None
         };
         let ty = if has_else { join.result() } else { Ty::Null };
+        // Mono leaves out what only the interpreter runs.
+        if let Some(positive) = self.body.mode_test(&conditions) {
+            let last = self.body.exprs.len() as ExprId;
+            self.body.staged.push(match positive {
+                true => (first, second),
+                false => (second, last),
+            });
+        }
         let kind = ExprKind::If {
             conditions,
             then,
