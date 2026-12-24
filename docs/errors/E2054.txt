@@ -1,5 +1,5 @@
 TITLE
-    invalid constant in a type
+    invalid array length
 
 RULE
     An array length or constant argument has a value its type holds. An array

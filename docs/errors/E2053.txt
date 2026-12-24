@@ -1,5 +1,5 @@
 TITLE
-    not a constant of the required type
+    array length is not a constant USize
 
 RULE
     The length of an array is a constant USize. A constant argument is an
