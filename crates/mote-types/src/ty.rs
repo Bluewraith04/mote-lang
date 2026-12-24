@@ -218,12 +218,13 @@ impl Ty {
     /// A constant expression, folded once every operand is a value. One that
     /// has no result stays an expression.
     pub fn constant(op: ConstOp, args: TyList) -> Ty {
-        match args.as_slice() {
-            &[Ty::Len(a), Ty::Len(b)] => match op.apply(a, b) {
+        match *args.as_slice() {
+            _ if args.as_slice().contains(&Ty::Error) => Ty::Error,
+            [Ty::Len(a), Ty::Len(b)] => match op.apply(a, b) {
                 Some(value) => Ty::Len(value),
                 None => Ty::Expr(op, args),
             },
-            &[a, b]
+            [a, b]
                 if matches!(op.op, BinaryOp::Add | BinaryOp::Multiply) && order(b) < order(a) =>
             {
                 Ty::Expr(op, TyList::new(&[b, a]))
@@ -351,6 +352,15 @@ impl StableHash for Ty {
     }
 }
 
+/// The order of the operands of `+` and `*`, so that `N + 1` is `1 + N`.
+fn order(ty: Ty) -> (u8, u64) {
+    match ty {
+        Ty::Len(value) => (0, value),
+        Ty::Param(at) => (1, u64::from(at)),
+        _ => (2, 0),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -365,14 +375,5 @@ mod tests {
         assert!(IntTy::U128.holds(u128::MAX, false));
         assert!(IntTy::I128.holds(1 << 127, true));
         assert!(!IntTy::I128.holds(1 << 127, false));
-    }
-}
-
-/// The order of the operands of `+` and `*`, so that `N + 1` is `1 + N`.
-fn order(ty: Ty) -> (u8, u64) {
-    match ty {
-        Ty::Len(value) => (0, value),
-        Ty::Param(at) => (1, u64::from(at)),
-        _ => (2, 0),
     }
 }

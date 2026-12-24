@@ -7,7 +7,7 @@ use std::sync::Arc;
 
 use mote_base::{Code, Span, Symbol, intern};
 use mote_syntax::SyntaxKind;
-use mote_syntax::ast::{self, AstNode, HasLoopBody};
+use mote_syntax::ast::{self, AstNode, HasLoopBody, HasWhere};
 
 use super::{Checker, Entry, Join, LoopInfo, LoopKind, Site};
 use crate::body::{Callee, ExprId, ExprKind, Intrinsic, LocalId, PatId, PatKind, TypedBody};
@@ -664,5 +664,45 @@ impl Checker<'_, '_> {
         let types = TyList::new(&[self.replaced(Ty::Param(at as u32))]);
         let which = Intrinsic::ConstParameter;
         Some(self.push(ty, span, ExprKind::Intrinsic { which, types }))
+    }
+}
+
+impl Checker<'_, '_> {
+    /// Checks the `where { .. }` conditions of a function, which hold for
+    /// each instance.
+    pub(super) fn const_constraints(&mut self, function: &ast::FnItem) {
+        let Some(clause) = function.where_clause() else {
+            return;
+        };
+        for constraint in clause.predicates().filter_map(|p| p.value()) {
+            let Some(block) = constraint.block() else {
+                continue;
+            };
+            let span = self.span(constraint.syntax());
+            let outer = self.body.locals.len() as u32;
+            let first = self.body.exprs.len() as ExprId;
+            self.stage();
+            self.conditions += 1;
+            let value = self.block(&block, Some(Ty::Bool));
+            let value = self.coerce(value, Ty::Bool, Site::Plain);
+            self.conditions -= 1;
+            self.stages.pop();
+            self.body
+                .staged
+                .push((first, self.body.exprs.len() as ExprId));
+            if self.instance.is_none() && !self.generics.params.is_empty() {
+                self.body.dependent = true;
+                continue;
+            }
+            if let Some(ConstValue::Bool(false)) = self.evaluate_now(value, outer, span) {
+                self.report(
+                    Code::E3012,
+                    span,
+                    "this condition on the const parameters is false",
+                    "A `where` condition holds for every instance.",
+                    "use arguments for which it holds",
+                );
+            }
+        }
     }
 }

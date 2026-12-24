@@ -1,0 +1,25 @@
+TITLE
+    const parameter of type float or string
+
+RULE
+    A const parameter is an integer, a `Bool` or a `Char`.
+
+WHY
+    Two instances are the same when their arguments are equal, which a float
+    or a string cannot decide.
+
+WRONG
+        fn scale<const F: Float>() {}
+
+        fn main() {}
+
+RIGHT
+        fn scale<const F: Int>() {}
+
+        fn main() {}
+
+FIXES
+    1. Use an integer, a `Bool` or a `Char`.
+
+SEE ALSO
+    E3005

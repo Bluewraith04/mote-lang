@@ -170,7 +170,10 @@ impl InferTable {
             }
             (Ty::Error, _) | (_, Ty::Error) => true,
             // Solving the operands may fold an expression to its value.
-            (Ty::Expr(..), _) | (_, Ty::Expr(..)) => self.zonk(a) == self.zonk(b),
+            (Ty::Expr(..), _) | (_, Ty::Expr(..)) => {
+                let (a, b) = (self.zonk(a), self.zonk(b));
+                a == b || a == Ty::Error || b == Ty::Error
+            }
             (Ty::Adt(x, xs), Ty::Adt(y, ys)) | (Ty::Proj(x, xs), Ty::Proj(y, ys)) => {
                 x == y
                     && xs.as_slice().len() == ys.as_slice().len()

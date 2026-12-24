@@ -10,6 +10,7 @@ use crate::defs::{Entity, PathError, nearest};
 use crate::generics::{Generics, default_at, generics_of, headers_unify, is_specialised};
 use crate::infer::VarKind;
 use crate::lower::TypeScope;
+use crate::sig::FnSig;
 use crate::sig::{AdtSig, VariantSig, alias_type};
 use crate::ty::{DefId, DefKind, IntTy, Ty, TyList};
 
@@ -466,5 +467,45 @@ impl Checker<'_, '_> {
         .constant_expr(written, Ty::Int(IntTy::USize))
         .0;
         self.replaced(length)
+    }
+}
+
+impl Checker<'_, '_> {
+    /// Reports a const parameter that the arguments of a call cannot give,
+    /// because no parameter or result names it on its own.
+    pub(super) fn require_constants(
+        &mut self,
+        generics: &Generics,
+        signature: &FnSig,
+        args: &[Ty],
+        span: Span,
+    ) {
+        for (at, (param, &arg)) in generics.params.iter().zip(args).enumerate() {
+            if param.constant.is_none() || !matches!(self.table.zonk(arg), Ty::Var(_)) {
+                continue;
+            }
+            let at = at as u32;
+            let named = signature.params.iter().any(|p| names(p.ty, at));
+            if named || names(signature.ret, at) {
+                continue;
+            }
+            self.report(
+                Code::E3011,
+                span,
+                format!("the const parameter `{}` cannot be inferred", param.name),
+                "A const parameter is inferred only from a length that is the parameter itself.",
+                "write the argument between `<` and `>`",
+            );
+            self.table.unify(arg, Ty::Error);
+        }
+    }
+}
+
+/// Whether a type names the parameter outside a constant expression.
+fn names(ty: Ty, param: u32) -> bool {
+    match ty {
+        Ty::Param(at) => at == param,
+        Ty::Adt(_, args) | Ty::Proj(_, args) => args.as_slice().iter().any(|&t| names(t, param)),
+        _ => false,
     }
 }

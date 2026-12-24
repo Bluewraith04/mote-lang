@@ -1,0 +1,41 @@
+const WIDTH: USize = 3
+
+struct Buffer<T, const N: USize = 2> {
+    items: [T; N]
+}
+
+struct Pad<const N: USize> {
+    bytes: [UInt8; N * 2 + 1]
+}
+
+fn head<const N: USize>(a: [Int; N + 1]) -> Int {
+    a[0]
+}
+
+fn sum<const N: USize>(a: [Int; N]) -> Int {
+    var total = 0
+    var i: USize = 0
+    while i < N {
+        total += a[i as Int]
+        i += 1
+    }
+    total
+}
+
+fn twice<const N: USize>(a: [Int; N]) -> [Int; N * 2] {
+    [a[0]; N * 2]
+}
+
+fn first<T, const N: USize>(b: Buffer<T, N>) -> T {
+    b.items[0]
+}
+
+fn main() {
+    let a: [Int; WIDTH] = [5, 6, 7]
+    println(sum(a))
+    println(sum(twice(a)))
+    println(head<1>([1, 2]))
+    let p: Pad<{WIDTH + 1}> = Pad { bytes: [1; 9] }
+    let b: Buffer<Int> = Buffer { items: [8, 9] }
+    println(first(b))
+}

@@ -1,0 +1,33 @@
+TITLE
+    const parameter cannot be inferred
+
+RULE
+    A const parameter is inferred only from a length that is the parameter
+    itself.
+
+WHY
+    Solving arithmetic for a parameter is not part of inference.
+
+WRONG
+        fn head<const N: USize>(a: [Int; N + 1]) -> Int {
+            a[0]
+        }
+
+        fn main() {
+            let first = head([1, 2])
+        }
+
+RIGHT
+        fn head<const N: USize>(a: [Int; N + 1]) -> Int {
+            a[0]
+        }
+
+        fn main() {
+            let first = head<1>([1, 2])
+        }
+
+FIXES
+    1. Write the argument between `<` and `>`.
+
+SEE ALSO
+    E3005

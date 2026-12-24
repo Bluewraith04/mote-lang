@@ -206,6 +206,7 @@ impl Checker<'_, '_> {
                     let expected = target.expected;
                     let ret =
                         self.at_instance(&mut params, signature.ret, &type_args, expected, at);
+                    self.require_constants(&item.generics, signature, &type_args, at);
                     let args = self.arguments(&params, args, at, name);
                     let kind = ExprKind::Call {
                         callee: Callee::Function(def, TyList::new(&type_args)),

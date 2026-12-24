@@ -387,20 +387,46 @@ impl Parser<'_> {
         }
         let m = self.start();
         self.bump();
-        while matches!(
-            self.current(),
-            IDENT | KW_SELF_TYPE | KW_SUPER | KW_SELF | L_PAREN | L_BRACKET | KW_FN | KW_DYN
-        ) {
-            let pred = self.start();
-            self.ty();
-            self.expect(COLON);
-            self.bounds();
-            self.done(pred, WHERE_PRED);
+        loop {
+            if self.at(L_BRACE) && self.braces_are_a_constraint() {
+                let pred = self.start();
+                self.const_arg();
+                self.done(pred, WHERE_PRED);
+            } else if matches!(
+                self.current(),
+                IDENT | KW_SELF_TYPE | KW_SUPER | KW_SELF | L_PAREN | L_BRACKET | KW_FN | KW_DYN
+            ) {
+                let pred = self.start();
+                self.ty();
+                self.expect(COLON);
+                self.bounds();
+                self.done(pred, WHERE_PRED);
+            } else {
+                break;
+            }
             if !self.eat(COMMA) {
                 break;
             }
         }
         self.done(m, WHERE_CLAUSE);
+    }
+
+    /// Whether the braces here hold a condition on const parameters, which
+    /// more of the clause or the body follows.
+    fn braces_are_a_constraint(&self) -> bool {
+        let mut depth = 0usize;
+        for at in 0.. {
+            match self.nth(at) {
+                L_BRACE => depth += 1,
+                R_BRACE => depth -= 1,
+                EOF => break,
+                _ => {}
+            }
+            if depth == 0 {
+                return matches!(self.nth(at + 1), L_BRACE | COMMA);
+            }
+        }
+        false
     }
 
     /// The braces of a block or member list.

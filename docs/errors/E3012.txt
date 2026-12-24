@@ -1,0 +1,32 @@
+TITLE
+    const where clause is false
+
+RULE
+    A `where { .. }` condition holds for the arguments of every instance.
+
+WHY
+    The function says which arguments it is written for.
+
+WRONG
+        const SIZE: USize = 3
+
+        fn half() -> USize where { SIZE % 2 == 0 } {
+            SIZE / 2
+        }
+
+        fn main() {}
+
+RIGHT
+        fn half<const N: USize>() -> USize where { N % 2 == 0 } {
+            N / 2
+        }
+
+        fn main() {
+            let found = half<4>()
+        }
+
+FIXES
+    1. Use arguments for which the condition holds.
+
+SEE ALSO
+    E6061

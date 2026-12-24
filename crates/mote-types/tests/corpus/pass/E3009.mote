@@ -1,0 +1,13 @@
+struct Flag<const ON: Bool> {}
+
+struct Letter<const C: Char> {}
+
+fn scale<const F: Int = 3>() -> Int {
+    F
+}
+
+fn main() {
+    let on: Flag<true> = Flag {}
+    let letter: Letter<'a'> = Letter {}
+    println(scale<-2>())
+}

@@ -1,0 +1,7 @@
+fn head<const N: USize>(a: [Int; N + 1]) -> Int {
+    a[0]
+}
+
+fn main() {
+    let first = head([1, 2]) //~ E3011
+}

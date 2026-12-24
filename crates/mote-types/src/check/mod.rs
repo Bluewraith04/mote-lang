@@ -24,7 +24,7 @@ use mote_syntax::ast::{self, AstNode};
 use rustc_hash::FxHashSet;
 
 use crate::body::{
-    Callee, Expr, ExprId, ExprKind, Literal, LocalId, LoopId, PatId, PatKind, TypedBody,
+    BinaryOp, Callee, Expr, ExprId, ExprKind, Literal, LocalId, LoopId, PatId, PatKind, TypedBody,
 };
 use crate::comptime::ConstValue;
 use crate::defs::{DefMap, Entity};
@@ -343,6 +343,7 @@ impl Checker<'_, '_> {
             self.scope.push((sig.name, Entry::Local(local)));
         }
 
+        self.const_constraints(function);
         let Some(block) = function.body() else {
             return;
         };
@@ -505,7 +506,21 @@ impl Checker<'_, '_> {
                 format!("{of}.{}", self.name_of_def(assoc))
             }
             Ty::Len(length) => length.to_string(),
-            Ty::Expr(..) => "a constant expression".into(),
+            Ty::Expr(op, args) => {
+                let operands: Vec<String> = args
+                    .as_slice()
+                    .iter()
+                    .map(|&t| self.name_of_ty(t))
+                    .collect();
+                let symbol = match op.op {
+                    BinaryOp::Add => " + ",
+                    BinaryOp::Subtract => " - ",
+                    BinaryOp::Multiply => " * ",
+                    BinaryOp::Divide => " / ",
+                    _ => " % ",
+                };
+                format!("{{{}}}", operands.join(symbol))
+            }
             Ty::Error => "{unknown}".into(),
         }
     }
