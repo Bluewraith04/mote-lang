@@ -14,7 +14,7 @@ const PIECES: &[&str] = &[
     ">", "|", "+", "-", "*", "/", ".", "..", ",", ";", ":", "=", "=>", "->", "?", "!", "@", "@@",
     "#", "$", "//", "///", "//!", "/*", "*/", "f\"", "r#\"", "\\", "\r", "é", "\u{feff}", "fn ",
     "let ", "var ", "if ", "else", "match ", "for ", "in ", "pub ", "struct ", "type ", "extend ",
-    "trait ", "import ", "include ", "where ", "as ", "own ", "self", "dyn ",
+    "trait ", "import ", "include ", "where ", "as ", "move ", "self", "dyn ",
 ];
 
 /// A repeatable sequence of numbers.

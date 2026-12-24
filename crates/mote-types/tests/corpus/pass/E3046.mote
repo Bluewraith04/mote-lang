@@ -4,7 +4,7 @@ struct Pair<A, B> {
 }
 
 extend<Y, X> Pair<X, Y> {
-    fn right(own self) -> Y {
+    fn right(move self) -> Y {
         self.second
     }
 }

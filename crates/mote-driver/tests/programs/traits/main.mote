@@ -190,7 +190,7 @@ fn make<Z: Zero>() -> Z {
     Z.zero()
 }
 
-fn enlarge<T: Grow>(own value: T) -> T {
+fn enlarge<T: Grow>(move value: T) -> T {
     value.grow(3)
     value
 }

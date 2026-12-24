@@ -73,7 +73,7 @@ impl Parser<'_> {
                     | KW_BREAK
                     | KW_CONTINUE
                     | KW_VAR
-                    | KW_OWN
+                    | KW_MOVE
                     | KW_LET
             )
     }
@@ -82,7 +82,7 @@ impl Parser<'_> {
         self.expr_bp(0)
     }
 
-    /// Lets the next expression start with a `var` or `own` marker.
+    /// Lets the next expression start with a `var` or `move` marker.
     pub(crate) fn marker_allowed(&mut self) {
         self.marker = true;
     }
@@ -357,7 +357,7 @@ impl Parser<'_> {
                 }
                 self.done(m, RANGE_EXPR)
             }
-            KW_VAR | KW_OWN => {
+            KW_VAR | KW_MOVE => {
                 let m = self.start();
                 if !marker {
                     self.error(Code::E0230);
@@ -593,7 +593,7 @@ impl Parser<'_> {
             while !self.eof() && !self.at(PIPE) {
                 let before = self.progress();
                 let param = self.start();
-                if matches!(self.current(), KW_VAR | KW_OWN) {
+                if matches!(self.current(), KW_VAR | KW_MOVE) {
                     self.bump();
                 }
                 let refutable = self.at(DOT) || self.current().is_literal();

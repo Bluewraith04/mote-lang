@@ -60,7 +60,7 @@ extend<T> List<T>: IntoIter {
     type Item = T
     type Iter = ListIter<T>
 
-    fn into_iter(own self) -> ListIter<T> {
+    fn into_iter(move self) -> ListIter<T> {
         ListIter { items: self, at: 0 }
     }
 }
@@ -111,7 +111,7 @@ extend<T> Slice<T>: IntoIter {
     type Item = T
     type Iter = SliceIter<T>
 
-    fn into_iter(own self) -> SliceIter<T> {
+    fn into_iter(move self) -> SliceIter<T> {
         SliceIter { items: self, at: 0 }
     }
 }

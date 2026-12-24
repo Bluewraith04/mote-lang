@@ -179,7 +179,7 @@ fn var_starts_a_declaration_and_marks_only_an_argument() {
         ("var point.x = 3", "E0111"),
         ("let x = var stack.pop()", "E0230"),
         ("for x in var list {}", "E0230"),
-        ("own file.finish()", "E0230"),
+        ("move file.finish()", "E0230"),
     ];
     for (body, code) in cases {
         let parsed = parse(&format!("fn f() {{\n{body}\n}}"));

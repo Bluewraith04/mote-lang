@@ -13,7 +13,7 @@ WRONG
         }
 
         extend<T, U> Holder<T> {
-            fn get(own self) -> T {
+            fn get(move self) -> T {
                 self.value
             }
         }
@@ -24,7 +24,7 @@ RIGHT
         }
 
         extend<T> Holder<T> {
-            fn get(own self) -> T {
+            fn get(move self) -> T {
                 self.value
             }
         }

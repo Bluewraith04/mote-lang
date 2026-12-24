@@ -1,8 +1,8 @@
 TITLE
-    unexpected "var" or "own" marker
+    unexpected "var" or "move" marker
 
 RULE
-    "var" and "own" go on an argument that the function changes or takes.
+    "var" and "move" go on an argument that the function changes or takes.
 
 WHY
     A marker that means nothing would mislead the reader.

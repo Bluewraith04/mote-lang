@@ -2,7 +2,7 @@ struct Holder<T> {
     value: T
 }
 
-fn pick<T>(flag: Bool, own a: T, own b: T) -> T {
+fn pick<T>(flag: Bool, move a: T, move b: T) -> T {
     var chosen = a
     if flag {
         chosen = b
@@ -10,7 +10,7 @@ fn pick<T>(flag: Bool, own a: T, own b: T) -> T {
     chosen
 }
 
-fn wrap<T>(own value: T) -> Holder<T> {
+fn wrap<T>(move value: T) -> Holder<T> {
     let same = value
     Holder { value: same }
 }

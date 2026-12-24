@@ -22,7 +22,7 @@ extend Bag: IntoIter {
     type Item = Int
     type Iter = Countdown
 
-    fn into_iter(own self) -> Countdown {
+    fn into_iter(move self) -> Countdown {
         Countdown { left: self.count }
     }
 }

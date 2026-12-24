@@ -25,7 +25,7 @@ struct AppError {
 }
 
 extend AppError: From<ParseError> {
-    fn from(own value: ParseError) -> AppError {
+    fn from(move value: ParseError) -> AppError {
         match value {
             ParseError.Empty => AppError { code: 1 },
             ParseError.Negative => AppError { code: 2 },

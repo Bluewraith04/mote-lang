@@ -18,7 +18,7 @@ extend<T, E> Result<T, E> {
     }
 
     /// The value, `null` for an `Err`.
-    pub fn ok(own self) -> T? {
+    pub fn ok(move self) -> T? {
         match self {
             Result.Ok(value) => Some(value),
             Result.Err(_) => None,
@@ -26,7 +26,7 @@ extend<T, E> Result<T, E> {
     }
 
     /// The error, `null` for an `Ok`.
-    pub fn err(own self) -> E? {
+    pub fn err(move self) -> E? {
         match self {
             Result.Ok(_) => None,
             Result.Err(error) => Some(error),
@@ -34,7 +34,7 @@ extend<T, E> Result<T, E> {
     }
 
     /// The value, or `other` for an `Err`.
-    pub fn unwrap_or(own self, own other: T) -> T {
+    pub fn unwrap_or(move self, move other: T) -> T {
         match self {
             Result.Ok(value) => value,
             Result.Err(_) => other,

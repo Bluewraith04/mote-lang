@@ -144,7 +144,7 @@ fn a_part_that_a_condition_removes_is_not_resolved() {
 fn the_layout_built_ins_agree_with_the_layout_of_the_type() {
     passes(
         "struct Padded {\n    a: UInt8\n    b: UInt64\n}\n\
-         struct Flat {\n    a: UInt32\n    b: UInt32\n}\n\
+         struct Plain {\n    a: UInt32\n    b: UInt32\n}\n\
          enum Choice {\n    One\n    Two\n}\n\
          const CHECKS: Bool = checks()\n\
          fn checks() -> Bool {\n\
@@ -152,14 +152,16 @@ fn the_layout_built_ins_agree_with_the_layout_of_the_type() {
          @compile_assert(@align_of<Int32>() == 4, \"held\")\n\
          @compile_assert(@size_of<Padded>() == 16, \"held\")\n\
          @compile_assert(@has_padding<Padded>(), \"held\")\n\
-         @compile_assert(!@has_padding<Flat>(), \"held\")\n\
-         @compile_assert(@is_flat<Flat>(), \"held\")\n\
-         @compile_assert(@offset_of<Flat>(\"b\") == 4, \"held\")\n\
+         @compile_assert(!@has_padding<Plain>(), \"held\")\n\
+         @compile_assert(!@has_indirections<Plain>(), \"held\")\n\
+         @compile_assert(!@has_indirections<[UInt16; 3]>(), \"held\")\n\
+         @compile_assert(@has_indirections<String>(), \"held\")\n\
+         @compile_assert(@offset_of<Plain>(\"b\") == 4, \"held\")\n\
          @compile_assert(@size_of<[UInt16; 3]>() == 6, \"held\")\n\
          @compile_assert(@size_of<Choice>() == 4, \"held\")\n\
          @compile_assert(@size_of<(Int8, Int8)>() == 2, \"held\")\n\
          @compile_assert(@implements<Int, Ord>(), \"held\")\n\
-         @compile_assert(!@implements<Flat, Ord>(), \"held\")\n\
+         @compile_assert(!@implements<Plain, Ord>(), \"held\")\n\
          true\n}\n\
          fn main() {}\n",
     );

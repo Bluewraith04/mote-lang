@@ -435,27 +435,30 @@ pub fn source_position(cx: &Cx<'_>, file: FileId, offset: u32) -> Position {
     }
 }
 
-/// Whether a value of the type holds no reference, pointer or borrow.
-pub fn is_flat(cx: &Cx<'_>, ty: Ty) -> bool {
+/// Whether a value of the type holds a reference, pointer, borrow or function.
+pub fn has_indirections(cx: &Cx<'_>, ty: Ty) -> bool {
     match ty {
-        Ty::Null | Ty::Never | Ty::Bool | Ty::Char | Ty::Int(_) | Ty::Float(_) => true,
+        Ty::Null | Ty::Never | Ty::Bool | Ty::Char | Ty::Int(_) | Ty::Float(_) => false,
         Ty::Adt(def, args) => {
             let map = def_map(cx, ());
             if map.array_def() == Some(def) {
-                return args.as_slice().first().is_some_and(|&e| is_flat(cx, e));
+                return args
+                    .as_slice()
+                    .first()
+                    .is_none_or(|&e| has_indirections(cx, e));
             }
             if map.std_item("list", "List") == Some(def)
                 || map.std_item("list", "Slice") == Some(def)
             {
-                return false;
+                return true;
             }
-            crate::generics::adt_instance(cx, (def, args)).is_some_and(|adt| {
+            crate::generics::adt_instance(cx, (def, args)).is_none_or(|adt| {
                 adt.variants
                     .iter()
                     .flat_map(|v| &v.fields)
-                    .all(|f| mote_base::stack_guard(|| is_flat(cx, f.ty)))
+                    .any(|f| mote_base::stack_guard(|| has_indirections(cx, f.ty)))
             })
         }
-        _ => false,
+        _ => true,
     }
 }

@@ -5,7 +5,7 @@ use std::sync::Arc;
 use mote_base::{FileId, Span};
 use mote_layout::layout_of;
 use mote_types::body::Intrinsic;
-use mote_types::comptime::{ConstValue, is_flat, source_position};
+use mote_types::comptime::{ConstValue, has_indirections, source_position};
 use mote_types::generics::type_name;
 use mote_types::{Predicate, Ty, TyList, holds};
 
@@ -65,7 +65,9 @@ impl Lowerer<'_, '_> {
                 };
                 ConstValue::Bool(holds(self.cx, &[], &goal))
             }
-            (Intrinsic::IsFlat, Some(of)) => ConstValue::Bool(is_flat(self.cx, of)),
+            (Intrinsic::HasIndirections, Some(of)) => {
+                ConstValue::Bool(has_indirections(self.cx, of))
+            }
             (Intrinsic::TypeName, Some(of)) => text(&type_name(&self.map, of)),
             (which, Some(of)) => {
                 let Some(layout) = layout_of(self.cx, (of, self.types.target)) else {

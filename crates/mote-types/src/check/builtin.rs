@@ -36,7 +36,7 @@ impl Checker<'_, '_> {
             .map(|list| list.args().collect())
             .unwrap_or_default();
         let (type_count, value_count) = match name {
-            "size_of" | "align_of" | "has_padding" | "is_flat" | "type_name" => (1, 0),
+            "size_of" | "align_of" | "has_padding" | "has_indirections" | "type_name" => (1, 0),
             "offset_of" => (1, 1),
             "implements" => (2, 0),
             "compile_error" | "compile_warn" | "feature" | "embed_file" | "embed_str" => (0, 1),
@@ -46,7 +46,7 @@ impl Checker<'_, '_> {
                 self.unsupported(span, "`@package`, which reads a package manifest");
                 return self.poison(span);
             }
-            "type_info" | "fields" | "variants" | "field" | "try_payload" | "new_variant"
+            "type_info" | "fields" | "variants" | "field" | "variant_payload" | "new_variant"
             | "variant_index" | "meta" => {
                 self.unsupported(span, &format!("`@{name}`, which reflects on a type"));
                 return self.poison(span);
@@ -80,7 +80,7 @@ impl Checker<'_, '_> {
             "size_of" => self.query(Intrinsic::SizeOf, &types, Ty::Int(IntTy::USize), span),
             "align_of" => self.query(Intrinsic::AlignOf, &types, Ty::Int(IntTy::USize), span),
             "has_padding" => self.query(Intrinsic::HasPadding, &types, Ty::Bool, span),
-            "is_flat" => self.query(Intrinsic::IsFlat, &types, Ty::Bool, span),
+            "has_indirections" => self.query(Intrinsic::HasIndirections, &types, Ty::Bool, span),
             "type_name" => self.query(Intrinsic::TypeName, &types, Ty::StrSlice, span),
             "offset_of" => self.offset_of(&types[0], &args[0], span),
             "implements" => self.implements_query(&types, span),

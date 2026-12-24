@@ -22,7 +22,7 @@ use crate::when;
 pub enum Convention {
     Read,
     Var,
-    Own,
+    Move,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -449,7 +449,7 @@ fn function(scope: &mut TypeScope<'_, '_>, data: &DefData, f: &ast::FnItem) -> F
     if let Some(list) = f.params() {
         if let Some(own) = list.self_param() {
             scope.diags.extend(attributes(file, &own));
-            let convention = convention(own.var_token().is_some(), own.own_token().is_some());
+            let convention = convention(own.var_token().is_some(), own.move_token().is_some());
             let span = node_span(file, own.syntax());
             match (data.owner, scope.self_ty) {
                 (Some(_), Some(ty)) => {
@@ -478,7 +478,7 @@ fn function(scope: &mut TypeScope<'_, '_>, data: &DefData, f: &ast::FnItem) -> F
         }
         for param in list.params() {
             scope.diags.extend(attributes(file, &param));
-            let convention = convention(param.var_token().is_some(), param.own_token().is_some());
+            let convention = convention(param.var_token().is_some(), param.move_token().is_some());
             let (name, span) = name_of(file, &param)
                 .unwrap_or_else(|| (intern("_"), node_span(file, param.syntax())));
             if params.iter().any(|p| p.name == name) {
@@ -522,10 +522,10 @@ fn function(scope: &mut TypeScope<'_, '_>, data: &DefData, f: &ast::FnItem) -> F
     }
 }
 
-fn convention(var: bool, own: bool) -> Convention {
-    match (var, own) {
+fn convention(var: bool, moved: bool) -> Convention {
+    match (var, moved) {
         (true, _) => Convention::Var,
-        (_, true) => Convention::Own,
+        (_, true) => Convention::Move,
         _ => Convention::Read,
     }
 }

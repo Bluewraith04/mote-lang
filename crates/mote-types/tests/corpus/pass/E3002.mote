@@ -4,13 +4,13 @@ struct Pair<T, U> {
 }
 
 extend<T, U> Pair<T, U> {
-    fn swapped(own self) -> Pair<U, T> {
+    fn swapped(move self) -> Pair<U, T> {
         match self {
             Pair { left, right } => Pair { left: right, right: left },
         }
     }
 
-    fn with<V>(own self, other: V) -> Pair<T, V> {
+    fn with<V>(move self, other: V) -> Pair<T, V> {
         match self {
             Pair { left, right: _ } => Pair { left, right: other },
         }
