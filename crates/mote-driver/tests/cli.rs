@@ -168,6 +168,22 @@ fn an_error_in_derived_code_notes_the_expansion() {
 }
 
 #[test]
+fn an_adapter_over_a_generic_closure_calls_it_directly() {
+    let folder = scratch("cli-adapter");
+    let main = folder.join("main.mote");
+    let source = "fn twice<F: fn(Int) -> Int>(f: F, n: Int) -> Int {\n    f(f(n))\n}\n\n\
+                  fn main() {\n    let k = 3\n    println(twice(|v| v + k, 1))\n}\n";
+    std::fs::write(&main, source).expect("the file is written");
+    let ran = mote(
+        &["check", "--emit=ir=l2", text(&main)],
+        &folder.join("cache"),
+    );
+    assert_eq!(ran.status, Some(0), "{}", ran.stderr);
+    assert!(ran.stdout.contains("call @pkg.main.cl0("), "{}", ran.stdout);
+    assert!(!ran.stdout.contains("call_indirect"), "{}", ran.stdout);
+}
+
+#[test]
 fn a_step_limit_that_is_too_low_is_reported() {
     let file = text(&program("comptime")).to_string();
     let ran = run("cli-steps", &["check", "--comptime-steps=10", &file]);
