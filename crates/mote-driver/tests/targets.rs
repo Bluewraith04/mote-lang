@@ -10,7 +10,7 @@ use support::{
 };
 
 /// Programs that start and end.
-const PROGRAMS: [&str; 35] = [
+const PROGRAMS: [&str; 37] = [
     "comptime",
     "derive",
     "derive_shapes",
@@ -46,6 +46,8 @@ const PROGRAMS: [&str; 35] = [
     "patterns",
     "declarations",
     "local_items",
+    "closures",
+    "closure_methods",
 ];
 
 /// Runs `name` on all three back ends.
@@ -118,6 +120,33 @@ fn traits_give_the_same_on_the_jit_the_executable_and_wasm() {
 fn operators_give_the_same_on_the_jit_the_executable_and_wasm() {
     let (jit, native, wasm) = on_all("operators");
     assert_eq!(jit.stdout, "operators ok\n", "{}", jit.stderr);
+    assert_eq!(jit, native);
+    assert_eq!(jit, wasm);
+}
+
+#[test]
+fn closures_give_the_same_on_the_jit_the_executable_and_wasm() {
+    let (jit, native, wasm) = on_all("closures");
+    let expected = "101 42 7 3001 2 10 12 102 103 200 8 25 12 5 5 9 3 7 70 14 102 12";
+    let lines: Vec<&str> = jit.stdout.lines().collect();
+    assert_eq!(lines.join(" "), expected, "{}", jit.stderr);
+    assert_eq!(jit, native);
+    assert_eq!(jit, wasm);
+}
+
+#[test]
+fn closure_methods_give_the_same_on_the_jit_the_executable_and_wasm() {
+    let (jit, native, wasm) = on_all("closure_methods");
+    let expected = "8 null 8 -1 2 9 4 null 3 5 4 true 10 -5 true 2 3";
+    let lines: Vec<&str> = jit.stdout.lines().collect();
+    assert_eq!(lines.join(" "), expected, "{}", jit.stderr);
+    assert!(
+        jit.stderr
+            .starts_with("fault: expect failed: wanted an error: 8\n"),
+        "{}",
+        jit.stderr
+    );
+    assert_eq!(jit.status, Some(101));
     assert_eq!(jit, native);
     assert_eq!(jit, wasm);
 }

@@ -59,6 +59,7 @@ table!(
     FaultKind::UnwrapNull => "unwrap_null",
     FaultKind::BrokenPipe => "broken_pipe",
     FaultKind::ContractViolated => "contract_violated",
+    FaultKind::Reported => "reported",
 );
 
 /// The text of a value of the table.

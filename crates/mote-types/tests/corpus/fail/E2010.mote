@@ -1,0 +1,3 @@
+fn main() {
+    let same = |x| x //~ E2010
+}

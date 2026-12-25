@@ -6,6 +6,7 @@ use super::{Checker, Entry};
 use crate::defs::Entity;
 use crate::generics::generics_of;
 use crate::infer::VarKind;
+use crate::lang::Lang;
 use crate::traits::{assoc_info, conformance, elaborate, impls_of, trait_member};
 use crate::ty::{DefId, DefKind, Ty};
 
@@ -105,7 +106,14 @@ impl Checker<'_, '_> {
     /// Whether an `extend` block gives `trait_` to a type that `ty` can be.
     fn conforms(&mut self, ty: Ty, trait_: DefId) -> bool {
         let lang = self.map.lang_of(trait_);
-        if lang.is_some_and(|l| l.built_in(self.table.resolve(ty), None)) {
+        let of = self.table.resolve(ty);
+        if lang.is_some_and(|l| l.built_in(of, None)) {
+            return true;
+        }
+        // Whether the call fits is the solver's to say.
+        if matches!(lang, Some(Lang::Call | Lang::CallMut | Lang::CallOnce))
+            && matches!(of, Ty::Fn(..) | Ty::Closure(..))
+        {
             return true;
         }
         impls_of(self.cx, trait_).0.iter().any(|&extend| {

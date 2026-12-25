@@ -708,6 +708,8 @@ impl Parser {
             "iconst" => Op::Iconst(c.number()?),
             "fconst" => Op::Fconst(c.number()? as u64),
             "null" => Op::Null,
+            "func_addr" => self.func_addr(c)?,
+            "call_indirect" => self.call_indirect(c)?,
             "global_addr" => Op::GlobalAddr(GlobalId(c.indexed('g')?)),
             "slot" => Op::Slot(SlotId(c.indexed('s')?)),
             "icmp" => {
@@ -894,20 +896,46 @@ impl Parser {
         })
     }
 
+    /// `: (types) -> results`.
+    fn signature(c: &mut Cursor<'_>) -> Res<Signature> {
+        c.expect_p(':')?;
+        let mut sig = Signature {
+            params: c.types()?,
+            ..Signature::default()
+        };
+        if c.next()? != Tok::Arrow {
+            return Err("`->` expected".to_string());
+        }
+        c.rets(&mut sig)?;
+        Ok(sig)
+    }
+
+    fn func_addr(&self, c: &mut Cursor<'_>) -> Res<Op> {
+        let Tok::Sym(name) = c.next()? else {
+            return Err("a function name expected".to_string());
+        };
+        let sig = Self::signature(c)?;
+        let suspends = c.eat_word("suspends");
+        Ok(Op::FuncAddr(CalleeRef {
+            name,
+            sig,
+            suspends,
+        }))
+    }
+
+    fn call_indirect(&self, c: &mut Cursor<'_>) -> Res<Op> {
+        c.expect_p('(')?;
+        let args = self.values_until(c, ')')?;
+        let callee = Callee::Indirect(Self::signature(c)?);
+        Ok(Op::Call { callee, args })
+    }
+
     fn call(&self, c: &mut Cursor<'_>) -> Res<Op> {
         match c.next()? {
             Tok::Sym(name) => {
                 c.expect_p('(')?;
                 let args = self.values_until(c, ')')?;
-                c.expect_p(':')?;
-                let mut sig = Signature {
-                    params: c.types()?,
-                    ..Signature::default()
-                };
-                if c.next()? != Tok::Arrow {
-                    return Err("`->` expected".to_string());
-                }
-                c.rets(&mut sig)?;
+                let sig = Self::signature(c)?;
                 let suspends = c.eat_word("suspends");
                 Ok(Op::Call {
                     callee: Callee::Direct(CalleeRef {

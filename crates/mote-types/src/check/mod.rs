@@ -3,6 +3,7 @@
 mod array;
 mod builtin;
 mod call;
+mod closure;
 mod comptime;
 mod control;
 mod expr;
@@ -33,10 +34,10 @@ use crate::defs::{Binding, DefMap, Entity};
 use crate::generics::{GenericParam, Generics, generics_of};
 use crate::infer::{InferTable, VarKind};
 use crate::report::{error, node_span, warning};
-use crate::sig::{FnSig, item_signature};
+use crate::sig::{Convention, FnSig, item_signature};
 use crate::traits::{Predicate, elaborate, predicates_of};
 use crate::ty::{DefId, Ty, TyList};
-use crate::{exhaustive, flow};
+use crate::{callable, escape, exhaustive, flow};
 
 /// The deepest type arguments a message writes out.
 const NAMED_DEPTH: u32 = 6;
@@ -171,6 +172,8 @@ pub(crate) struct Checker<'a, 'db> {
     table: InferTable,
     diags: Vec<Diag>,
     used: Vec<u32>,
+    /// The type parameters whose values are lent to the function being checked.
+    lent: Vec<u32>,
     scope: Vec<(Symbol, Entry)>,
     block_imports: Vec<BlockImport>,
     ret: Ty,
@@ -187,6 +190,11 @@ pub(crate) struct Checker<'a, 'db> {
     pending: Vec<obligations::Obligation>,
     /// The nodes of the postfix chain with a `?.` being checked.
     spine: Vec<SyntaxNode>,
+    /// The locals that something changes, in the order the changes are met.
+    changed: Vec<LocalId>,
+    /// The functions without type arguments used as values, with the closure
+    /// of each.
+    named: Vec<(Callee, ExprId)>,
     /// Its `?.` met so far.
     links: Vec<optional::Link>,
 }
@@ -227,6 +235,7 @@ pub(crate) fn check_function(
     checker.used.clone_from(&predicates.imports);
     if let Some(signature) = signature.as_fn() {
         if let Some(function) = ast::FnItem::cast(root.clone()) {
+            checker.lent = escape::lent_by(map, signature, &checker.env);
             checker.function(&function, signature);
             if checker.table.overflowed {
                 checker.too_many_variables(&function);
@@ -335,6 +344,7 @@ impl<'a, 'db> Checker<'a, 'db> {
             table: InferTable::new(cx.limits().inference_vars),
             diags: Vec::new(),
             used: Vec::new(),
+            lent: Vec::new(),
             scope: Vec::new(),
             block_imports: Vec::new(),
             ret: Ty::Error,
@@ -347,6 +357,8 @@ impl<'a, 'db> Checker<'a, 'db> {
             pending: Vec::new(),
             spine: Vec::new(),
             links: Vec::new(),
+            changed: Vec::new(),
+            named: Vec::new(),
             stages: Vec::new(),
             placed: Vec::new(),
             constants: Vec::new(),
@@ -628,6 +640,32 @@ impl Checker<'_, '_> {
                 };
                 format!("{{{}}}", operands.join(symbol))
             }
+            ty @ (Ty::Fn(..) | Ty::Closure(..)) => {
+                let Some(callable) = callable::callable(ty) else {
+                    return "{unknown}".into();
+                };
+                let inner = depth.saturating_sub(1);
+                let params: Vec<String> = callable
+                    .parameters()
+                    .map(|(convention, ty)| {
+                        let marker = match convention {
+                            Convention::Var => "var ",
+                            Convention::Move => "move ",
+                            Convention::Read => "",
+                        };
+                        format!("{marker}{}", self.name_within(ty, inner))
+                    })
+                    .collect();
+                let ret = match self.table.resolve(callable.ret) {
+                    Ty::Null => String::new(),
+                    ret => format!(" -> {}", self.name_within(ret, inner)),
+                };
+                let prefix = match ty {
+                    Ty::Closure(..) => "closure ",
+                    _ => "",
+                };
+                format!("{prefix}fn({}){ret}", params.join(", "))
+            }
             Ty::Error => "{unknown}".into(),
         }
     }
@@ -660,6 +698,9 @@ impl Checker<'_, '_> {
         }
         if let Some(wrapped) = self.wrap(id, expected, site, code, message) {
             return wrapped;
+        }
+        if let Some(function) = self.closure_as_function(id, expected) {
+            return function;
         }
         if !self.table.unify(expected, found) {
             self.mismatch(id, expected, found, code, message);
@@ -753,6 +794,7 @@ impl Checker<'_, '_> {
         exhaustive::check(self.cx, self.map, &body, &mut self.diags);
         if clean && (self.instance.is_some() || !body.dependent) {
             flow::check(&body, &mut self.diags);
+            escape::check(self.cx, self.map, &self.lent, &body, &mut self.diags);
         }
         body.params.shrink_to_fit();
         self.used.sort_unstable();

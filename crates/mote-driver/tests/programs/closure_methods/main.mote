@@ -1,0 +1,58 @@
+struct Bad {
+    code: Int
+}
+
+extend Bad: Debug {
+    fn fmt(self, var f: Formatter) -> Result<Null, FmtError> {
+        f.write("Bad(")?
+        Debug.fmt(self.code, var f)?
+        f.write(")")
+    }
+}
+
+fn double(x: Int) -> Int {
+    x * 2
+}
+
+fn half(x: Int) -> Int? {
+    if x % 2 == 0 {
+        Some(x / 2)
+    } else {
+        None
+    }
+}
+
+fn parse(x: Int) -> Result<Int, Bad> {
+    if x < 0 {
+        return Result.Err(Bad { code: x })
+    }
+    Result.Ok(x)
+}
+
+fn small(x: Int) -> Bool {
+    x < 10
+}
+
+fn main() {
+    let some: Int? = 4
+    let none: Int? = null
+    println(some.map(double))
+    println(none.map(double))
+    println(some.map_or(0, double))
+    println(none.map_or_else(|| -1, double))
+    println(some.and_then(half))
+    println(none.or_else(|| Some(9)))
+    println(some.filter(small))
+    println(some.filter(|x| x > 10))
+    println(none.unwrap_or_else(|| 3))
+    println(some.map(|x| x + 1).unwrap())
+    println(some.expect("some"))
+    println(none.ok_or_else(|| 7).is_err())
+
+    println(parse(5).map(double).unwrap())
+    println(parse(-5).map_err(|bad: Bad| bad.code).unwrap_err())
+    println(parse(5).and_then(|x| parse(x - 100)).is_err())
+    println(parse(-2).or_else(|bad: Bad| parse(-bad.code)).expect("retried"))
+    println(parse(-3).unwrap_or_else(|bad| -bad.code))
+    println(parse(8).expect_err("wanted an error").code)
+}

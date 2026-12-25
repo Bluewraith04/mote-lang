@@ -5,6 +5,7 @@
 //! wrong with them through [`check`].
 
 pub mod body;
+pub mod callable;
 mod check;
 mod coherence;
 mod collect;
@@ -15,6 +16,7 @@ mod constexpr;
 pub mod defs;
 mod derive;
 pub mod entry;
+mod escape;
 mod exhaustive;
 mod flow;
 pub mod generics;
@@ -91,7 +93,11 @@ pub fn check(cx: &Cx<'_>, levels: LintLevels, deny_warnings: bool) -> Report {
                     }
                 }
             }
-            DefKind::Module | DefKind::Trait | DefKind::Extend | DefKind::AssocType => {}
+            DefKind::Module
+            | DefKind::Trait
+            | DefKind::Extend
+            | DefKind::AssocType
+            | DefKind::Closure => {}
         }
     }
     roots.push(Root::new::<PackageChecks>(()));

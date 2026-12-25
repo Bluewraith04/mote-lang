@@ -1,0 +1,15 @@
+struct Counter {
+    n: Int
+}
+
+extend Counter {
+    fn read(self) -> Int {
+        self.n
+    }
+}
+
+fn main() {
+    let counter = Counter { n: 0 }
+    let read = counter.read
+    let n = read()
+}

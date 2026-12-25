@@ -1,0 +1,48 @@
+TITLE
+    bound method value of a var self method
+
+RULE
+    A method with a "var self" receiver is not a value of a bound receiver.
+
+WHY
+    The value holds its own copy of the receiver, so a call would change the
+    copy.
+
+WRONG
+        struct Counter {
+            n: Int
+        }
+
+        extend Counter {
+            fn bump(var self) {
+                self.n += 1
+            }
+        }
+
+        fn main() {
+            var counter = Counter { n: 0 }
+            let bump = counter.bump
+        }
+
+RIGHT
+        struct Counter {
+            n: Int
+        }
+
+        extend Counter {
+            fn bump(var self) {
+                self.n += 1
+            }
+        }
+
+        fn main() {
+            var counter = Counter { n: 0 }
+            var bump = || counter.bump()
+            bump()
+        }
+
+FIXES
+    1. Write a closure that calls the method.
+
+SEE ALSO
+    E3090

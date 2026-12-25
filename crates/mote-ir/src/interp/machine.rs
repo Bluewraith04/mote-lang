@@ -259,6 +259,10 @@ struct Machine<'a, 'cx> {
     memory: Memory,
     frames: Vec<Frame>,
     functions: FxHashMap<String, Arc<Function>>,
+    /// What was written to standard error, which a fault takes as its text.
+    said: String,
+    /// The functions whose address was taken.
+    code: Vec<String>,
     /// The allocation of each global, by its symbol.
     globals: FxHashMap<String, Ptr>,
     steps: u64,
@@ -281,13 +285,19 @@ pub fn run(
         memory: Memory::new(limits.comptime_memory),
         frames: Vec::new(),
         functions: FxHashMap::default(),
+        code: Vec::new(),
+        said: String::new(),
         globals: FxHashMap::default(),
         steps: 0,
         limits,
     };
     let result = machine
         .enter(entry, Vec::new())
-        .and_then(|()| machine.run());
+        .and_then(|()| machine.run())
+        .and_then(|value| match machine.said.is_empty() {
+            true => Ok(value),
+            false => Err(Stop::Outside("input and output")),
+        });
     match result {
         Ok(value) => Ok((value, machine.memory)),
         Err(stop) => Err(machine.report(stop, at).map(Box::new)),
@@ -340,18 +350,49 @@ impl Machine<'_, '_> {
             let inst = function.inst(id);
             match &inst.op {
                 Op::Call { callee, args } => {
-                    let crate::ir::Callee::Direct(callee) = callee else {
-                        return Err(Stop::Outside("input and output"));
+                    let mut args: Vec<V> = args.iter().map(|&a| frame.get(a).clone()).collect();
+                    let name = match callee {
+                        crate::ir::Callee::Direct(callee) => callee.name.clone(),
+                        crate::ir::Callee::Indirect(_) => {
+                            // A function address is one more than its place
+                            // in `code`.
+                            let at = match args.remove(0) {
+                                V::Int(at) => (at as usize).checked_sub(1),
+                                _ => None,
+                            };
+                            let Some(name) = at.and_then(|at| self.code.get(at)) else {
+                                return Err(Stop::Invalid("a call of no function"));
+                            };
+                            name.clone()
+                        }
+                        crate::ir::Callee::Intrinsic(intrinsic) => {
+                            // Standard error is kept for the fault that
+                            // follows; nothing else leaves the sandbox.
+                            let (
+                                crate::ir::Intrinsic::SysWrite,
+                                [V::Int(2), V::Int(length), V::Ptr(data)],
+                            ) = (intrinsic, &args[..])
+                            else {
+                                return Err(Stop::Outside("input and output"));
+                            };
+                            let (length, data) = (*length, *data);
+                            let text = self
+                                .memory
+                                .read_string(data, Some(length as u64))
+                                .ok_or(Stop::Invalid("a write of no text"))?;
+                            self.said.push_str(&text);
+                            self.give(&function, id.index(), Some(V::Int(length)));
+                            continue;
+                        }
                     };
-                    let args: Vec<V> = args.iter().map(|&a| frame.get(a).clone()).collect();
-                    let target = match self.functions.get(&callee.name) {
+                    let target = match self.functions.get(&name) {
                         Some(known) => Target::Function(Arc::clone(known)),
-                        None => self.loader.load(&callee.name).ok_or(Stop::Reported)?,
+                        None => self.loader.load(&name).ok_or(Stop::Reported)?,
                     };
                     match target {
                         Target::Function(next) => {
                             self.functions
-                                .entry(callee.name.clone())
+                                .entry(name)
                                 .or_insert_with(|| Arc::clone(&next));
                             self.enter(next, args)?;
                         }
@@ -417,7 +458,13 @@ impl Machine<'_, '_> {
                         Some(&v) => frame.int(v)? as u64,
                         None => 0,
                     };
-                    return Err(Stop::Fault(fault_message(*kind, operand)));
+                    let message = if *kind == crate::ir::FaultKind::Reported {
+                        let said = std::mem::take(&mut self.said);
+                        said.trim_start_matches("fault: ").trim_end().to_string()
+                    } else {
+                        fault_message(*kind, operand)
+                    };
+                    return Err(Stop::Fault(message));
                 }
                 Op::Unreachable => return Err(Stop::Invalid("code that cannot run was reached")),
                 _ => self.step(&function, id.index())?,
@@ -452,6 +499,16 @@ impl Machine<'_, '_> {
             Op::Iconst(v) => Some(V::Int(*v & mask(width(result_ty.unwrap_or(Type::I64))))),
             Op::Fconst(bits) => Some(V::Int(u128::from(*bits))),
             Op::Null => Some(V::Int(0)),
+            Op::FuncAddr(target) => {
+                let at = match self.code.iter().position(|n| *n == target.name) {
+                    Some(at) => at,
+                    None => {
+                        self.code.push(target.name.clone());
+                        self.code.len() - 1
+                    }
+                };
+                Some(V::Int(at as u128 + 1))
+            }
             Op::GlobalAddr(id) => {
                 let global = &function.globals[id.index()];
                 let ptr = match self.globals.get(&global.symbol) {

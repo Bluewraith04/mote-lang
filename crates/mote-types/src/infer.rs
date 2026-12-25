@@ -82,7 +82,12 @@ impl InferTable {
 
     fn zonk_with(&self, ty: Ty, done: &mut FxHashMap<TyList, TyList>) -> Ty {
         match self.resolve(ty) {
-            of @ (Ty::Adt(_, list) | Ty::Proj(_, list) | Ty::Expr(_, list) | Ty::Code(_, list))
+            of @ (Ty::Adt(_, list)
+            | Ty::Proj(_, list)
+            | Ty::Fn(_, list)
+            | Ty::Closure(_, list)
+            | Ty::Expr(_, list)
+            | Ty::Code(_, list))
                 if list.has_vars() =>
             {
                 let resolved = match done.get(&list) {
@@ -119,7 +124,12 @@ impl InferTable {
                 VarKind::Float => Ty::FLOAT,
                 VarKind::Any => Ty::Var(var),
             },
-            of @ (Ty::Adt(_, list) | Ty::Proj(_, list) | Ty::Expr(_, list) | Ty::Code(_, list))
+            of @ (Ty::Adt(_, list)
+            | Ty::Proj(_, list)
+            | Ty::Fn(_, list)
+            | Ty::Closure(_, list)
+            | Ty::Expr(_, list)
+            | Ty::Code(_, list))
                 if list.has_vars() =>
             {
                 let types: Vec<Ty> = list
@@ -137,10 +147,17 @@ impl InferTable {
     fn occurs(&self, var: u32, ty: Ty) -> bool {
         match self.resolve(ty) {
             Ty::Var(other) => other == var,
-            Ty::Adt(_, list) | Ty::Proj(_, list) | Ty::Code(_, list) if list.has_vars() => list
-                .as_slice()
-                .iter()
-                .any(|&t| mote_base::stack_guard(|| self.occurs(var, t))),
+            Ty::Adt(_, list)
+            | Ty::Proj(_, list)
+            | Ty::Fn(_, list)
+            | Ty::Closure(_, list)
+            | Ty::Code(_, list)
+                if list.has_vars() =>
+            {
+                list.as_slice()
+                    .iter()
+                    .any(|&t| mote_base::stack_guard(|| self.occurs(var, t)))
+            }
             _ => false,
         }
     }
@@ -164,9 +181,11 @@ impl InferTable {
                 let accepted = self.vars[var as usize].0.accepts(other)
                     && !self.occurs(var, other)
                     && match other {
-                        Ty::Adt(_, list) | Ty::Proj(_, list) | Ty::Code(_, list) => {
-                            list.size() < MAX_TYPE_SIZE
-                        }
+                        Ty::Adt(_, list)
+                        | Ty::Proj(_, list)
+                        | Ty::Fn(_, list)
+                        | Ty::Closure(_, list)
+                        | Ty::Code(_, list) => list.size() < MAX_TYPE_SIZE,
                         _ => true,
                     };
                 if accepted {
@@ -180,17 +199,21 @@ impl InferTable {
                 let (a, b) = (self.zonk(a), self.zonk(b));
                 a == b || a == Ty::Error || b == Ty::Error
             }
-            (Ty::Adt(x, xs), Ty::Adt(y, ys)) | (Ty::Proj(x, xs), Ty::Proj(y, ys)) => {
-                x == y
-                    && xs.as_slice().len() == ys.as_slice().len()
-                    && xs
-                        .as_slice()
-                        .iter()
-                        .zip(ys.as_slice())
-                        .all(|(&a, &b)| mote_base::stack_guard(|| self.unify(a, b)))
-            }
+            (Ty::Adt(x, xs), Ty::Adt(y, ys))
+            | (Ty::Proj(x, xs), Ty::Proj(y, ys))
+            | (Ty::Closure(x, xs), Ty::Closure(y, ys)) => x == y && self.unify_lists(xs, ys),
+            (Ty::Fn(x, xs), Ty::Fn(y, ys)) => x == y && self.unify_lists(xs, ys),
             _ => false,
         }
+    }
+
+    fn unify_lists(&mut self, xs: TyList, ys: TyList) -> bool {
+        xs.as_slice().len() == ys.as_slice().len()
+            && xs
+                .as_slice()
+                .iter()
+                .zip(ys.as_slice())
+                .all(|(&a, &b)| mote_base::stack_guard(|| self.unify(a, b)))
     }
 
     /// What [`Self::rollback`] returns the table to.

@@ -99,6 +99,9 @@ query! {
     recover = instance_cycle
     {
         let (def, args) = key;
+        if let Some(around) = crate::callable::enclosing(cx, def) {
+            return Arc::new(closure_view(def, &instance_body(cx, (around, args))));
+        }
         let mut checked = typecheck_body(cx, def);
         let map = def_map(cx, ());
         if checked.typed.dependent && !args.is_empty() {
@@ -118,6 +121,24 @@ query! {
             imports: checked.imports.clone(),
             placed: checked.placed.clone(),
         })
+    }
+}
+
+/// The body of a closure as a function of its own, taken from the body it is
+/// written in.
+fn closure_view(def: DefId, around: &CheckedBody) -> CheckedBody {
+    let mut typed = around.typed.clone();
+    if let Some(closure) = typed.closures.iter().find(|c| c.def == def) {
+        typed.root = closure.root;
+        typed.params = closure.params.clone();
+        typed.defaults.clear();
+        typed.closure_view = true;
+    }
+    CheckedBody {
+        typed,
+        diags: Vec::new(),
+        imports: Vec::new(),
+        placed: Vec::new(),
     }
 }
 
@@ -252,6 +273,26 @@ pub(crate) fn instantiate(cx: &Cx<'_>, map: &DefMap, typed: &TypedBody, args: &[
 fn built_in_call(map: &DefMap, expr: &Expr, def: DefId, types: &[Ty]) -> Option<ExprKind> {
     let lang = map.lang_of(trait_of(map, def)?)?;
     let (&of, rest) = types.split_first()?;
+    if matches!(lang, Lang::Call | Lang::CallMut | Lang::CallOnce)
+        && matches!(of, Ty::Fn(..) | Ty::Closure(..))
+    {
+        let ExprKind::Call { receiver, args, .. } = &expr.kind else {
+            return None;
+        };
+        // Written with the trait, the function is the first argument.
+        let mut args = args.clone();
+        args.sort_unstable_by_key(|&(param, _)| param);
+        let mut operands = receiver
+            .iter()
+            .copied()
+            .chain(args.into_iter().map(|(_, value)| value));
+        let callee = operands.next()?;
+        return Some(ExprKind::CallValue {
+            callee,
+            args: operands.collect(),
+            spread: true,
+        });
+    }
     if !lang.built_in(of, rest.first().copied()) {
         return None;
     }

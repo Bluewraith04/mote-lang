@@ -1,0 +1,4 @@
+fn main() {
+    var n = 0
+    let bump: fn() = || n += 1 //~ E3090
+}

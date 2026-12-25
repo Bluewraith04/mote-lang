@@ -63,6 +63,7 @@ impl Lowerer<'_, '_> {
                     trait_,
                     args: types,
                     bindings: Vec::new(),
+                    shape: None,
                 };
                 ConstValue::Bool(holds(self.cx, &[], &goal))
             }

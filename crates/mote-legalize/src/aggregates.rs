@@ -437,7 +437,8 @@ impl State<'_> {
                         direct.sig = self.flat_sig(&direct.sig);
                         Callee::Direct(direct)
                     }
-                    other => other,
+                    Callee::Indirect(sig) => Callee::Indirect(self.flat_sig(&sig)),
+                    other @ Callee::Intrinsic(_) => other,
                 };
                 let mut new_results = Vec::new();
                 for old in results {
@@ -456,6 +457,10 @@ impl State<'_> {
                     }
                 }
                 out.inst(self.f, Op::Call { callee, args }, new_results);
+            }
+            Op::FuncAddr(mut target) => {
+                target.sig = self.flat_sig(&target.sig);
+                out.inst(self.f, Op::FuncAddr(target), results);
             }
             _ => {
                 if results.iter().any(|&r| self.f.ty(r).is_agg()) {

@@ -1,0 +1,26 @@
+TITLE
+    closure parameter type must be annotated
+
+RULE
+    The parameter types of a closure come from the function type or the
+    callable bound expected where it is written, else they are written.
+
+WHY
+    A closure body is checked where it stands, not from its later calls.
+
+WRONG
+        fn main() {
+            let same = |x| x
+        }
+
+RIGHT
+        fn main() {
+            let same = |x: Int| x
+        }
+
+FIXES
+    1. Write the type of the parameter.
+    2. Give the binding a function type.
+
+SEE ALSO
+    E2009

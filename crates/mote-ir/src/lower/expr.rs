@@ -75,6 +75,13 @@ impl Lowerer<'_, '_> {
                 receiver,
                 args,
             } => self.lower_call(id, callee, *receiver, args),
+            ExprKind::Closure { index } => self.closure_value(id, *index),
+            ExprKind::CallValue {
+                callee,
+                args,
+                spread,
+            } => self.call_value(id, *callee, args, *spread),
+            ExprKind::FnValue(closure) => self.function_of(id, *closure),
             ExprKind::Index { base, index } => {
                 let place = if self.is_place(*base) {
                     self.lower_place(id)?

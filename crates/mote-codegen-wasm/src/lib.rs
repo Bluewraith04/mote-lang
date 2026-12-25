@@ -13,11 +13,12 @@ mod runtime;
 use std::collections::BTreeMap;
 
 use mote_ir::fault::{FaultSite, fault_record};
-use mote_ir::{Level, Loc, Module, Op};
+use mote_ir::{Callee, Level, Loc, Module, Op};
 use wasm_encoder::{
-    CodeSection, ConstExpr, DataSection, ExportKind, ExportSection, FunctionSection, GlobalSection,
-    GlobalType, ImportSection, MemorySection, MemoryType, Module as WasmModule, NameMap,
-    NameSection, TypeSection, ValType,
+    CodeSection, ConstExpr, DataSection, ElementSection, Elements, ExportKind, ExportSection,
+    FunctionSection, GlobalSection, GlobalType, ImportSection, MemorySection, MemoryType,
+    Module as WasmModule, NameMap, NameSection, RefType, TableSection, TableType, TypeSection,
+    ValType,
 };
 
 pub use error::WasmError;
@@ -180,12 +181,37 @@ pub fn compile(
     }
     let pages = align_up(at, PAGE) / PAGE;
 
+    // Indirect calls go through one table, whose first place holds nothing.
+    let mut table: BTreeMap<String, u32> = BTreeMap::new();
+    let mut types = Types::default();
+    let mut indirect: BTreeMap<(String, u32), u32> = BTreeMap::new();
+    for function in &functions {
+        for (id, inst) in function.insts.iter().enumerate() {
+            match &inst.op {
+                Op::FuncAddr(target) => {
+                    let next = table.len() as u32 + 1;
+                    table.entry(target.name.clone()).or_insert(next);
+                }
+                Op::Call {
+                    callee: Callee::Indirect(sig),
+                    ..
+                } => {
+                    let params = sig.params.iter().filter_map(|&t| val_type(t)).collect();
+                    let results = sig.rets.iter().filter_map(|&t| val_type(t)).collect();
+                    let ty = types.index(params, results);
+                    indirect.insert((function.name.clone(), id as u32), ty);
+                }
+                _ => {}
+            }
+        }
+    }
     let env = Env {
         functions: &indices,
+        table: &table,
+        indirect: &indirect,
         globals: &globals,
         faults: &faults,
     };
-    let mut types = Types::default();
     let mut errors = Vec::new();
     let mut bodies = Vec::new();
     for function in &functions {
@@ -254,6 +280,19 @@ pub fn compile(
     declared.function(start);
     module_bytes.section(&declared);
 
+    if !table.is_empty() {
+        let size = table.len() as u64 + 1;
+        let mut tables = TableSection::new();
+        tables.table(TableType {
+            element_type: RefType::FUNCREF,
+            minimum: size,
+            maximum: Some(size),
+            table64: false,
+            shared: false,
+        });
+        module_bytes.section(&tables);
+    }
+
     let mut memories = MemorySection::new();
     memories.memory(MemoryType {
         minimum: u64::from(pages),
@@ -280,6 +319,22 @@ pub fn compile(
     exports.export("memory", ExportKind::Memory, 0);
     exports.export("_start", ExportKind::Func, start_index);
     module_bytes.section(&exports);
+
+    if !table.is_empty() {
+        let mut held: Vec<(u32, u32)> = table
+            .iter()
+            .map(|(name, &place)| (place, indices[name]))
+            .collect();
+        held.sort_unstable();
+        let held: Vec<u32> = held.into_iter().map(|(_, function)| function).collect();
+        let mut elements = ElementSection::new();
+        elements.active(
+            None,
+            &ConstExpr::i32_const(1),
+            Elements::Functions(held.into()),
+        );
+        module_bytes.section(&elements);
+    }
 
     let mut code = CodeSection::new();
     code.function(&runtime::sys_write());

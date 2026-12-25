@@ -121,7 +121,7 @@ impl Lowerer<'_, '_> {
 
     /// The operand for an argument: the value, or the address for a `var`
     /// parameter.
-    fn lower_argument(
+    pub(super) fn lower_argument(
         &mut self,
         arg: ExprId,
         convention: Convention,
@@ -187,11 +187,11 @@ impl Lowerer<'_, '_> {
                 );
                 Ok(Some(result))
             }
-            Builtin::BrokenPipe | Builtin::ContractViolated => {
-                let kind = if builtin == Builtin::BrokenPipe {
-                    FaultKind::BrokenPipe
-                } else {
-                    FaultKind::ContractViolated
+            Builtin::BrokenPipe | Builtin::ContractViolated | Builtin::ReportedFault => {
+                let kind = match builtin {
+                    Builtin::BrokenPipe => FaultKind::BrokenPipe,
+                    Builtin::ContractViolated => FaultKind::ContractViolated,
+                    _ => FaultKind::Reported,
                 };
                 let loc = self.loc(span);
                 let block = self.fault_block(kind, loc, &[]);

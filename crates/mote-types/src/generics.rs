@@ -627,7 +627,7 @@ fn compute(cx: &Cx<'_>, def: DefId) -> Generics {
                 site.declare(t.generic_params(), &mut params);
             }
         }
-        DefKind::Module | DefKind::AssocType | DefKind::Const => {}
+        DefKind::Module | DefKind::AssocType | DefKind::Const | DefKind::Closure => {}
     }
     if matches!(data.kind, DefKind::Struct | DefKind::Enum) {
         let args: Vec<Ty> = (0..params.len() as u32).map(Ty::Param).collect();
@@ -717,6 +717,16 @@ fn instance_of_itself(
 pub fn type_name(map: &DefMap, ty: Ty) -> String {
     if let Ty::Len(length, _) = ty {
         return length.to_string();
+    }
+    if let Ty::Fn(shape, types) = ty {
+        return format!("fn{shape}{}", argument_names(map, types));
+    }
+    if let Some(closure) = crate::callable::closure(ty) {
+        let Some(around) = map.def(closure.around) else {
+            mote_base::ice!("a closure of an item that does not exist");
+        };
+        let args = argument_names(map, TyList::new(closure.args));
+        return format!("{}.cl{}{args}", map.path(around), closure.index);
     }
     let Ty::Adt(def, args) = ty else {
         return ty

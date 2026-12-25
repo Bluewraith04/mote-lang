@@ -1,0 +1,4 @@
+fn main() {
+    let next: fn(Int) -> Int = |n| n + 1
+    let two = next(1)
+}

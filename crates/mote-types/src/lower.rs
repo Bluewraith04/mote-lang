@@ -5,12 +5,14 @@ use mote_db::Cx;
 use mote_syntax::ast::{self, *};
 use mote_syntax::{SyntaxKind, SyntaxNode};
 
+use crate::callable;
 use crate::collect::name_ref;
 use crate::constexpr::fit;
 use crate::defs::{DefMap, Entity, PathError};
 use crate::generics::{GenericParam, default_at, generics_of, inherent_args, outer_arguments};
+use crate::lang::Lang;
 use crate::report::{error, first_token, node_span, unsupported};
-use crate::sig::alias_type;
+use crate::sig::{Convention, alias_type};
 use crate::traits::{
     Predicate, Subject, assoc_info, elaborate, scopes_of, segment_name, trait_member,
     written_bounds,
@@ -81,7 +83,7 @@ impl TypeScope<'_, '_> {
             Type::TupleType(tuple) if tuple.types().next().is_none() => return Ty::Error,
             Type::TupleType(tuple) => return self.tuple(tuple),
             Type::ArrayType(array) => return self.array(array),
-            Type::FnType(_) => "function types",
+            Type::FnType(function) => return self.function_type(function),
             Type::QualPathType(path) => return self.qualified(path),
             Type::DynType(_) => "trait objects",
             Type::OptionType(optional) => return self.optional(optional),
@@ -89,6 +91,103 @@ impl TypeScope<'_, '_> {
         };
         self.diags.push(unsupported(span, what));
         Ty::Error
+    }
+
+    /// `fn(A, var B) -> R`.
+    fn function_type(&mut self, written: &FnType) -> Ty {
+        match self.callable_parts(written) {
+            Some((shape, params, ret)) => callable::function_type(shape, &params, ret),
+            None => Ty::Error,
+        }
+    }
+
+    /// The conventions, parameter types and result of a written function type.
+    fn callable_parts(&mut self, written: &FnType) -> Option<(u64, Vec<Ty>, Ty)> {
+        let span = node_span(self.file, written.syntax());
+        let mut conventions = Vec::new();
+        let mut params = Vec::new();
+        let mut convention = Convention::Read;
+        for element in written.syntax().children_with_tokens() {
+            let what = match element.kind() {
+                SyntaxKind::KW_VAR => {
+                    convention = Convention::Var;
+                    continue;
+                }
+                SyntaxKind::KW_MOVE => {
+                    convention = Convention::Move;
+                    continue;
+                }
+                SyntaxKind::KW_NOSUSPEND => Some("`nosuspend` function types"),
+                SyntaxKind::PLUS => Some("`+ Send` function types"),
+                _ => None,
+            };
+            if let Some(what) = what {
+                self.diags.push(unsupported(span, what));
+                return None;
+            }
+            if let Some(ty) = element.into_node().and_then(Type::cast) {
+                params.push(self.lower(&ty));
+                conventions.push(std::mem::replace(&mut convention, Convention::Read));
+            }
+        }
+        if params.len() > callable::MAX_PARAMS {
+            self.diags.push(unsupported(
+                span,
+                "function types of more than 32 parameters",
+            ));
+            return None;
+        }
+        let ret = match written.ret_type().and_then(|r| r.ty()) {
+            Some(ty) => self.lower(&ty),
+            None => Ty::Null,
+        };
+        Some((callable::shape(conventions), params, ret))
+    }
+
+    /// `F: fn(A) -> R`, which is `F: Call<(A,), Output = R>`.
+    fn callable_bound(
+        &mut self,
+        subject: Ty,
+        bound: &ast::CallableBound,
+        list: &mut Vec<Predicate>,
+    ) {
+        let Some(written) = bound.ty() else {
+            return;
+        };
+        let span = node_span(self.file, bound.syntax());
+        let lang = if bound.var_token().is_some() {
+            Lang::CallMut
+        } else if bound.move_token().is_some() {
+            Lang::CallOnce
+        } else {
+            Lang::Call
+        };
+        let Some((shape, params, ret)) = self.callable_parts(&written) else {
+            return;
+        };
+        let Some(&trait_) = self.map.lang.get(&lang) else {
+            return;
+        };
+        let taken = match params.len() {
+            0 => Ty::Null,
+            count => match self.map.tuple_def(count) {
+                Some(def) => Ty::Adt(def, TyList::new(&params)),
+                None => return,
+            },
+        };
+        let output = self
+            .map
+            .lang
+            .get(&Lang::CallOnce)
+            .and_then(|&once| trait_member(self.map, once, mote_base::intern("Output")));
+        let Some(output) = output.map(|d| d.def) else {
+            self.diags.push(unsupported(span, "function bounds"));
+            return;
+        };
+        let mut predicate = Predicate::new(trait_, &[subject, taken]);
+        predicate.bindings.push((output, ret));
+        predicate.shape = Some(shape);
+        list.push(predicate);
     }
 
     /// `[T; N]`, the struct `Array<T, N>` of `std`.
@@ -583,19 +682,26 @@ impl TypeScope<'_, '_> {
     /// Adds the bounds written on the parameters and `where` clause of `node`.
     pub(crate) fn bounds(&mut self, node: &SyntaxNode, list: &mut Vec<Predicate>) {
         let (bounds, callables) = written_bounds(self.file, node);
-        for callable in callables {
-            let span = node_span(self.file, callable.syntax());
-            self.diags.push(unsupported(span, "function bounds"));
-        }
         for (subject, bound) in bounds {
-            let subject = match subject {
-                Subject::Param(name) => match self.params.iter().position(|p| p.name == name) {
-                    Some(at) => Ty::Param(at as u32),
-                    None => continue,
-                },
-                Subject::Written(written) => self.lower(&written),
-            };
-            self.bound(subject, &bound, list);
+            if let Some(subject) = self.subject(subject) {
+                self.bound(subject, &bound, list);
+            }
+        }
+        for (subject, bound) in callables {
+            if let Some(subject) = self.subject(subject) {
+                self.callable_bound(subject, &bound, list);
+            }
+        }
+    }
+
+    /// The type a written bound is about.
+    fn subject(&mut self, subject: Subject) -> Option<Ty> {
+        match subject {
+            Subject::Param(name) => {
+                let at = self.params.iter().position(|p| p.name == name)?;
+                Some(Ty::Param(at as u32))
+            }
+            Subject::Written(written) => Some(self.lower(&written)),
         }
     }
 

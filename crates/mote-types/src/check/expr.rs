@@ -8,6 +8,7 @@ use mote_syntax::{SyntaxKind, literals};
 
 use super::call::Target;
 use super::generic::Written;
+use super::method::Member;
 use super::{Checker, Entry, Site};
 use crate::body::{Callee, ExprId, ExprKind, Literal};
 use crate::collect::name_ref;
@@ -111,7 +112,7 @@ impl Checker<'_, '_> {
             E::ArrayExpr(e) => return self.array_literal(e, span, expected),
             E::RepeatExpr(e) => return self.repeat(e, span, expected),
             E::MapExpr(_) => "map literals",
-            E::Closure(_) => "closures",
+            E::Closure(e) => return self.closure(e, span, expected),
             E::FstringExpr(_) => "f-strings",
             E::WithExpr(_) => "`with`",
             E::ScopeExpr(_) | E::SpawnExpr(_) => "tasks",
@@ -523,8 +524,7 @@ impl Checker<'_, '_> {
                     None => return self.poison(span),
                 },
                 Some(DefKind::Function) => {
-                    self.unsupported(span, "functions as values");
-                    return self.poison(span);
+                    return self.function_named(def, span, name, written, expected);
                 }
                 Some(DefKind::Const) => {
                     return self.constant_value(def, span, name, written, expected);
@@ -551,9 +551,10 @@ impl Checker<'_, '_> {
                 return self.poison(span);
             }
             Entity::Primitive(_) => "type",
-            Entity::Builtin(_) => {
-                self.unsupported(span, "functions as values");
-                return self.poison(span);
+            Entity::Builtin(builtin) => {
+                let params = super::call::builtin_params(builtin);
+                let callee = Callee::Builtin(builtin);
+                return self.function_value(callee, params, builtin.ret(), span);
             }
             Entity::Unsupported | Entity::Error => return self.poison(span),
         };
@@ -565,6 +566,34 @@ impl Checker<'_, '_> {
             "call it, construct it or name a value",
         );
         self.poison(span)
+    }
+
+    /// A function named where a value is needed.
+    fn function_named(
+        &mut self,
+        def: DefId,
+        span: Span,
+        name: Symbol,
+        written: &Written,
+        expected: Option<Ty>,
+    ) -> ExprId {
+        let item = item_signature(self.cx, def);
+        let Some(signature) = item.as_fn() else {
+            return self.poison(span);
+        };
+        let target = Target {
+            name,
+            at: span,
+            written: written.clone(),
+            span,
+            expected,
+        };
+        let type_args = self.item_arguments(def, &item.generics, &target);
+        let mut params = super::call::params_of(signature, true);
+        let ret = self.at_instance(&mut params, signature.ret, &type_args, None, span);
+        self.require_constants(&item.generics, signature, &type_args, span);
+        let callee = Callee::Function(def, TyList::new(&type_args));
+        self.function_value(callee, params, ret, span)
     }
 
     /// An associated constant, which is a call of its body.
@@ -760,6 +789,15 @@ impl Checker<'_, '_> {
             Ty::Adt(def, args) => (Some(def), args),
             Ty::Error | Ty::Never => return self.poison(span),
             Ty::Param(_) | Ty::Proj(..) => {
+                if !indexed {
+                    match self.method_named(ty, name, name_span) {
+                        Member::Trait(method) => {
+                            return self.bound_method(base, method, name, name_span, span);
+                        }
+                        Member::Error => return self.poison(span),
+                        Member::Missing => {}
+                    }
+                }
                 let owner = self.name_of_ty(ty);
                 self.report(
                     Code::E3020,
@@ -811,23 +849,23 @@ impl Checker<'_, '_> {
                 return self.poison(span);
             }
         }
-        let owner = self.name_of_ty(ty);
-        if let Some((def, _)) = adt
-            && self
-                .map
-                .def(def)
-                .is_some_and(|d| d.methods.iter().any(|(n, _)| *n == name))
-        {
-            self.unsupported(span, "methods as values");
-        } else {
-            self.report(
-                Code::E2013,
-                name_span,
-                format!("`{owner}` has no field `{name}`"),
-                "A field is one that the struct declares.",
-                "check the spelling",
-            );
+        if !indexed && !matches!(ty, Ty::Var(_)) {
+            match self.method_named(ty, name, name_span) {
+                Member::Trait(method) => {
+                    return self.bound_method(base, method, name, name_span, span);
+                }
+                Member::Error => return self.poison(span),
+                Member::Missing => {}
+            }
         }
+        let owner = self.name_of_ty(ty);
+        self.report(
+            Code::E2013,
+            name_span,
+            format!("`{owner}` has no field `{name}`"),
+            "A field is one that the struct declares.",
+            "check the spelling",
+        );
         self.poison(span)
     }
 

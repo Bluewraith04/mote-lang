@@ -2,6 +2,7 @@
 
 mod array;
 mod call;
+mod closure;
 mod constant;
 mod expr;
 mod intrinsic;
@@ -16,6 +17,7 @@ use std::sync::Arc;
 use mote_base::{Code, Diag, Span, Target};
 use mote_db::Cx;
 use mote_types::body::{ExprId, ExprKind, LocalId, LoopId, PatId, PatKind};
+use mote_types::callable;
 use mote_types::comptime::{CompileOp, ConstValue, Request};
 use mote_types::sig::{Convention, FnSig, SigKind};
 use mote_types::traits::conformance;
@@ -168,6 +170,10 @@ impl<'a, 'cx> Lowerer<'a, 'cx> {
 
 /// The name of an instance: that of its function, with its type arguments.
 pub fn instance_name(cx: &Cx<'_>, map: &DefMap, def: DefId, args: TyList) -> String {
+    if let Some(around) = callable::enclosing(cx, def) {
+        let index = cx.lookup(def).disambiguator;
+        return format!("{}.cl{index}", instance_name(cx, map, around, args));
+    }
     if let Some(name) = trait_method_name(cx, map, def, args) {
         return name;
     }
@@ -238,6 +244,9 @@ pub fn lower_function(cx: &Cx<'_>, def: DefId, args: TyList, target: Target) -> 
         function: None,
         diags: Vec::new(),
     };
+    if let Some(around) = callable::enclosing(cx, def) {
+        return closure::lower_closure(cx, (def, args), around, target, false).0;
+    }
     let map = def_map(cx, ());
     let Some(data) = map.def(def) else {
         return empty;
@@ -263,7 +272,8 @@ pub fn lower_function(cx: &Cx<'_>, def: DefId, args: TyList, target: Target) -> 
     let name = instance_name(cx, &map, def, args);
     let at = Span::new(file, offset, offset);
     let mut lowerer = Lowerer::new(cx, target, &name, body, (def, args), at);
-    lowerer.run(&concrete(cx, sig.substitute(args.as_slice())));
+    let sig = concrete(cx, sig.substitute(args.as_slice()));
+    lowerer.run(&declared_params(&sig), sig.ret, None);
     lowerer.finish().0
 }
 
@@ -284,6 +294,9 @@ pub fn lower_for_comptime(
             Vec::new(),
         )
     };
+    if let Some(around) = callable::enclosing(cx, def) {
+        return closure::lower_closure(cx, (def, args), around, target, true);
+    }
     let map = def_map(cx, ());
     let Some(data) = map.def(def) else {
         return empty();
@@ -306,7 +319,8 @@ pub fn lower_for_comptime(
     let at = Span::new(file, offset, offset);
     let mut lowerer = Lowerer::new(cx, target, &name, body, (def, args), at);
     lowerer.refs = Some(Vec::new());
-    lowerer.run(&concrete(cx, sig.substitute(args.as_slice())));
+    let sig = concrete(cx, sig.substitute(args.as_slice()));
+    lowerer.run(&declared_params(&sig), sig.ret, None);
     lowerer.finish()
 }
 
@@ -334,11 +348,7 @@ pub fn lower_thunk(
         request.base,
     );
     lowerer.refs = Some(Vec::new());
-    lowerer.run(&FnSig {
-        receiver: None,
-        params: Vec::new(),
-        ret,
-    });
+    lowerer.run(&[], ret, None);
     lowerer.finish()
 }
 
@@ -376,17 +386,21 @@ impl Lowerer<'_, '_> {
 
     /// The signature of a function as the IR sees it.
     pub(crate) fn ir_signature(&mut self, sig: &FnSig) -> Signature {
+        self.signature_of(&declared_params(sig), sig.ret)
+    }
+
+    fn signature_of(&mut self, declared: &[(Convention, Ty)], ret: Ty) -> Signature {
         let mut params = Vec::new();
-        for (convention, ty) in declared_params(sig) {
+        for &(convention, ty) in declared {
             if let Some(ty) = self.param_type(convention, ty) {
                 params.push(ty);
             }
         }
-        let rets = self.value_type(sig.ret).into_iter().collect();
+        let rets = self.value_type(ret).into_iter().collect();
         Signature {
             params,
             rets,
-            noreturn: sig.ret == Ty::Never,
+            noreturn: ret == Ty::Never,
             memory_ret: None,
         }
     }
@@ -399,16 +413,21 @@ impl Lowerer<'_, '_> {
         }
     }
 
-    fn run(&mut self, sig: &FnSig) {
+    /// Lowers the body as a function of `declared`. The body of a closure has
+    /// `captures`, and takes the address of its value before its parameters.
+    fn run(&mut self, declared: &[(Convention, Ty)], ret: Ty, captures: Option<&[LocalId]>) {
         let typed = self.typed();
-        let ir_sig = self.ir_signature(sig);
+        let mut ir_sig = self.signature_of(declared, ret);
+        if captures.is_some() {
+            ir_sig.params.insert(0, Type::Ptr);
+        }
         self.b.f.sig = ir_sig;
         let entry = self.b.create_block();
         self.b.seal(entry);
         self.b.switch_to(entry);
-        let declared = declared_params(sig);
+        let env = captures.map(|_| self.b.f.add_param(entry, Type::Ptr));
         let mut incoming = Vec::new();
-        for &(convention, ty) in &declared {
+        for &(convention, ty) in declared {
             let value = self
                 .param_type(convention, ty)
                 .map(|t| self.b.f.add_param(entry, t));
@@ -447,6 +466,9 @@ impl Lowerer<'_, '_> {
                 self.write_local(local, Some(value));
             }
         }
+        if let Some((env, captures)) = env.zip(captures) {
+            self.bind_captures(env, captures);
+        }
         let root = typed.typed.root;
         if let Ok(value) = self.lower_expr(root) {
             let values: Vec<ValueId> = value.into_iter().collect();
@@ -482,10 +504,27 @@ impl Lowerer<'_, '_> {
         for (value, _) in typed.typed.in_place_matches() {
             mark_root(&typed.typed, value, &mut taken);
         }
+        // A closure holds the addresses of what it captures.
+        for &local in typed.typed.closures.iter().flat_map(|c| &c.captures) {
+            taken[local as usize] = true;
+        }
         for expr in &typed.typed.exprs {
             // Elements are reached through the address of the array.
             if let ExprKind::Index { base, .. } = expr.kind {
                 mark_root(&typed.typed, base, &mut taken);
+            }
+            if let ExprKind::CallValue {
+                callee,
+                ref args,
+                spread: false,
+            } = expr.kind
+            {
+                let callee = typed.typed.expr(callee).ty;
+                for (at, &arg) in args.iter().enumerate() {
+                    if closure::changes(callee, at) {
+                        mark_root(&typed.typed, arg, &mut taken);
+                    }
+                }
             }
             let ExprKind::Call {
                 callee: mote_types::body::Callee::Function(def, _),

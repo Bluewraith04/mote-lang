@@ -53,7 +53,11 @@ fn declarations(cx: &Cx<'_>, map: &DefMap, std: bool, diags: &mut Vec<Diag>) {
             DefKind::Extend => members(cx, map, data, diags),
             DefKind::Function => signature(cx, map, data, diags),
             DefKind::Struct | DefKind::Enum => fields(cx, map, data, diags),
-            DefKind::Alias | DefKind::Const | DefKind::AssocType | DefKind::Module => {}
+            DefKind::Alias
+            | DefKind::Const
+            | DefKind::AssocType
+            | DefKind::Module
+            | DefKind::Closure => {}
         }
         if matches!(
             data.kind,
@@ -595,6 +599,7 @@ impl WellFormed<'_, '_> {
                     trait_,
                     args,
                     bindings: Vec::new(),
+                    shape: None,
                 });
                 (goal.into_iter().collect(), Code::E3120)
             }
