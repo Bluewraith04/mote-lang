@@ -1,0 +1,246 @@
+const LOW: Int = -5
+const HIGH: Int = 5
+const ZERO: UInt8 = 0
+const NEWLINE: Char = '\n'
+const YES: Bool = true
+const NAME: String = "mote"
+
+enum Colour { Red, Green, Blue }
+
+const FAVOURITE: Colour = Colour.Green
+
+struct Limits {}
+
+extend Limits {
+    pub const MAX: Int = 100
+}
+
+enum Shape { Empty, Square(Int), Rect(Int, Int) }
+
+struct Point {
+    x: Int
+    y: Int
+}
+
+fn check(passed: Bool) {
+    if !passed {
+        let zero = 0
+        let unused = 1 / zero
+    }
+}
+
+fn band(n: Int) -> Int {
+    match n {
+        ..LOW => 0,
+        LOW..0 => 1,
+        0 => 2,
+        1..=HIGH => 3,
+        Limits.MAX => 5,
+        _ => 4,
+    }
+}
+
+fn constants() {
+    check(band(-6) == 0)
+    check(band(-5) == 1)
+    check(band(0) == 2)
+    check(band(5) == 3)
+    check(band(6) == 4)
+    check(band(100) == 5)
+    let byte: UInt8 = 0
+    check(
+        match byte {
+            ZERO => true,
+            1.. => false,
+        },
+    )
+    check(
+        match '\n' {
+            NEWLINE => true,
+            _ => false,
+        },
+    )
+    check(
+        match false {
+            YES => false,
+            false => true,
+        },
+    )
+    check(
+        match Colour.Green {
+            FAVOURITE => true,
+            _ => false,
+        },
+    )
+}
+
+fn word(text: String) -> Int {
+    match text {
+        "" => 1,
+        NAME => 2,
+        "motes" | "grain of dust" => 3,
+        _ => 4,
+    }
+}
+
+fn borrowed(text: StrSlice) -> Bool {
+    match text {
+        NAME => true,
+        _ => false,
+    }
+}
+
+fn strings() {
+    check(word("") == 1)
+    check(word("mote") == 2)
+    check(word("motes") == 3)
+    check(word("grain of dust") == 3)
+    check(word("mot") == 4)
+    check(word("motf") == 4)
+    check(borrowed("mote"))
+    check(!borrowed("moth"))
+}
+
+fn ends(values: [Int; 4]) -> Int {
+    match values {
+        [0, ..] => 1,
+        [.., 0] => 2,
+        [a, .., z] if a == z => 3,
+        [_, b @ 1..=9, ..] => b,
+        [a, b, c, d] => a + b + c + d,
+    }
+}
+
+fn last<const N: USize>(values: [Int; N]) -> Int {
+    match values {
+        [.., a, b] => a * 10 + b,
+        [a] => a,
+        [..] => -1,
+    }
+}
+
+fn arrays() {
+    check(ends([0, 5, 5, 5]) == 1)
+    check(ends([5, 5, 5, 0]) == 2)
+    check(ends([7, 20, 30, 7]) == 3)
+    check(ends([7, 8, 30, 9]) == 8)
+    check(ends([10, 20, 30, 40]) == 100)
+    check(last([1, 2, 3]) == 23)
+    check(last([4]) == 4)
+    let empty: [Int; 0] = []
+    check(last(empty) == -1)
+    let pair: [Int; 2] = [1, 2]
+    let [first, second] = pair
+    check(first == 1 && second == 2)
+    let nested: [[Int; 2]; 2] = [[1, 2], [3, 4]]
+    let [[_, b], [c, _]] = nested
+    check(b == 2 && c == 3)
+}
+
+fn change(var shape: Shape) {
+    match var shape {
+        Shape.Square(var side) if side > 2 => side *= 10,
+        Shape.Square(var side) | Shape.Rect(_, var side) => side += 1,
+        Shape.Empty => shape = Shape.Square(1),
+    }
+}
+
+fn side(shape: Shape) -> Int {
+    match shape {
+        Shape.Empty => 0,
+        Shape.Square(a) => a,
+        Shape.Rect(a, b) => a * 100 + b,
+    }
+}
+
+fn in_place() {
+    var shape = Shape.Square(1)
+    change(var shape)
+    check(side(shape) == 2)
+    shape = Shape.Square(3)
+    change(var shape)
+    check(side(shape) == 30)
+    shape = Shape.Rect(3, 4)
+    change(var shape)
+    check(side(shape) == 305)
+    shape = Shape.Empty
+    change(var shape)
+    check(side(shape) == 1)
+
+    var point = Point { x: 1, y: 2 }
+    match var point {
+        Point { var x, y } => x += y,
+    }
+    check(point.x == 3 && point.y == 2)
+
+    var numbers: [Int; 3] = [1, 2, 3]
+    match var numbers {
+        [var first, .., var last] => {
+            first += last
+            last = 0
+        }
+    }
+    check(numbers[0] == 4 && numbers[1] == 2 && numbers[2] == 0)
+
+    var total = 5
+    match var total {
+        var whole => whole += 1,
+    }
+    check(total == 6)
+
+    var pair = (1, (2, 3))
+    match var pair {
+        (copied, var inner @ (_, _)) => {
+            var other = copied
+            other += 100
+            inner.0 = other
+        }
+    }
+    check(pair.0 == 1 && pair.1.0 == 101 && pair.1.1 == 3)
+}
+
+fn conditions() {
+    var shape = Shape.Square(1)
+    if var Shape.Square(var side) = shape {
+        side += 4
+    }
+    check(side(shape) == 5)
+    while var Shape.Square(var side) = shape && side < 8 {
+        side += 1
+    }
+    check(side(shape) == 8)
+
+    var count = (3, 4)
+    if var (var first, 4) = count && first > 0 {
+        first += 10
+    }
+    check(count.0 == 13 && count.1 == 4)
+}
+
+fn whole(point: Point) -> Int {
+    match point {
+        var p @ Point { x: 0, .. } => {
+            p.y += 1
+            p.y
+        }
+        p @ Point { y: 0, .. } => p.x,
+        Point { .. } => -1,
+    }
+}
+
+fn main() {
+    constants()
+    strings()
+    arrays()
+    in_place()
+    conditions()
+    check(whole(Point { x: 0, y: 6 }) == 7)
+    check(whole(Point { x: 8, y: 0 }) == 8)
+    check(whole(Point { x: 1, y: 1 }) == -1)
+
+    let Point { x, .. } = Point { x: 9, y: 0 } else {
+        return
+    }
+    check(x == 9)
+    println(1)
+}

@@ -284,7 +284,12 @@ impl Parser<'_> {
                 let m = self.start();
                 self.bump();
                 self.name();
-                self.done(m, IDENT_PAT)
+                if self.eat(AT) {
+                    self.pattern_atom();
+                    self.done(m, BIND_AT_PAT)
+                } else {
+                    self.done(m, IDENT_PAT)
+                }
             }
             IDENT if self.nth(1) == AT => {
                 let m = self.start();

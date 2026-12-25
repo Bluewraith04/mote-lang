@@ -3,6 +3,8 @@ enum Color {
     Green
 }
 
+const YES: Bool = true
+
 fn main() {
     let color = Color.Red
     match color { //~ E2045
@@ -15,5 +17,16 @@ fn main() {
     match true { //~ E2045
         true if n > 0 => {}
         false => {}
+    }
+    match true { //~ E2045
+        YES => {}
+    }
+    let flags: [Bool; 2] = [true, false]
+    match flags { //~ E2045
+        [true, _] => {}
+        [_, true] => {}
+    }
+    match "a" { //~ E2045
+        "a" => {}
     }
 }

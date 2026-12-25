@@ -182,6 +182,8 @@ pub struct ModuleData {
     pub file: mote_base::FileId,
     pub children: Vec<(Symbol, usize)>,
     pub names: FxHashMap<Symbol, Binding>,
+    /// The item whose body holds the block, for the names a block declares.
+    pub of: Option<DefId>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -201,6 +203,9 @@ pub struct DefData {
     pub assoc: Vec<(Symbol, DefId)>,
     /// The variant names of an enum.
     pub variants: Vec<Symbol>,
+    /// For an item written in a body: the item around it and its place among
+    /// those written there.
+    pub local: Option<(DefId, u32)>,
 }
 
 /// One name that an import line binds.
@@ -237,6 +242,8 @@ pub struct DefMap {
     pub generated_from: usize,
     /// What `@derive` added.
     pub derives: Vec<crate::derive::Derived>,
+    /// The blocks that declare names, each by its first item.
+    pub blocks: FxHashMap<AstId, usize>,
     /// The names that `std.prelude` gives every module.
     pub prelude_names: FxHashMap<Symbol, Entity>,
     /// The traits of `std` the compiler knows.
@@ -360,7 +367,8 @@ impl DefMap {
 
     /// A bare name as seen by a module: its own names, then the prelude.
     pub fn lookup(&self, module: usize, name: Symbol) -> Option<Binding> {
-        if let Some(&binding) = self.modules[module].names.get(&name) {
+        let mut around = self.scopes(module);
+        if let Some(&binding) = around.find_map(|at| self.modules[at].names.get(&name)) {
             return Some(binding);
         }
         let declared = self.prelude_names.get(&name).copied();
@@ -372,6 +380,38 @@ impl DefMap {
             vis: Vis::Public,
             import: None,
         })
+    }
+
+    /// A module and, for the names of a block, everything around the block up
+    /// to the module that holds it.
+    pub fn scopes(&self, module: usize) -> impl Iterator<Item = usize> {
+        std::iter::successors(Some(module), |&at| {
+            let data = &self.modules[at];
+            data.parent.filter(|_| data.of.is_some())
+        })
+    }
+
+    /// The module that `module` is written in.
+    pub fn written_in(&self, module: usize) -> usize {
+        self.scopes(module).last().unwrap_or(module)
+    }
+
+    /// The full name of a definition: its module, its type and its name. An
+    /// item written in a body takes the name of the item around it.
+    pub fn path(&self, data: &DefData) -> String {
+        if let Some((around, place)) = data.local {
+            let around = self
+                .def(around)
+                .map(|d| mote_base::stack_guard(|| self.path(d)));
+            return format!("{}.L{place}{}", around.unwrap_or_default(), data.name);
+        }
+        let owner = data.owner.and_then(|o| self.def(o));
+        let around = match owner {
+            Some(owner) if owner.local.is_some() => self.path(owner),
+            Some(owner) => format!("{}.{}", self.module_path(data.module), owner.name),
+            None => self.module_path(data.module),
+        };
+        format!("{around}.{}", data.name)
     }
 
     /// The path of a module as written from the root of its package.
@@ -513,9 +553,9 @@ impl DefMap {
         };
         let mut binding = match first.as_str() {
             "pkg" => fixed(self.modules[root].def),
-            "self" => fixed(self.modules[module].def),
+            "self" => fixed(self.modules[self.written_in(module)].def),
             "super" => {
-                let parent = self.modules[module].parent;
+                let parent = self.modules[self.written_in(module)].parent;
                 fixed(self.modules[parent.ok_or((0, PathError::NoMembers))?].def)
             }
             _ => self.lookup(module, first).ok_or((0, PathError::NotFound))?,
@@ -540,14 +580,19 @@ impl DefMap {
     pub fn traits_in_scope(&self, module: usize) -> Vec<(DefId, Option<u32>)> {
         let is_trait = |def| self.def(def).is_some_and(|d| d.kind == DefKind::Trait);
         #[allow(clippy::disallowed_methods)] // Sorted below.
-        let names = self.modules[module].names.values();
+        let names = self
+            .scopes(module)
+            .flat_map(|at| self.modules[at].names.values());
         let mut found: Vec<(DefId, Option<u32>)> = names
             .filter_map(|binding| match binding.entity {
                 Entity::Def(def) if is_trait(def) => Some((def, binding.import)),
                 _ => None,
             })
             .collect();
-        let unnamed = self.unnamed.iter().filter(|(m, ..)| *m == module);
+        let unnamed = self
+            .unnamed
+            .iter()
+            .filter(|(m, ..)| self.scopes(module).any(|at| at == *m));
         found.extend(unnamed.map(|&(_, def, import)| (def, Some(import))));
         // The traits of the prelude are in scope everywhere.
         #[allow(clippy::disallowed_methods)] // Sorted below.

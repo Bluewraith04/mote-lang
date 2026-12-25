@@ -7,7 +7,9 @@ use super::Checker;
 use super::method::Member;
 use crate::constexpr::fit;
 use crate::defs::{Entity, PathError, nearest};
-use crate::generics::{Generics, default_at, generics_of, headers_unify, is_specialised};
+use crate::generics::{
+    Generics, default_at, generics_of, headers_unify, is_specialised, outer_arguments,
+};
 use crate::infer::VarKind;
 use crate::lower::TypeScope;
 use crate::sig::FnSig;
@@ -121,14 +123,12 @@ impl Checker<'_, '_> {
         span: Span,
         name: Symbol,
     ) -> Vec<Ty> {
-        let args: Vec<Ty> = generics
-            .params
-            .iter()
-            .map(|_| self.table.fresh(VarKind::Any))
-            .collect();
+        let args = self.open_arguments(generics);
         if written.is_empty() {
             return args;
         }
+        // A local item is named inside the items whose parameters it takes on.
+        let from = from.max(generics.outer_at + generics.outer);
         let own = &generics.params[from..];
         let required = own.iter().filter(|p| p.default.is_none()).count();
         if written.len() > own.len() || written.len() < required {
@@ -149,6 +149,18 @@ impl Checker<'_, '_> {
             }
         }
         args
+    }
+
+    /// Arguments to infer. The parameters of the items around a local one
+    /// stand for themselves.
+    fn open_arguments(&mut self, generics: &Generics) -> Vec<Ty> {
+        let outer = outer_arguments(generics, &self.generics.params);
+        (0..generics.params.len())
+            .map(|at| match at.checked_sub(generics.outer_at) {
+                Some(of) if of < outer.len() => outer[of],
+                _ => self.table.fresh(VarKind::Any),
+            })
+            .collect()
     }
 
     /// The arguments of the struct or enum a path names, or a variant of.
@@ -183,12 +195,10 @@ impl Checker<'_, '_> {
                 if matches!(self.kind_of(def), Some(DefKind::Struct | DefKind::Enum)) =>
             {
                 let generics = generics_of(self.cx, def);
-                let args: Vec<Ty> = (0..generics.params.len())
-                    .map(|at| match written.own.get(at) {
-                        Some(&given) => given,
-                        None => self.table.fresh(VarKind::Any),
-                    })
-                    .collect();
+                let mut args = self.open_arguments(&generics);
+                for (arg, &given) in args.iter_mut().skip(generics.outer).zip(&written.own) {
+                    *arg = given;
+                }
                 Some(Checker::adt_type(def, &args))
             }
             _ => None,
@@ -387,22 +397,26 @@ impl Checker<'_, '_> {
         self.used.extend(&alias.imports);
         let generics = generics_of(self.cx, def);
         let given = written.own.len();
-        let total = generics.params.len();
-        let required = generics
-            .params
-            .iter()
-            .filter(|p| p.default.is_none())
-            .count();
+        let own = &generics.params[generics.outer..];
+        let (total, takes_up_to) = (generics.params.len(), own.len());
+        let required = own.iter().filter(|p| p.default.is_none()).count();
         let mut args = std::mem::take(&mut written.own);
-        if given != 0 && (given < required || given > total) {
-            let takes = if given > total { total } else { required };
+        if given != 0 && (given < required || given > takes_up_to) {
+            let takes = if given > takes_up_to {
+                takes_up_to
+            } else {
+                required
+            };
             let name = self.name_of_def(def);
             self.wrong_arguments(span, name.as_str(), takes, given);
             args.clear();
         }
         // Arguments that are not written are inferred from the value.
         if args.is_empty() {
-            args = (0..total).map(|_| self.table.fresh(VarKind::Any)).collect();
+            args = self.open_arguments(&generics);
+        } else {
+            let outer = outer_arguments(&generics, &self.generics.params);
+            args = outer.into_iter().chain(args).collect();
         }
         for at in args.len()..total {
             let default = default_at(self.cx, def, at).substitute(&args);
@@ -411,7 +425,8 @@ impl Checker<'_, '_> {
         self.register(def, &args, span);
         match alias.ty.substitute(&args) {
             Ty::Adt(adt, of) => {
-                written.own = of.as_slice().to_vec();
+                let outer = generics_of(self.cx, adt).outer;
+                written.own = of.as_slice()[outer..].to_vec();
                 Entity::Def(adt)
             }
             Ty::Error => Entity::Error,

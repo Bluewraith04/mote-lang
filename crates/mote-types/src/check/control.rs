@@ -1,6 +1,7 @@
 //! Blocks, statements, branches and loops.
 
 use mote_base::{Code, Span, Symbol, intern};
+use mote_db::syntax::body_items;
 use mote_syntax::ast::{self, AstNode, HasLoopBody};
 use mote_syntax::{SyntaxElement, SyntaxKind};
 
@@ -39,6 +40,7 @@ impl Checker<'_, '_> {
         self.diags.extend(attributes(self.file, block));
         let scope = self.scope.len();
         let imports = self.block_imports.len();
+        let module = self.module;
         self.block_items(block);
 
         let written: Vec<ast::Stmt> = block
@@ -123,6 +125,7 @@ impl Checker<'_, '_> {
             }
         }
         self.scope.truncate(scope);
+        self.module = module;
         let ty = match tail {
             _ if diverged => Ty::Never,
             Some(tail) => self.ty_of(tail),
@@ -131,8 +134,34 @@ impl Checker<'_, '_> {
         self.push(ty, span, ExprKind::Block { stmts, tail })
     }
 
-    /// Items written in a block: imports are seen by the whole block.
+    /// The namespace of a block that declares items.
+    fn block_module(&self, block: &ast::Block) -> Option<usize> {
+        let first = block.statements().find(|s| {
+            !matches!(
+                s,
+                ast::Stmt::LetStmt(_)
+                    | ast::Stmt::ExprStmt(_)
+                    | ast::Stmt::EmptyStmt(_)
+                    | ast::Stmt::ImportItem(_)
+            )
+        })?;
+        let root = block.syntax().ancestors().last()?;
+        let items = body_items(self.cx, self.map.def(self.def)?.ast, &root);
+        let (_, entry) = items.iter().find(|(n, _)| n == first.syntax())?;
+        self.map.blocks.get(&entry.id).copied()
+    }
+
+    /// Items written in a block: items and imports are seen by the whole
+    /// block.
     fn block_items(&mut self, block: &ast::Block) {
+        if let Some(module) = self.block_module(block) {
+            self.module = module;
+            let names = &self.map.modules[module].names;
+            #[allow(clippy::disallowed_methods)] // Each name is pushed once.
+            let declared = names.iter().map(|(&n, &b)| (n, Entry::Declared(b)));
+            self.scope.extend(declared);
+            return;
+        }
         for statement in block.statements() {
             let node = statement.syntax().clone();
             match statement {
@@ -232,8 +261,8 @@ impl Checker<'_, '_> {
         let mut entity = match first.as_str() {
             "std" => Entity::Module(self.map.modules[self.map.std_root].def),
             "pkg" => Entity::Module(self.map.modules[0].def),
-            "self" => Entity::Module(self.map.modules[self.module].def),
-            "super" => match self.map.modules[self.module].parent {
+            "self" => Entity::Module(self.map.modules[self.map.written_in(self.module)].def),
+            "super" => match self.map.modules[self.map.written_in(self.module)].parent {
                 Some(parent) => Entity::Module(self.map.modules[parent].def),
                 None => {
                     self.report(
@@ -376,10 +405,18 @@ impl Checker<'_, '_> {
                     let (Some(value), Some(pattern)) = (value, condition.pat()) else {
                         continue;
                     };
+                    let in_place = condition.var_token().is_some();
+                    if in_place {
+                        self.in_place(value, "`var` in a condition");
+                    }
                     let ty = self.ty_of(value);
                     let (pat, bindings) = self.pattern(&pattern, ty, false);
                     self.bind(bindings);
-                    conditions.push(Condition::Let { pat, value });
+                    conditions.push(Condition::Let {
+                        pat,
+                        value,
+                        in_place,
+                    });
                 }
                 other => {
                     let id = self.expr(&other, Some(Ty::Bool));
@@ -471,15 +508,8 @@ impl Checker<'_, '_> {
             .syntax()
             .children_with_tokens()
             .any(|e| e.kind() == SyntaxKind::KW_VAR);
-        if in_place && self.place(scrutinee) != super::ops::Place::Mutable {
-            let at = self.body.expr(scrutinee).span;
-            self.report(
-                Code::E2033,
-                at,
-                "`match var` needs a value that can change",
-                "`var` goes on a `var` binding, a `var` parameter or a field of one.",
-                "declare the variable with `var`",
-            );
+        if in_place {
+            self.in_place(scrutinee, "`match var`");
         }
         let ty = self.ty_of(scrutinee);
         let mut join = Join::new(expected);
@@ -513,6 +543,20 @@ impl Checker<'_, '_> {
             arms,
         };
         self.push(ty, span, kind)
+    }
+
+    /// Checks that `value` can be matched in place by the form `written`.
+    fn in_place(&mut self, value: ExprId, written: &str) {
+        if self.place(value) != super::ops::Place::Mutable {
+            let at = self.body.expr(value).span;
+            self.report(
+                Code::E2033,
+                at,
+                format!("{written} needs a value that can change"),
+                "`var` goes on a `var` binding, a `var` parameter or a field of one.",
+                "declare the variable with `var`",
+            );
+        }
     }
 
     /// Checks a loop body with the loop open to `break` and `continue`.
@@ -798,6 +842,10 @@ impl Checker<'_, '_> {
         let found = self.scope.iter().rev().find(|(n, _)| *n == name)?.1;
         match found {
             Entry::Local(_) | Entry::Constant(_) => None,
+            Entry::Declared(binding) => {
+                self.used.extend(binding.import);
+                Some(binding.entity)
+            }
             Entry::Entity(entity, import) => {
                 if let Some(import) = import {
                     self.block_imports[import].used = true;

@@ -241,7 +241,12 @@ pub enum ExprKind {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Condition {
     Test(ExprId),
-    Let { pat: PatId, value: ExprId },
+    Let {
+        pat: PatId,
+        value: ExprId,
+        /// `var` bindings name the storage of the value.
+        in_place: bool,
+    },
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -298,6 +303,13 @@ pub enum PatKind {
         adt: DefId,
         variant: u32,
         fields: Vec<PatId>,
+    },
+    /// Elements of a fixed array from its start and, after `..`, from its end.
+    /// `suffix` is empty without `rest`.
+    Array {
+        prefix: Vec<PatId>,
+        rest: bool,
+        suffix: Vec<PatId>,
     },
     Or(Vec<PatId>),
 }
@@ -368,6 +380,29 @@ impl TypedBody {
 }
 
 impl TypedBody {
+    /// Each value matched in place, with a pattern matched against it.
+    pub fn in_place_matches(&self) -> impl Iterator<Item = (ExprId, PatId)> {
+        self.exprs.iter().flat_map(|expr| match &expr.kind {
+            ExprKind::Match {
+                scrutinee,
+                in_place: true,
+                arms,
+            } => arms.iter().map(|arm| (*scrutinee, arm.pat)).collect(),
+            ExprKind::If { conditions, .. } | ExprKind::While { conditions, .. } => conditions
+                .iter()
+                .filter_map(|condition| match *condition {
+                    Condition::Let {
+                        pat,
+                        value,
+                        in_place: true,
+                    } => Some((value, pat)),
+                    _ => None,
+                })
+                .collect(),
+            _ => Vec::new(),
+        })
+    }
+
     /// For a condition that is `@in_comptime()` or its negation, whether the
     /// first branch is the one the interpreter runs.
     pub fn mode_test(&self, conditions: &[Condition]) -> Option<bool> {

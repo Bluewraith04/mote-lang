@@ -1,0 +1,38 @@
+TITLE
+    field default is not a constant expression
+
+RULE
+    A field default is computed while the program is compiled.
+
+WHY
+    Every value built without the field gets the same default.
+
+WRONG
+        fn printed() -> Int {
+            println(1)
+            2
+        }
+
+        struct Options {
+            width: Int = printed()
+        }
+
+        fn main() {}
+
+RIGHT
+        fn computed() -> Int {
+            2
+        }
+
+        struct Options {
+            width: Int = computed()
+        }
+
+        fn main() {}
+
+FIXES
+    1. Remove the default and set the field where the value is built.
+    2. Compute the default from constants and functions that only compute.
+
+SEE ALSO
+    E6040

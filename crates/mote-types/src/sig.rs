@@ -13,7 +13,7 @@ use crate::config::build_config;
 use crate::defs::{DefData, DefMap, Vis, def_map};
 use crate::generics::{Generics, generics_of};
 use crate::lower::TypeScope;
-use crate::report::{attributes, error, first_token, node_span, unsupported};
+use crate::report::{attributes, error, first_token, node_span};
 use crate::ty::{DefId, IntTy, Ty};
 use crate::when;
 
@@ -69,6 +69,7 @@ pub struct FieldSig {
     pub name: Symbol,
     pub ty: Ty,
     pub vis: Vis,
+    pub has_default: bool,
 }
 
 /// A struct, or one variant of an enum.
@@ -158,6 +159,7 @@ impl StableHash for AdtSig {
                 f.name.stable_hash(hasher);
                 f.ty.stable_hash(hasher);
                 hasher.write_u8(f.vis as u8);
+                f.has_default.stable_hash(hasher);
             }
         }
     }
@@ -559,15 +561,12 @@ fn named_fields(
             scope.diags.push(duplicate(name, span, "type"));
             continue;
         }
-        if let Some(default) = field.default() {
-            let span = node_span(file, default.syntax());
-            scope.diags.push(unsupported(span, "field defaults"));
-        }
         let vis = if inherit { outer } else { visibility(&field) };
         out.push(FieldSig {
             name,
             ty: stored(scope, field.ty(), vis.min(outer)),
             vis,
+            has_default: field.default().is_some(),
         });
     }
     out
@@ -591,6 +590,7 @@ fn structure(scope: &mut TypeScope<'_, '_>, data: &DefData, s: &ast::StructItem)
                 name: intern(&at.to_string()),
                 ty: stored(scope, field.ty(), vis.min(data.vis)),
                 vis,
+                has_default: false,
             }
         });
         (Shape::Tuple, fields.collect())
@@ -632,6 +632,7 @@ fn enumeration(scope: &mut TypeScope<'_, '_>, data: &DefData, e: &ast::EnumItem)
                     name: intern(&at.to_string()),
                     ty: stored(scope, Some(ty), data.vis),
                     vis: data.vis,
+                    has_default: false,
                 });
                 (Shape::Tuple, fields.collect())
             }

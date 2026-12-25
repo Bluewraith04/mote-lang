@@ -1,6 +1,9 @@
+const HALF: Float = 0.5
+
 fn main() {
     match 1.5 {
         1.5 => {} //~ E2047
+        HALF => {} //~ E2047
         _ => {}
     }
 }

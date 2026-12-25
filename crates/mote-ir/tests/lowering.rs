@@ -89,17 +89,15 @@ fn string_literals_become_globals() {
 }
 
 #[test]
-fn string_patterns_are_refused() {
+fn string_patterns_compare_bytes() {
     let package = Package::new(
         "fn f(s: StrSlice) -> Int {\n    match s {\n        \"a\" => 1\n        _ => 2\n    }\n}",
     );
-    let errors = package.errors();
-    let lowering = package.lowering_codes(WIDE);
-    assert!(
-        errors.contains(&"E8775".to_string()) || lowering.contains(&"E8775".to_string()),
-        "checker {errors:?}, lowering {lowering:?}"
-    );
-    assert!(package.l0("pkg.f", WIDE).is_none());
+    assert_eq!(package.errors(), Vec::<String>::new());
+    assert_eq!(package.lowering_codes(WIDE), Vec::<String>::new());
+    let module = package.l0_module(WIDE);
+    assert_eq!(module.verify(), vec![]);
+    assert!(module.get("pkg.f").is_some());
 }
 
 #[test]

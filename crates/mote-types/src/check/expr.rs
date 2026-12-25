@@ -224,6 +224,10 @@ impl Checker<'_, '_> {
         if let Entry::Entity(_, Some(import)) = entry {
             self.block_imports[import].used = true;
         }
+        if let Entry::Declared(binding) = entry {
+            self.used.extend(binding.import);
+            return Some(Entry::Entity(binding.entity, None));
+        }
         Some(entry)
     }
 
@@ -239,7 +243,7 @@ impl Checker<'_, '_> {
         let (name, at) = name_ref(self.file, &name)?;
         match self.scoped(name, at)? {
             Entry::Local(local) => Some(local),
-            Entry::Entity(..) | Entry::Constant(_) => None,
+            Entry::Entity(..) | Entry::Declared(_) | Entry::Constant(_) => None,
         }
     }
 
@@ -327,7 +331,7 @@ impl Checker<'_, '_> {
     ) -> Option<Entity> {
         if let Some(entry) = self.scoped(name, name_span) {
             return match entry {
-                Entry::Local(_) | Entry::Constant(_) => None,
+                Entry::Local(_) | Entry::Constant(_) | Entry::Declared(_) => None,
                 Entry::Entity(entity, _) => Some(entity),
             };
         }
@@ -347,7 +351,7 @@ impl Checker<'_, '_> {
                 Entity::Error
             }
             "pkg" => Entity::Module(self.map.modules[0].def),
-            "super" => match self.map.modules[self.module].parent {
+            "super" => match self.map.modules[self.map.written_in(self.module)].parent {
                 Some(parent) => Entity::Module(self.map.modules[parent].def),
                 None => {
                     self.report(
@@ -986,7 +990,7 @@ impl Checker<'_, '_> {
             .fields
             .iter()
             .enumerate()
-            .filter(|(at, _)| !fields.iter().any(|&(f, _)| f == *at as u32))
+            .filter(|(at, f)| !f.has_default && !fields.iter().any(|&(g, _)| g == *at as u32))
             .map(|(_, f)| f.name.as_str())
             .collect();
         let enum_base = base.is_some() && self.kind_of(def) == Some(DefKind::Enum);

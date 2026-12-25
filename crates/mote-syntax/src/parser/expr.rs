@@ -646,13 +646,17 @@ impl Parser<'_> {
         self.done(m, IF_EXPR)
     }
 
-    /// Whether a `let` operand appears before the body.
+    /// Whether a `let` or `var` operand appears before the body.
     fn has_let(&self) -> bool {
         let start = self.position();
         let mut depth = 0i32;
         for index in start..start + PROBE_TOKENS {
             match self.kind_at(index) {
                 KW_LET if depth == 0 => return true,
+                // The `var` of a `match var` operand is no operand of its own.
+                KW_VAR if depth == 0 && (index == start || self.kind_at(index - 1) != KW_MATCH) => {
+                    return true;
+                }
                 L_PAREN | L_BRACKET => depth += 1,
                 R_PAREN | R_BRACKET => depth -= 1,
                 L_BRACE | EOF => return false,
@@ -667,9 +671,15 @@ impl Parser<'_> {
         if self.has_let() {
             let chain = self.start();
             loop {
-                if self.at(KW_LET) {
+                if self.at(KW_LET) || self.at(KW_VAR) {
                     let atom = self.start();
+                    let written_let = self.at(KW_LET);
                     self.bump();
+                    // `let var` is not a form of a condition.
+                    if written_let && self.at(KW_VAR) {
+                        self.error(Code::E0100);
+                        self.bump();
+                    }
                     self.pattern();
                     self.expect(EQ);
                     self.expr_bp(COMPARE);

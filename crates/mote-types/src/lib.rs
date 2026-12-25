@@ -50,7 +50,7 @@ pub use traits::Predicate;
 pub use ty::{DefId, Ty, TyList};
 pub use typecheck::{CheckedBody, InstanceBody, defaults_of, instance_body, typecheck_body};
 
-use comptime::{ComptimeDiagnostics, ConstDiagnostics};
+use comptime::{ComptimeDiagnostics, ConstDiagnostics, DefaultDiagnostics};
 use defs::DefMapQuery;
 use package::{PackageChecks, StdChecks};
 use ty::DefKind;
@@ -70,6 +70,9 @@ pub fn check(cx: &Cx<'_>, levels: LintLevels, deny_warnings: bool) -> Report {
             DefKind::Alias => roots.push(Root::new::<AliasType>(data.def)),
             DefKind::Struct | DefKind::Enum => {
                 roots.push(Root::new::<ItemSignature>(data.def));
+                if !map.is_std(data.module) {
+                    roots.push(Root::new::<DefaultDiagnostics>(data.def));
+                }
             }
             DefKind::Function | DefKind::Const => {
                 if data.kind == DefKind::Const

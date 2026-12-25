@@ -234,13 +234,62 @@ pub fn ast_node(cx: &Cx<'_>, id: AstId) -> Option<SyntaxNode> {
     };
     let lists = parent.children().filter(|n| is_member_list(n.kind()));
     let nested = lists.flat_map(|list| list.children());
-    let mut items = parent.children().chain(nested);
+    let items: Vec<SyntaxNode> = if key.parent.is_some() && !has_members(parent.kind()) {
+        items_in_bodies(&parent)
+    } else {
+        parent.children().chain(nested).collect()
+    };
     let mut same = 0;
-    items.find(|node| {
+    items.into_iter().find(|node| {
         let found = node.kind() == key.kind && same == key.index;
         same += u32::from(node.kind() == key.kind);
         found
     })
+}
+
+/// The items written in the bodies of `item`, in source order, without those
+/// inside them.
+fn items_in_bodies(item: &SyntaxNode) -> Vec<SyntaxNode> {
+    fn walk(node: &SyntaxNode, found: &mut Vec<SyntaxNode>) {
+        for child in node.children() {
+            if is_item(child.kind()) {
+                found.push(child);
+            } else {
+                mote_base::stack_guard(|| walk(&child, found));
+            }
+        }
+    }
+    let mut found = Vec::new();
+    walk(item, &mut found);
+    found
+}
+
+/// The items written in the bodies of the item `id`, whose node is `node`,
+/// each with its entry.
+pub fn body_items(cx: &Cx<'_>, id: AstId, node: &SyntaxNode) -> Vec<(SyntaxNode, Item)> {
+    let key = cx.lookup(id);
+    let file = key.file;
+    if has_members(node.kind()) || node.kind() != key.kind {
+        return Vec::new();
+    }
+    let mut counts = FxHashMap::default();
+    let entry = |child: SyntaxNode| {
+        let count: &mut u32 = counts.entry(child.kind()).or_default();
+        let inner = cx.intern(AstKey {
+            file,
+            parent: Some(id),
+            kind: child.kind(),
+            index: *count,
+        });
+        *count += 1;
+        let item = read_item(cx, file, inner, &child);
+        (child, item)
+    };
+    items_in_bodies(node).into_iter().map(entry).collect()
+}
+
+fn has_members(kind: SyntaxKind) -> bool {
+    matches!(kind, SyntaxKind::TRAIT_ITEM | SyntaxKind::EXTEND_ITEM)
 }
 
 fn is_item(kind: SyntaxKind) -> bool {

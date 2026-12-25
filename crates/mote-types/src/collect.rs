@@ -2,10 +2,10 @@
 
 use mote_base::{Code, FileId, Span, Symbol, intern};
 use mote_db::Cx;
-use mote_db::syntax::{AstId, Item, ast_node, item_tree, parse_file};
-use mote_syntax::SyntaxNode;
+use mote_db::syntax::{AstId, Item, ast_node, body_items, item_tree, parse_file};
 use mote_syntax::ast::Item as AstItem;
 use mote_syntax::ast::*;
+use mote_syntax::{SyntaxKind, SyntaxNode};
 use rustc_hash::FxHashMap;
 
 use crate::config::build_config;
@@ -104,6 +104,7 @@ pub fn collect(cx: &Cx<'_>) -> DefMap {
             file: module.file,
             children: Vec::new(),
             names: FxHashMap::default(),
+            of: None,
         });
         if let Some(parent) = module.parent {
             map.modules[parent].children.push((module.name, at));
@@ -123,13 +124,14 @@ pub fn collect(cx: &Cx<'_>) -> DefMap {
     for module in 0..collector.map.modules.len() {
         collector.declare_module(module);
     }
-    collector.bind_imports();
-    for at in 0..collector.imports.len() {
-        collector.resolve_import(at);
-    }
-    collector.check_duplicates();
-    collector.unnamed_traits();
+    let walked = collector.declare_blocks(0);
+    collector.imported(0);
     collector.std_names();
+    collector.extends();
+    // The methods of `extend` blocks are declared by now, and may hold items.
+    let imports = collector.imports.len();
+    collector.declare_blocks(walked);
+    collector.imported(imports);
     collector.extends();
     collector.derives();
     collector.map
@@ -266,6 +268,106 @@ impl Collector<'_, '_> {
         }
     }
 
+    /// Declares the items written in the bodies of the definitions from `from`
+    /// on, those they declare included. Returns how many have been read.
+    fn declare_blocks(&mut self, from: usize) -> usize {
+        let mut at = from;
+        while at < self.map.defs.len() {
+            self.declare_blocks_of(at);
+            at += 1;
+        }
+        at
+    }
+
+    /// Declares the items of each block of a definition, imports included, in
+    /// a namespace of the block. A block with imports only declares none.
+    fn declare_blocks_of(&mut self, at: usize) {
+        let data = &self.map.defs[at];
+        let (def, ast, outer) = (data.def, data.ast, data.module);
+        let Some(root) = ast_node(self.cx, ast) else {
+            return;
+        };
+        let items = body_items(self.cx, ast, &root);
+        let block_of = |node: &SyntaxNode| node.parent().filter(|p| p.kind() == SyntaxKind::BLOCK);
+        let mut blocks: Vec<SyntaxNode> = items
+            .iter()
+            .filter(|(node, _)| node.kind() != SyntaxKind::IMPORT_ITEM)
+            .filter_map(|(node, _)| block_of(node))
+            .collect();
+        // A block comes before the blocks inside it.
+        blocks.sort_by_key(|b| b.text_range().start);
+        blocks.dedup();
+        if blocks.is_empty() {
+            return;
+        }
+        let file = self.cx.lookup(ast).file;
+        let mut modules: Vec<usize> = Vec::new();
+        for block in &blocks {
+            let around = block
+                .ancestors()
+                .skip(1)
+                .find_map(|a| blocks.iter().position(|b| *b == a));
+            let parent = around.map_or(outer, |at| modules[at]);
+            let name = intern("block");
+            let module_def = self.def_id(def, DefKind::Module, name);
+            let module = self.map.modules.len();
+            self.map.module_index.insert(module_def, module);
+            self.map.modules.push(ModuleData {
+                def: module_def,
+                parent: Some(parent),
+                file,
+                children: Vec::new(),
+                names: FxHashMap::default(),
+                of: Some(def),
+            });
+            modules.push(module);
+        }
+        let mut place = 0;
+        for (node, entry) in &items {
+            let Some(block) = block_of(node) else {
+                continue;
+            };
+            let Some(nth) = blocks.iter().position(|b| *b == block) else {
+                continue;
+            };
+            let module = modules[nth];
+            if node.kind() != SyntaxKind::IMPORT_ITEM {
+                self.map.blocks.entry(entry.id).or_insert(module);
+            }
+            let Some(item) = AstItem::cast(node.clone()) else {
+                continue;
+            };
+            // `@when` on anything around the item removes it too.
+            let around = block.ancestors();
+            let kept = around
+                .into_iter()
+                .all(|a| when::exists(build_config(self.cx), file, &a));
+            if !kept || !self.admits(file, node) {
+                continue;
+            }
+            let declared = self.map.defs.len();
+            self.declare_item(module, file, item, entry);
+            if node.kind() != SyntaxKind::IMPORT_ITEM {
+                for data in &mut self.map.defs[declared..] {
+                    if data.owner.is_none() {
+                        data.local = Some((def, place));
+                    }
+                }
+                place += 1;
+            }
+        }
+    }
+
+    /// Binds and resolves the imports from `from` on.
+    fn imported(&mut self, from: usize) {
+        self.bind_imports(from);
+        for at in from..self.imports.len() {
+            self.resolve_import(at);
+        }
+        self.check_duplicates(from);
+        self.unnamed_traits(from);
+    }
+
     fn declare_item(&mut self, module: usize, file: FileId, item: AstItem, entry: &Item) {
         let not_supported = |this: &mut Self, node: &dyn Fn() -> Option<(Symbol, Span)>, what| {
             let span = node_span(file, item.syntax());
@@ -386,6 +488,7 @@ impl Collector<'_, '_> {
             methods: Vec::new(),
             assoc: Vec::new(),
             variants: variants.to_vec(),
+            local: None,
         });
         self.declare(module, name, span, Entity::Def(def), vis);
     }
@@ -517,6 +620,7 @@ impl Collector<'_, '_> {
             methods: Vec::new(),
             assoc: Vec::new(),
             variants: Vec::new(),
+            local: None,
         });
     }
 
@@ -563,8 +667,8 @@ impl Collector<'_, '_> {
     }
 
     /// The traits imported as `_`.
-    fn unnamed_traits(&mut self) {
-        for at in 0..self.imports.len() {
+    fn unnamed_traits(&mut self, from: usize) {
+        for at in from..self.imports.len() {
             let data = self.imports[at].data;
             if !self.imports[at].anonymous {
                 continue;
@@ -629,8 +733,8 @@ impl Collector<'_, '_> {
     }
 
     /// Gives every import its name, so that paths can go through it.
-    fn bind_imports(&mut self) {
-        for at in 0..self.imports.len() {
+    fn bind_imports(&mut self, from: usize) {
+        for at in from..self.imports.len() {
             let ImportData {
                 module, name, vis, ..
             } = self.imports[at].data;
@@ -669,11 +773,11 @@ impl Collector<'_, '_> {
                 Some(_) => {}
             }
         }
-        self.states = vec![State::NotStarted; self.imports.len()];
+        self.states.resize(self.imports.len(), State::NotStarted);
     }
 
-    fn check_duplicates(&mut self) {
-        for at in 0..self.imports.len() {
+    fn check_duplicates(&mut self, from: usize) {
+        for at in from..self.imports.len() {
             let data = self.imports[at].data;
             let Some(first) = self.map.modules[data.module]
                 .names
@@ -1127,6 +1231,7 @@ impl Collector<'_, '_> {
             methods: Vec::new(),
             assoc: Vec::new(),
             variants: Vec::new(),
+            local: None,
         });
         self.members(module, file, def, Vis::Private, listed, members);
         def
@@ -1154,7 +1259,7 @@ impl Collector<'_, '_> {
 
     fn generated_module(&mut self, of: usize) -> usize {
         let data = &self.map.modules[of];
-        let (def, file, mut names) = (data.def, data.file, data.names.clone());
+        let (def, file, outer, mut names) = (data.def, data.file, data.of, data.names.clone());
         let root = Binding {
             entity: Entity::Module(self.map.modules[self.map.std_root].def),
             vis: Vis::Private,
@@ -1167,6 +1272,7 @@ impl Collector<'_, '_> {
             file,
             children: Vec::new(),
             names,
+            of: outer,
         });
         self.map.modules.len() - 1
     }

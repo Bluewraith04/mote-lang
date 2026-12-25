@@ -25,6 +25,12 @@ enum Ctor {
     String(Arc<str>),
     /// Integers or characters, both ends included, ordered as unsigned.
     Range(u128, u128),
+    /// Arrays of `len` elements. With `split` the class stands for longer
+    /// ones too: the elements before it are at the start, the rest at the end.
+    Slice {
+        len: usize,
+        split: Option<usize>,
+    },
 }
 
 impl Ctor {
@@ -40,7 +46,86 @@ impl Ctor {
 enum Pat {
     Wild,
     Ctor(Ctor, Vec<Pat>),
-    Or(Vec<Pat>),
+    /// An array pattern, which fits every length it has room in if it has
+    /// `..` and one length if not.
+    Slice {
+        prefix: Vec<Pat>,
+        rest: bool,
+        suffix: Vec<Pat>,
+    },
+    Or(Vec<(Span, Pat)>),
+}
+
+impl Pat {
+    /// Whether an array of `len` elements fits.
+    fn takes(&self, length: usize) -> bool {
+        match self {
+            Pat::Slice {
+                prefix,
+                rest,
+                suffix,
+            } => {
+                let written = prefix.len() + suffix.len();
+                written == length || *rest && written < length
+            }
+            _ => false,
+        }
+    }
+
+    /// The elements of an array pattern at one length that fits.
+    fn elements(&self, length: usize) -> Vec<&Pat> {
+        let Pat::Slice { prefix, suffix, .. } = self else {
+            return Vec::new();
+        };
+        let middle = length - prefix.len() - suffix.len();
+        let middle = std::iter::repeat_n(&WILD, middle);
+        prefix.iter().chain(middle).chain(suffix).collect()
+    }
+}
+
+/// For each or-pattern inside `pat`, the whole pattern with that or-pattern
+/// narrowed to each of its alternatives.
+fn narrowed(pat: &Pat) -> Vec<Vec<(Span, Pat)>> {
+    fn within(parts: &[Pat], rebuild: &dyn Fn(Vec<Pat>) -> Pat) -> Vec<Vec<(Span, Pat)>> {
+        let mut groups = Vec::new();
+        for (at, part) in parts.iter().enumerate() {
+            for group in mote_base::stack_guard(|| narrowed(part)) {
+                let group = group.into_iter().map(|(span, part)| {
+                    let mut parts = parts.to_vec();
+                    parts[at] = part;
+                    (span, rebuild(parts))
+                });
+                groups.push(group.collect());
+            }
+        }
+        groups
+    }
+    match pat {
+        Pat::Wild => Vec::new(),
+        Pat::Ctor(ctor, parts) => within(parts, &|parts| Pat::Ctor(ctor.clone(), parts)),
+        Pat::Slice {
+            prefix,
+            rest,
+            suffix,
+        } => {
+            let all: Vec<Pat> = prefix.iter().chain(suffix).cloned().collect();
+            within(&all, &|mut parts| {
+                let suffix = parts.split_off(prefix.len());
+                Pat::Slice {
+                    prefix: parts,
+                    rest: *rest,
+                    suffix,
+                }
+            })
+        }
+        Pat::Or(list) => {
+            let mut groups = vec![list.clone()];
+            for (_, alternative) in list {
+                groups.extend(mote_base::stack_guard(|| narrowed(alternative)));
+            }
+            groups
+        }
+    }
 }
 
 static WILD: Pat = Pat::Wild;
@@ -82,7 +167,7 @@ fn domain(ty: Ty) -> Option<Vec<(u128, u128)>> {
 fn alternatives<'p>(head: &'p Pat, out: &mut Vec<&'p Pat>) {
     match head {
         Pat::Or(list) => {
-            for pat in list {
+            for (_, pat) in list {
                 mote_base::stack_guard(|| alternatives(pat, out));
             }
         }
@@ -124,7 +209,20 @@ impl Matrix<'_, '_> {
                 let fields = fields.iter().map(|&f| self.lower(f)).collect();
                 Pat::Ctor(Ctor::Variant(*variant), fields)
             }
-            PatKind::Or(list) => Pat::Or(list.iter().map(|&p| self.lower(p)).collect()),
+            PatKind::Array {
+                prefix,
+                rest,
+                suffix,
+            } => Pat::Slice {
+                prefix: prefix.iter().map(|&p| self.lower(p)).collect(),
+                rest: *rest,
+                suffix: suffix.iter().map(|&p| self.lower(p)).collect(),
+            },
+            PatKind::Or(list) => Pat::Or(
+                list.iter()
+                    .map(|&p| (self.body.pat(p).span, self.lower(p)))
+                    .collect(),
+            ),
         })
     }
 
@@ -154,6 +252,10 @@ impl Matrix<'_, '_> {
 
     /// The types of the parts of a value built by `ctor`.
     fn parts(&self, ctor: &Ctor, ty: Ty) -> Vec<Ty> {
+        if let Ctor::Slice { len, .. } = ctor {
+            let element = self.array(ty).map_or(Ty::Error, |(element, _)| element);
+            return vec![element; *len];
+        }
         let (Ctor::Variant(variant), Ty::Adt(def, args)) = (ctor, ty) else {
             return Vec::new();
         };
@@ -187,8 +289,56 @@ impl Matrix<'_, '_> {
         ranges
     }
 
+    /// The element type and length of a fixed array.
+    fn array(&self, ty: Ty) -> Option<(Ty, Ty)> {
+        match ty {
+            Ty::Adt(def, args) if Some(def) == self.map.array_def() => match *args.as_slice() {
+                [element, length] => Some((element, length)),
+                _ => None,
+            },
+            _ => None,
+        }
+    }
+
+    /// The classes of array lengths that the patterns of a column tell apart.
+    fn lengths(length: Ty, heads: &[&Pat]) -> Vec<Ctor> {
+        let (mut front, mut back, mut exact) = (0, 0, None::<usize>);
+        for head in heads {
+            if let Pat::Slice {
+                prefix,
+                rest,
+                suffix,
+            } = head
+            {
+                if *rest {
+                    front = front.max(prefix.len());
+                    back = back.max(suffix.len());
+                } else {
+                    exact = exact.max(Some(prefix.len()));
+                }
+            }
+        }
+        let open = (front + back).max(exact.map_or(0, |longest| longest + 1));
+        let class = |len, split| Ctor::Slice { len, split };
+        if let Ty::Len(count, _) = length {
+            let count = usize::try_from(count).unwrap_or(usize::MAX);
+            return vec![if count <= open {
+                class(count, None)
+            } else {
+                class(open, Some(front))
+            }];
+        }
+        (0..open)
+            .map(|len| class(len, None))
+            .chain([class(open, Some(front))])
+            .collect()
+    }
+
     /// Every way to build a value of `ty`, if there are finitely many.
     fn signature(&self, ty: Ty, heads: &[&Pat]) -> Option<Vec<Ctor>> {
+        if let Some((_, length)) = self.array(ty) {
+            return Some(Self::lengths(length, heads));
+        }
         match ty {
             Ty::Bool => Some(vec![Ctor::Bool(false), Ctor::Bool(true)]),
             Ty::Null => Some(vec![Ctor::Null]),
@@ -218,6 +368,10 @@ impl Matrix<'_, '_> {
         else {
             return Ok(rows.is_empty().then(Vec::new));
         };
+        let column = widest(rows, q);
+        if column != 0 {
+            return self.swapped(rows, q, types, column);
+        }
         // Each row once for every alternative of its first pattern.
         let mut flat: Vec<(&'p Pat, &[&'p Pat])> = Vec::new();
         for row in rows {
@@ -228,8 +382,29 @@ impl Matrix<'_, '_> {
         let heads: Vec<&Pat> = flat.iter().map(|&(h, _)| h).collect();
 
         match head {
+            Pat::Slice { .. } => {
+                let mut column = heads.clone();
+                column.push(head);
+                let Some(classes) = self.signature(ty, &column) else {
+                    return Ok(None);
+                };
+                for ctor in classes {
+                    let Ctor::Slice { len, .. } = ctor else {
+                        continue;
+                    };
+                    if !head.takes(len) {
+                        continue;
+                    }
+                    let args = head.elements(len);
+                    let found = self.specialized(&flat, ctor, &args, rest, ty, types_rest)?;
+                    if found.is_some() {
+                        return Ok(found);
+                    }
+                }
+                Ok(None)
+            }
             Pat::Or(list) => {
-                for pat in list {
+                for (_, pat) in list {
                     let mut q = vec![pat];
                     q.extend_from_slice(rest);
                     let found = mote_base::stack_guard(|| self.useful(rows, &q, types))?;
@@ -255,9 +430,11 @@ impl Matrix<'_, '_> {
             Pat::Wild => {
                 let signature = self.signature(ty, &heads);
                 let present = |ctor: &Ctor| {
-                    heads
-                        .iter()
-                        .any(|h| matches!(h, Pat::Ctor(c, _) if c.covers(ctor)))
+                    heads.iter().any(|h| match (h, ctor) {
+                        (Pat::Ctor(c, _), _) => c.covers(ctor),
+                        (_, Ctor::Slice { len, .. }) => h.takes(*len),
+                        _ => false,
+                    })
                 };
                 if let Some(signature) = &signature
                     && signature.iter().all(present)
@@ -296,6 +473,27 @@ impl Matrix<'_, '_> {
         }
     }
 
+    /// `useful` with `column` moved to the front.
+    fn swapped<'p>(
+        &mut self,
+        rows: &Rows<'p>,
+        q: &[&'p Pat],
+        types: &[Ty],
+        column: usize,
+    ) -> Result<Option<Vec<Pat>>, TooLarge> {
+        let mut rows = rows.clone();
+        rows.iter_mut().for_each(|row| row.swap(0, column));
+        let mut q = q.to_vec();
+        q.swap(0, column);
+        let mut types = types.to_vec();
+        types.swap(0, column);
+        let found = mote_base::stack_guard(|| self.useful(&rows, &q, &types))?;
+        Ok(found.map(|mut witness| {
+            witness.swap(0, column);
+            witness
+        }))
+    }
+
     /// Usefulness among the values built by one constructor.
     fn specialized<'p>(
         &mut self,
@@ -314,6 +512,9 @@ impl Matrix<'_, '_> {
             let mut row: Vec<&'p Pat> = match head {
                 Pat::Wild => vec![&WILD; arity],
                 Pat::Ctor(c, parts) if c.covers(&ctor) => parts.iter().collect(),
+                Pat::Slice { .. } if matches!(ctor, Ctor::Slice { len, .. } if head.takes(len)) => {
+                    head.elements(arity)
+                }
                 _ => continue,
             };
             row.extend_from_slice(tail);
@@ -350,9 +551,19 @@ impl Matrix<'_, '_> {
             Pat::Wild => "_".into(),
             Pat::Or(list) => list
                 .iter()
-                .map(|p| self.show(p, ty))
+                .map(|(_, p)| self.show(p, ty))
                 .collect::<Vec<_>>()
                 .join(" | "),
+            // A witness is built from constructors.
+            Pat::Slice { .. } => "_".into(),
+            Pat::Ctor(Ctor::Slice { split, .. }, parts) => {
+                let element = self.array(ty).map_or(Ty::Error, |(element, _)| element);
+                let mut parts: Vec<String> = parts.iter().map(|p| self.show(p, element)).collect();
+                if let Some(split) = split {
+                    parts.insert(*split, "..".into());
+                }
+                format!("[{}]", parts.join(", "))
+            }
             Pat::Ctor(Ctor::Bool(value), _) => value.to_string(),
             Pat::Ctor(Ctor::Null, _) => "null".into(),
             Pat::Ctor(Ctor::String(value), _) => format!("{value:?}"),
@@ -435,15 +646,20 @@ impl Matrix<'_, '_> {
             let at = self.body.pat(arm.pat).span;
             if self.useful(&rows, &[pattern], &[ty])?.is_none() {
                 out.push(unreachable(at));
-            } else if let (Pat::Or(list), PatKind::Or(ids)) =
-                (pattern, &self.body.pat(arm.pat).kind)
-            {
-                let mut rows = rows;
-                for (alternative, &id) in list.iter().zip(ids) {
-                    if self.useful(&rows, &[alternative], &[ty])?.is_none() {
-                        out.push(unreachable(self.body.pat(id).span));
+            } else {
+                let mut reported: Vec<Span> = Vec::new();
+                for group in narrowed(pattern) {
+                    let mut rows = rows.clone();
+                    for (span, narrow) in &group {
+                        let inside = reported
+                            .iter()
+                            .any(|r| r.lo() <= span.lo() && span.hi() <= r.hi());
+                        if !inside && self.useful(&rows, &[narrow], &[ty])?.is_none() {
+                            out.push(unreachable(*span));
+                            reported.push(*span);
+                        }
+                        rows.push(vec![narrow]);
                     }
-                    rows.push(vec![alternative]);
                 }
             }
             if arm.guard.is_none() {
@@ -523,7 +739,7 @@ impl Matrix<'_, '_> {
                     Code::W2430,
                     self.body.pat(*pat).span,
                     "this pattern always matches",
-                    "A `let` condition tests whether a pattern matches.",
+                    "A condition with a pattern tests whether it matches.",
                     "use a `let` statement",
                 ));
             }
@@ -564,6 +780,25 @@ impl Matrix<'_, '_> {
             _ => Ok(()),
         }
     }
+}
+
+/// The column to take apart next: the first of those most rows look into,
+/// among the ones `q` leaves open. The first column stays if `q` looks into
+/// it.
+fn widest(rows: &Rows<'_>, q: &[&Pat]) -> usize {
+    if !matches!(q.first(), Some(Pat::Wild)) {
+        return 0;
+    }
+    let looked = |column: usize| {
+        rows.iter()
+            .filter(|row| !matches!(row[column], Pat::Wild))
+            .count()
+    };
+    (0..q.len())
+        .filter(|&column| matches!(q[column], Pat::Wild))
+        .map(|column| (looked(column), std::cmp::Reverse(column)))
+        .max()
+        .map_or(0, |(_, std::cmp::Reverse(column))| column)
 }
 
 fn unreachable(span: Span) -> mote_base::Diag {

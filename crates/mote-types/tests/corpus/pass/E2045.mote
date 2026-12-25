@@ -5,6 +5,9 @@ enum Color {
     Mix(Bool, Bool)
 }
 
+const YES: Bool = true
+const NO: Bool = false
+
 fn absurd(value: Never_) -> Int {
     match value {}
 }
@@ -27,5 +30,28 @@ fn main() {
     match 'a' {
         ..='\u{d7ff}' => {}
         '\u{e000}'.. => {}
+    }
+    match true {
+        YES => {}
+        NO => {}
+    }
+    let cells: [Int; 2] = [1, 2]
+    match cells {
+        [_, _] => {}
+    }
+    match cells {
+        [1, ..] => {}
+        [_, .., 2] => {}
+        [..] => {}
+    }
+    let flags: [Bool; 2] = [true, false]
+    match flags {
+        [true, _] => {}
+        [_, true] => {}
+        [false, false] => {}
+    }
+    let none: [Int; 0] = []
+    match none {
+        [] => {}
     }
 }

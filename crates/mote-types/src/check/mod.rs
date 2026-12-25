@@ -27,8 +27,9 @@ use rustc_hash::FxHashSet;
 use crate::body::{
     BinaryOp, Callee, Expr, ExprId, ExprKind, Literal, LocalId, LoopId, PatId, PatKind, TypedBody,
 };
+use crate::collect::name_of;
 use crate::comptime::ConstValue;
-use crate::defs::{DefMap, Entity};
+use crate::defs::{Binding, DefMap, Entity};
 use crate::generics::{GenericParam, Generics, generics_of};
 use crate::infer::{InferTable, VarKind};
 use crate::report::{error, node_span, warning};
@@ -48,6 +49,8 @@ enum Entry {
     Constant(usize),
     /// A block import or item; the index is into `Checker::block_imports`.
     Entity(Entity, Option<usize>),
+    /// A name of a block that declares items.
+    Declared(Binding),
 }
 
 struct BlockImport {
@@ -235,6 +238,55 @@ pub(crate) fn check_function(
     checker.finish()
 }
 
+/// Checks the field defaults of a struct. Each is an expression of its own that
+/// sees the names of the module; [`TypedBody::defaults`] has it at the position
+/// of its field.
+pub(crate) fn check_field_defaults(
+    cx: &Cx<'_>,
+    map: &DefMap,
+    def: DefId,
+    root: SyntaxNode,
+) -> Checked {
+    let data = map.def(def);
+    let signature = item_signature(cx, def);
+    let predicates = predicates_of(cx, def);
+    let mut checker = Checker::new(
+        cx,
+        map,
+        def,
+        data.map_or(0, |d| d.module),
+        data.map_or(FileId::from_u32(0), |d| cx.lookup(d.ast).file),
+        generics_of(cx, def),
+    );
+    checker.env = elaborate(cx, &predicates.list);
+    let declared = signature.as_adt().and_then(|adt| adt.variants.first());
+    let list = ast::StructItem::cast(root).and_then(|item| item.fields());
+    let (Some(declared), Some(list)) = (declared, list) else {
+        return checker.finish();
+    };
+    for field in list.fields() {
+        let Some(value) = field.default() else {
+            continue;
+        };
+        if !checker.admits(field.syntax()) {
+            continue;
+        }
+        let Some((name, _)) = name_of(checker.file, &field) else {
+            continue;
+        };
+        let Some(at) = declared.fields.iter().position(|f| f.name == name) else {
+            continue;
+        };
+        let span = checker.span(value.syntax());
+        let ty = checker.normalize(declared.fields[at].ty, span);
+        let id = checker.expr(&value, Some(ty));
+        let id = checker.coerce(id, ty, Site::Plain);
+        checker.body.root = id;
+        checker.body.defaults.push((at as u32, id));
+    }
+    checker.finish()
+}
+
 /// Checks an expression written where a type is. It sees `params` and the
 /// names of the module.
 pub(crate) fn check_constant(
@@ -249,6 +301,8 @@ pub(crate) fn check_constant(
     let generics = Arc::new(Generics {
         params: params.to_vec(),
         inherited: 0,
+        outer: 0,
+        outer_at: 0,
         self_ty,
         imports: Vec::new(),
     });

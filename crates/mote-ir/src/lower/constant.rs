@@ -4,7 +4,7 @@ use std::sync::Arc;
 
 use mote_base::{Code, Diag, Span};
 use mote_types::body::{ExprId, LoopId};
-use mote_types::comptime::{ConstValue, comptime_values, const_value, replay};
+use mote_types::comptime::{ConstValue, comptime_values, const_value, default_value, replay};
 use mote_types::reflect::type_number;
 use mote_types::ty::DefId;
 use mote_types::{Ty, TyList, adt_instance};
@@ -46,6 +46,28 @@ impl Lowerer<'_, '_> {
             Ok(value) => self.materialize(value, ty, span),
             Err(diags) => {
                 // Those of a generic constant are only known here.
+                if !args.is_empty() {
+                    replay(self.cx, diags);
+                }
+                self.failed = true;
+                Ok(None)
+            }
+        }
+    }
+
+    /// The value of a field default.
+    pub(crate) fn field_default(
+        &mut self,
+        key: (DefId, (TyList, u32)),
+        ty: Ty,
+        span: Span,
+    ) -> Result<Val, Diverged> {
+        let value = default_value(self.cx, key);
+        match &value.0 {
+            Ok(value) => self.materialize(value, ty, span),
+            Err(diags) => {
+                // Those of a generic struct are only known here.
+                let (_, (args, _)) = key;
                 if !args.is_empty() {
                     replay(self.cx, diags);
                 }

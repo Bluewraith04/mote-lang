@@ -529,6 +529,16 @@ impl Checker<'_, '_> {
                     .all(|(&pat, value)| self.destructure(pat, value, found)),
                 _ => false,
             },
+            PatKind::Array { prefix, suffix, .. } => match value {
+                ConstValue::Struct(values) if values.len() >= prefix.len() + suffix.len() => {
+                    let from_end = &values[values.len() - suffix.len()..];
+                    let front = prefix.iter().zip(values);
+                    front
+                        .chain(suffix.iter().zip(from_end))
+                        .all(|(&pat, value)| self.destructure(pat, value, found))
+                }
+                _ => false,
+            },
             _ => false,
         }
     }

@@ -10,7 +10,7 @@ use support::{
 };
 
 /// Programs that start and end.
-const PROGRAMS: [&str; 32] = [
+const PROGRAMS: [&str; 35] = [
     "comptime",
     "derive",
     "derive_shapes",
@@ -43,6 +43,9 @@ const PROGRAMS: [&str; 32] = [
     "builtin_methods",
     "main_result",
     "fault_index",
+    "patterns",
+    "declarations",
+    "local_items",
 ];
 
 /// Runs `name` on all three back ends.
@@ -615,6 +618,31 @@ fn no_reflection_data_reaches_an_output() {
 fn derives_of_unusual_declarations_give_the_same_on_all_back_ends() {
     let (jit, native, wasm) = on_all("derive_shapes");
     assert_eq!(jit.stdout, "true\n".repeat(6), "{}", jit.stderr);
+    assert_eq!(jit, native);
+    assert_eq!(jit, wasm);
+}
+
+/// Constants, strings and arrays in patterns, `match var` and `let else`.
+#[test]
+fn patterns_give_the_same_on_all_back_ends() {
+    let (jit, native, wasm) = on_all("patterns");
+    assert_eq!(jit.stdout, "1\n", "{}", jit.stderr);
+    assert_eq!(jit, native);
+    assert_eq!(jit, wasm);
+}
+
+#[test]
+fn field_defaults_give_the_same_on_all_back_ends() {
+    let (jit, native, wasm) = on_all("declarations");
+    assert_eq!(jit.stdout, "2\n", "{}", jit.stderr);
+    assert_eq!(jit, native);
+    assert_eq!(jit, wasm);
+}
+
+#[test]
+fn items_inside_blocks_give_the_same_on_all_back_ends() {
+    let (jit, native, wasm) = on_all("local_items");
+    assert_eq!(jit.stdout, "3\n", "{}", jit.stderr);
     assert_eq!(jit, native);
     assert_eq!(jit, wasm);
 }

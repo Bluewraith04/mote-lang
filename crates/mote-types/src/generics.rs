@@ -4,8 +4,8 @@ use std::sync::Arc;
 
 use mote_base::{Code, Diag, FileId, StableHash, StableHasher, Symbol};
 use mote_db::{Cx, Participant, query};
-use mote_syntax::SyntaxNode;
 use mote_syntax::ast::{self, *};
+use mote_syntax::{SyntaxKind, SyntaxNode};
 use rustc_hash::FxHashSet;
 
 use crate::collect::name_of;
@@ -50,10 +50,15 @@ impl StableHash for Written {
 /// The type parameters an item is declared with.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Generics {
-    /// Those of the `extend` block, then those of the item.
+    /// `Self` of a trait, then those of the items around a local definition,
+    /// those of the `extend` block or trait, and those of the item.
     pub params: Vec<GenericParam>,
     /// How many of `params` belong to the `extend` block.
     pub inherited: usize,
+    /// How many of `params` belong to the items around a local one.
+    pub outer: usize,
+    /// Where those start: after `Self` in a trait and its members.
+    pub outer_at: usize,
     /// The type of `Self`, inside a type or an `extend` block.
     pub self_ty: Option<Ty>,
     /// The imports the written types went through.
@@ -69,6 +74,8 @@ impl StableHash for Generics {
             param.constant.stable_hash(hasher);
         }
         hasher.write_u64(self.inherited as u64);
+        hasher.write_u64(self.outer as u64);
+        hasher.write_u64(self.outer_at as u64);
         self.self_ty.stable_hash(hasher);
         self.imports.stable_hash(hasher);
     }
@@ -235,8 +242,9 @@ impl<'db> Site<'_, 'db> {
     pub(crate) fn extend_header(
         &mut self,
         item: &ast::ExtendItem,
+        mut params: Vec<GenericParam>,
     ) -> (Vec<GenericParam>, Option<Ty>) {
-        let mut params = Vec::new();
+        let outer = params.len();
         self.declare(item.generic_params(), &mut params);
         let Some(written) = item.self_type() else {
             return (params, None);
@@ -257,7 +265,7 @@ impl<'db> Site<'_, 'db> {
         if !matches!(ty, Ty::Adt(..)) && self.map.primitive_owner(ty).is_none() {
             return (params, None);
         }
-        for (at, param) in params.iter().enumerate() {
+        for (at, param) in params.iter().enumerate().skip(outer) {
             if !mentions(ty, at as u32) {
                 self.diags.push(error(
                     Code::E3046,
@@ -464,6 +472,30 @@ pub fn symbol_arguments(generics: &Generics, args: TyList) -> TyList {
     TyList::new(&[of.as_slice(), own].concat())
 }
 
+/// The parameters that `target` takes on from the items around it, as they
+/// are numbered in `scope`, which is inside those items.
+pub(crate) fn outer_arguments(target: &Generics, scope: &[GenericParam]) -> Vec<Ty> {
+    let outer = target
+        .params
+        .iter()
+        .skip(target.outer_at)
+        .take(target.outer);
+    outer
+        .map(|p| {
+            let at = scope.iter().rposition(|q| q.name == p.name);
+            at.map_or(Ty::Error, |at| Ty::Param(at as u32))
+        })
+        .collect()
+}
+
+/// The item whose parameters a local definition takes on. A `static` is one
+/// value and takes none.
+pub(crate) fn item_around(cx: &Cx<'_>, map: &DefMap, def: DefId) -> Option<DefId> {
+    let data = map.def(def)?;
+    let around = map.modules[data.module].of?;
+    (cx.lookup(data.ast).kind != SyntaxKind::STATIC_ITEM).then_some(around)
+}
+
 /// The `extend` block around a function, if there is one.
 fn enclosing_extend(node: &SyntaxNode) -> Option<ast::ExtendItem> {
     std::iter::successors(node.parent(), SyntaxNode::parent).find_map(ast::ExtendItem::cast)
@@ -490,7 +522,24 @@ fn compute(cx: &Cx<'_>, def: DefId) -> Generics {
     };
     let mut imports = Vec::new();
     let mut diags = Vec::new();
-    let mut params = Vec::new();
+    // A local definition sees the parameters of the item around it, which
+    // follow `Self` in a trait and its members.
+    let around = item_around(cx, &map, def).map(|around| generics_of(cx, around));
+    let around = around.as_deref().map_or(&[][..], |g| {
+        imports.extend(&g.imports);
+        &g.params[..]
+    });
+    let in_trait = data.kind == DefKind::Trait
+        || data
+            .owner
+            .and_then(|o| map.def(o))
+            .is_some_and(|o| o.kind == DefKind::Trait);
+    let (outer, outer_at) = (around.len(), usize::from(in_trait));
+    let mut params = if in_trait {
+        Vec::new()
+    } else {
+        around.to_vec()
+    };
     let mut inherited = 0;
     let mut self_ty = None;
     let mut site = Site {
@@ -521,13 +570,14 @@ fn compute(cx: &Cx<'_>, def: DefId) -> Generics {
             diags: &mut unused,
             trait_member: false,
         };
-        (params, self_ty) = header.extend_header(&item);
+        (params, self_ty) = header.extend_header(&item, params);
         inherited = params.len();
     }
     if data.owner.is_some()
         && let Some(item) = enclosing_trait(&node)
     {
         params.push(self_param());
+        params.extend_from_slice(around);
         let mut unused = Vec::new();
         let mut header = Site {
             cx,
@@ -562,13 +612,14 @@ fn compute(cx: &Cx<'_>, def: DefId) -> Generics {
         DefKind::Trait => {
             if let Some(t) = ast::TraitItem::cast(node) {
                 params.push(self_param());
+                params.extend_from_slice(around);
                 site.declare(t.generic_params(), &mut params);
                 self_ty = Some(Ty::Param(0));
             }
         }
         DefKind::Extend => {
             if let Some(item) = ast::ExtendItem::cast(node) {
-                (params, self_ty) = site.extend_header(&item);
+                (params, self_ty) = site.extend_header(&item, params);
             }
         }
         DefKind::Alias => {
@@ -588,6 +639,8 @@ fn compute(cx: &Cx<'_>, def: DefId) -> Generics {
     Generics {
         params,
         inherited,
+        outer,
+        outer_at,
         self_ty,
         imports,
     }
@@ -674,9 +727,7 @@ pub fn type_name(map: &DefMap, ty: Ty) -> String {
     let Some(data) = map.def(def) else {
         mote_base::ice!("the name of a type that does not exist was asked for");
     };
-    let mut name = map.module_path(data.module);
-    name.push('.');
-    name.push_str(data.name.as_str());
+    let mut name = map.path(data);
     name.push_str(&argument_names(map, args));
     name
 }
