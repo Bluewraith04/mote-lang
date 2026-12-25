@@ -334,7 +334,8 @@ fn cancelled(render: RenderOptions) -> Rendered {
 /// generator takes.
 fn lower(cx: &Cx<'_>, s: &Settings<'_>) -> (Rendered, Option<Module>) {
     let sources = cx.sources();
-    let checked = mote_types::check(cx, s.lint_levels(), s.deny_warnings);
+    let mut checked = mote_types::check(cx, s.lint_levels(), s.deny_warnings);
+    note_instantiations(cx, &mut checked);
     let checked = merge(checked, long_lines(cx, s));
     if checked.errors > 0 {
         return (render_report(&checked, &sources, s.render), None);

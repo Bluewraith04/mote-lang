@@ -180,6 +180,25 @@ fn the_instantiation_sites_of_an_error_are_listed_outermost_first() {
 }
 
 #[test]
+fn an_error_in_an_instance_that_only_a_constant_reaches_lists_its_calls() {
+    let folder = scratch("cli-constant-instantiations");
+    let main = folder.join("main.mote");
+    let source = "fn narrow<T>() -> Int {\n    comptime if @size_of<T>() == 1 {\n        1\n    \
+                  } else {\n        @compile_error(\"wide\")\n    }\n}\n\n\
+                  fn outer<U>() -> Int {\n    narrow<U>()\n}\n\n\
+                  const N: Int = outer<Int>()\n\nfn main() {\n    let a = N\n}\n";
+    std::fs::write(&main, source).expect("the file is written");
+    let ran = mote(&["check", text(&main)], &folder.join("cache"));
+    assert_eq!(ran.status, Some(1), "{}", ran.stderr);
+    for note in [
+        "instantiated here with `U = Int64` at ",
+        "instantiated here with `T = Int64` at ",
+    ] {
+        assert!(ran.stderr.contains(note), "{}", ran.stderr);
+    }
+}
+
+#[test]
 fn a_length_that_an_instance_cannot_compute_is_reported() {
     let ran = run(
         "cli-check-length",
