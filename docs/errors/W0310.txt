@@ -1,0 +1,26 @@
+TITLE
+    line longer than the width (line-too-long, off by default)
+
+RULE
+    A line of source fits in 100 columns. The lint is off unless it is asked
+    for.
+
+WHY
+    A longer line does not show whole in a side by side view.
+
+WRONG
+    `mote check --warn line-too-long main.mote` on a file with a line of 101
+    columns or more.
+
+RIGHT
+    Break the line, or let the formatter break it. The formatter leaves a name,
+    a string and a comment as they are, however long.
+
+    `mote fmt main.mote`
+
+FIXES
+    1. Run `mote fmt`.
+    2. Split the string or the comment that makes the line long.
+
+SEE ALSO
+    W0311

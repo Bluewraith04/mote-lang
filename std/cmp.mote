@@ -1,10 +1,6 @@
 //! Equality and ordering.
 
-pub enum Ordering {
-    Less,
-    Equal,
-    Greater,
-}
+pub enum Ordering { Less, Equal, Greater }
 
 extend Ordering: Eq {
     fn eq(self, other: Ordering) -> Bool {

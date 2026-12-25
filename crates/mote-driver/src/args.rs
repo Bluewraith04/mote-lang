@@ -19,6 +19,7 @@ const COMMANDS: &[(&str, &str)] = &[
         "compile a program into an executable or a Wasm module",
     ),
     ("run", "compile a program and run it"),
+    ("fmt", "format source files"),
     ("help", "print the help of the tool or of one command"),
 ];
 
@@ -35,6 +36,8 @@ enum Scope {
     Code,
     /// `build`.
     Build,
+    /// `fmt`.
+    Fmt,
 }
 
 struct Flag {
@@ -221,7 +224,161 @@ const FLAGS: &[Flag] = &[
         Scope::Build,
         "where to write the program",
     ),
+    flag(
+        "check",
+        None,
+        None,
+        false,
+        Scope::Fmt,
+        "write nothing, and fail if a file would change",
+    ),
+    flag(
+        "diff",
+        None,
+        None,
+        false,
+        Scope::Fmt,
+        "print the changes instead of writing them",
+    ),
+    flag(
+        "stdin",
+        None,
+        None,
+        false,
+        Scope::Fmt,
+        "format standard input to standard output",
+    ),
+    flag(
+        "stdin-path",
+        None,
+        Some("FILE"),
+        false,
+        Scope::Fmt,
+        "the file that standard input holds",
+    ),
+    flag(
+        "range",
+        None,
+        Some("L:C-L:C"),
+        false,
+        Scope::Fmt,
+        "format only what covers these lines and columns",
+    ),
+    flag(
+        "force",
+        None,
+        None,
+        false,
+        Scope::Fmt,
+        "format files with parse errors, keeping what holds them",
+    ),
+    flag(
+        "fix-imports",
+        None,
+        None,
+        false,
+        Scope::Fmt,
+        "also remove imports that are written twice",
+    ),
+    flag(
+        "no-verify",
+        None,
+        None,
+        false,
+        Scope::Fmt,
+        "skip the check that only the layout changed",
+    ),
 ];
+
+/// A line and a column, both from 1.
+pub type Position = (usize, usize);
+
+/// The flags of `fmt`.
+#[derive(Clone, Debug, Default)]
+pub struct FmtFlags {
+    pub paths: Vec<PathBuf>,
+    pub check: bool,
+    pub diff: bool,
+    pub stdin: bool,
+    pub stdin_path: Option<PathBuf>,
+    pub range: Option<(Position, Position)>,
+    pub force: bool,
+    pub fix_imports: bool,
+    pub no_verify: bool,
+}
+
+fn parse_range(text: &str) -> Option<(Position, Position)> {
+    let position = |part: &str| {
+        let (line, column) = part.split_once(':')?;
+        let line = line.parse::<usize>().ok().filter(|&n| n > 0)?;
+        let column = column.parse::<usize>().ok().filter(|&n| n > 0)?;
+        Some((line, column))
+    };
+    let (start, end) = text.split_once('-')?;
+    let range = (position(start)?, position(end)?);
+    (range.0 <= range.1).then_some(range)
+}
+
+fn fmt_command(
+    args: &[String],
+    given: &[Given],
+    words: &[(usize, String)],
+    rest: &[String],
+) -> Result<FmtFlags, UsageError> {
+    let value_of = |name: &str| given.iter().find(|g| g.flag.name == name);
+    let has = |name: &str| value_of(name).is_some();
+    let paths: Vec<PathBuf> = words[1..]
+        .iter()
+        .map(|(_, word)| PathBuf::from(word))
+        .chain(rest.iter().map(PathBuf::from))
+        .collect();
+    let range = match value_of("range") {
+        None => None,
+        Some(g) => match g.value.as_deref().and_then(parse_range) {
+            Some(range) => Some(range),
+            None => return Err(bad_value(args, g, "a range is LINE:COL-LINE:COL, from 1")),
+        },
+    };
+    let conflict = |name: &str, message: &str, label: &str| {
+        Err(usage(
+            Code::E8771,
+            args,
+            value_of(name).map(|g| g.at),
+            message.to_string(),
+            label,
+        ))
+    };
+    if has("stdin") && !paths.is_empty() {
+        return conflict("stdin", "`--stdin` and a path conflict", "give one of them");
+    }
+    if has("stdin-path") && !has("stdin") {
+        return conflict(
+            "stdin-path",
+            "`--stdin-path` is given without `--stdin`",
+            "it names the file that standard input holds",
+        );
+    }
+    if range.is_some() && !has("stdin") && paths.len() != 1 {
+        return conflict(
+            "range",
+            "`--range` needs one file",
+            "name one file, or give `--stdin`",
+        );
+    }
+    Ok(FmtFlags {
+        paths,
+        check: has("check"),
+        diff: has("diff"),
+        stdin: has("stdin"),
+        stdin_path: value_of("stdin-path")
+            .and_then(|g| g.value.clone())
+            .map(PathBuf::from),
+        range,
+        force: has("force"),
+        fix_imports: has("fix-imports"),
+        no_verify: has("no-verify"),
+    })
+}
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum Format {
@@ -283,6 +440,7 @@ pub enum Command {
     Check(CompileFlags),
     Build(CompileFlags),
     Run(CompileFlags),
+    Fmt(FmtFlags),
 }
 
 #[derive(Clone, Debug)]
@@ -419,6 +577,7 @@ fn commands_of(scope: Scope) -> &'static str {
         Scope::Compile => "`check`, `build` and `run`",
         Scope::Code => "`build` and `run`",
         Scope::Build => "`build`",
+        Scope::Fmt => "`fmt`",
     }
 }
 
@@ -429,6 +588,7 @@ fn in_scope(scope: Scope, command: &str) -> bool {
         Scope::Compile => matches!(command, "check" | "build" | "run"),
         Scope::Code => matches!(command, "build" | "run"),
         Scope::Build => command == "build",
+        Scope::Fmt => command == "fmt",
     }
 }
 
@@ -689,7 +849,7 @@ pub fn parse(args: &[String]) -> Result<Invocation, UsageError> {
             args,
             None,
             "no command given".to_string(),
-            "the commands are check, build and run",
+            "the commands are check, build, run and fmt",
         ));
     };
     if command == "help" {
@@ -699,6 +859,10 @@ pub fn parse(args: &[String]) -> Result<Invocation, UsageError> {
             command: Command::Help(topic),
         });
     }
+    if command == "fmt" {
+        let command = Command::Fmt(fmt_command(args, &given, &words, &rest)?);
+        return Ok(Invocation { global, command });
+    }
     if !matches!(command.as_str(), "check" | "build" | "run") {
         let at = words[0].0;
         let mut error = usage(
@@ -706,7 +870,7 @@ pub fn parse(args: &[String]) -> Result<Invocation, UsageError> {
             args,
             Some(at),
             format!("no such command `{command}`"),
-            "this compiler has check, build and run",
+            "this compiler has check, build, run and fmt",
         );
         if let Some(near) = nearest(command, COMMANDS.iter().map(|(name, _)| *name)) {
             error = error.help(format!("a command with a similar name is `{near}`"));
@@ -875,8 +1039,9 @@ pub fn help(topic: Option<&str>) -> Result<String, String> {
             if *name == "help" {
                 out.push_str("usage: mote help [COMMAND]\n");
             } else {
-                out.push_str(&format!("usage: mote {name} [FLAGS] FILE\n\nflags:\n"));
-                for scope in [Scope::Compile, Scope::Code, Scope::Build] {
+                let files = if *name == "fmt" { "[PATH ...]" } else { "FILE" };
+                out.push_str(&format!("usage: mote {name} [FLAGS] {files}\n\nflags:\n"));
+                for scope in [Scope::Compile, Scope::Code, Scope::Build, Scope::Fmt] {
                     if in_scope(scope, name) {
                         push_flags(&mut out, scope);
                     }
@@ -909,7 +1074,7 @@ pub fn unknown_topic(topic: &str) -> UsageError {
         &args,
         Some(1),
         format!("no such command `{topic}`"),
-        "this compiler has check, build and run",
+        "this compiler has check, build, run and fmt",
     )
 }
 

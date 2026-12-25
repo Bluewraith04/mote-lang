@@ -172,7 +172,11 @@ extend USize: Display {
 
 extend Bool: Display {
     fn fmt(self, var f: Formatter) -> Result<Null, FmtError> {
-        if self { f.write("true") } else { f.write("false") }
+        if self {
+            f.write("true")
+        } else {
+            f.write("false")
+        }
     }
 }
 
@@ -262,7 +266,11 @@ extend USize: Debug {
 
 extend Bool: Debug {
     fn fmt(self, var f: Formatter) -> Result<Null, FmtError> {
-        if self { f.write("true") } else { f.write("false") }
+        if self {
+            f.write("true")
+        } else {
+            f.write("false")
+        }
     }
 }
 

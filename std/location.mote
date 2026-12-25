@@ -3,8 +3,8 @@
 /// A place in a source file. Lines and columns start at 1; columns count
 /// characters.
 pub struct Location {
-    pub file: String,
-    pub line: UInt32,
-    pub column: UInt32,
+    pub file: String
+    pub line: UInt32
+    pub column: UInt32
     pub func: String
 }

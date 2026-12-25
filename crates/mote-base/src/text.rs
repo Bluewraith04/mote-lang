@@ -131,6 +131,9 @@ fn cluster_width(cluster: &str) -> usize {
     }
 }
 
+/// The columns a line of source fits in.
+pub const LINE_WIDTH: usize = 100;
+
 /// Terminal columns taken by `text`.
 pub fn display_width(text: &str) -> usize {
     text.graphemes(true).map(cluster_width).sum()

@@ -21,7 +21,7 @@ pub enum ErrorKind {
     AddrInUse,
     Unsupported,
     OutOfMemory,
-    Other
+    Other,
 }
 
 /// A failure that can be shown: `Display` to people, `Debug` to programmers.
