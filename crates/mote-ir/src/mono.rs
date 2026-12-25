@@ -2,8 +2,8 @@
 
 use std::sync::Arc;
 
-use mote_base::FxHashSet;
-use mote_base::{Code, Diag, Span, StableHash, StableHasher};
+use mote_base::{ChainStep, Code, Diag, Note, Report, Span, StableHash, StableHasher};
+use mote_base::{FxHashMap, FxHashSet};
 use mote_db::{Cx, query};
 use mote_types::body::{Callee, ExprKind, TypedBody};
 use mote_types::callable;
@@ -11,7 +11,7 @@ use mote_types::comptime::compile_op;
 use mote_types::entry::{MainForm, main_form, main_function};
 use mote_types::sig::declaration_site;
 use mote_types::ty::DefKind;
-use mote_types::{DefId, DefMap, Ty, TyList, def_map, generics_of, instance_body};
+use mote_types::{DefId, DefMap, Ty, TyList, def_map, generics_of, instance_body, type_name};
 
 use crate::lower::instance_name;
 
@@ -165,15 +165,108 @@ query! {
     }
 }
 
+/// Gives each error in the body of an instance the calls that instantiate it,
+/// outermost first, in place of the note naming its type arguments.
+pub fn note_instantiations(cx: &Cx<'_>, report: &mut Report) {
+    let named = |note: &Note| note.text.starts_with("in the instance with ");
+    if !report.diagnostics.iter().any(|d| d.notes.iter().any(named)) {
+        return;
+    }
+    let map = def_map(cx, ());
+    let (instances, callers) = every_call(cx, &map);
+    for diag in &mut report.diagnostics {
+        let holds = |&&instance: &&Instance| {
+            !instance.1.is_empty()
+                && diag.notes.iter().any(named)
+                && instance_body(cx, instance).diags.iter().any(|found| {
+                    found.code == diag.code
+                        && found.primary.span == diag.primary.span
+                        && found.message == diag.message
+                })
+        };
+        let Some(&(mut at)) = instances.iter().find(holds) else {
+            continue;
+        };
+        let mut chain = Vec::new();
+        while let Some(&(caller, span)) = callers.get(&at) {
+            let params = &generics_of(cx, at.0).params;
+            let given: Vec<String> = params
+                .iter()
+                .zip(at.1.as_slice())
+                .map(|(param, &ty)| format!("{} = {}", param.name.as_str(), type_name(&map, ty)))
+                .collect();
+            chain.push(ChainStep {
+                span: placed(cx, &map, caller, span),
+                text: format!("instantiated here with `{}`", given.join(", ")),
+            });
+            at = caller;
+        }
+        if chain.is_empty() {
+            continue;
+        }
+        chain.reverse();
+        chain.append(&mut diag.chain);
+        diag.chain = chain;
+        diag.notes.retain(|note| !named(note));
+    }
+}
+
+/// The instances reached by any call, those only compile time runs included,
+/// and the call that first reaches each one with type arguments.
+fn every_call(cx: &Cx<'_>, map: &DefMap) -> (Vec<Instance>, FxHashMap<Instance, (Instance, Span)>) {
+    let mut found: Vec<Instance> = map
+        .defs
+        .iter()
+        .filter(|d| matches!(d.kind, DefKind::Function | DefKind::Const))
+        .filter(|d| !map.is_std(d.module) && generics_of(cx, d.def).params.is_empty())
+        .map(|d| (d.def, TyList::EMPTY))
+        .collect();
+    let mut seen: FxHashSet<Instance> = found.iter().copied().collect();
+    let mut callers = FxHashMap::default();
+    // Breadth first, so that each caller is nearer a root than what it calls.
+    let mut next = 0;
+    while next < found.len().min(MAX_SEARCH) {
+        cx.check_cancelled();
+        let caller = found[next];
+        next += 1;
+        // The body a closure is written in names what the closure calls.
+        if callable::enclosing(cx, caller.0).is_some() {
+            continue;
+        }
+        for expr in &instance_body(cx, caller).typed.exprs {
+            let ExprKind::Call {
+                callee: Callee::Function(def, args),
+                ..
+            } = expr.kind
+            else {
+                continue;
+            };
+            let callee = (def, args);
+            if args.size() <= MAX_ARGUMENT_SIZE && seen.insert(callee) {
+                found.push(callee);
+                if !args.is_empty() {
+                    callers.insert(callee, (caller, expr.span));
+                }
+            }
+        }
+    }
+    (found, callers)
+}
+
+/// A span of the body of `instance`, at its place in the file.
+fn placed(cx: &Cx<'_>, map: &DefMap, instance: Instance, span: Span) -> Span {
+    let Some((_, offset)) = declaration_site(cx, map, instance.0) else {
+        mote_base::ice!("a function that calls has no declaration");
+    };
+    Span::new(span.file, span.lo() + offset, span.hi() + offset)
+}
+
 /// Reports a chain of instances that passes a limit, at its first call.
 fn report(cx: &Cx<'_>, map: &DefMap, stack: &[Frame], callee: Instance) {
     // Where the call a frame is walking is written.
     let call = |frame: &Frame| -> Span {
         let (_, span) = frame.callees.0[frame.next - 1];
-        let Some((_, offset)) = declaration_site(cx, map, frame.instance.0) else {
-            mote_base::ice!("a function that calls has no declaration");
-        };
-        Span::new(span.file, span.lo() + offset, span.hi() + offset)
+        placed(cx, map, frame.instance, span)
     };
     let Some(first) = stack.first() else {
         mote_base::ice!("an instantiation chain without a root");
