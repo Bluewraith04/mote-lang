@@ -478,16 +478,11 @@ impl Lowerer<'_, '_> {
     fn address_taken(&mut self) -> Vec<bool> {
         let typed = self.typed();
         let mut taken = vec![false; typed.typed.locals.len()];
+        // Bindings made in place are parts of the matched value.
+        for (value, _) in typed.typed.in_place_matches() {
+            mark_root(&typed.typed, value, &mut taken);
+        }
         for expr in &typed.typed.exprs {
-            // The bindings of `match var` are parts of the matched value.
-            if let ExprKind::Match {
-                scrutinee,
-                in_place: true,
-                ..
-            } = expr.kind
-            {
-                mark_root(&typed.typed, scrutinee, &mut taken);
-            }
             // Elements are reached through the address of the array.
             if let ExprKind::Index { base, .. } = expr.kind {
                 mark_root(&typed.typed, base, &mut taken);
@@ -609,16 +604,8 @@ fn in_place_bindings(body: &mote_types::body::TypedBody) -> Vec<bool> {
         }
     }
     let mut found = vec![false; body.locals.len()];
-    for expr in &body.exprs {
-        if let ExprKind::Match {
-            in_place: true,
-            arms,
-            ..
-        } = &expr.kind
-        {
-            arms.iter().for_each(|arm| visit(body, arm.pat, &mut found));
-        }
-    }
+    body.in_place_matches()
+        .for_each(|(_, pat)| visit(body, pat, &mut found));
     found
 }
 

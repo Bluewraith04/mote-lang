@@ -2,7 +2,7 @@ TITLE
     "let" condition under "||" or "!"
 
 RULE
-    "let" conditions are joined only by "&&".
+    "let" and "var" conditions are joined only by "&&".
 
 WHY
     Under "||" or "!" the bound names might not exist in the body.

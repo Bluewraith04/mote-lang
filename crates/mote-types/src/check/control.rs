@@ -405,10 +405,18 @@ impl Checker<'_, '_> {
                     let (Some(value), Some(pattern)) = (value, condition.pat()) else {
                         continue;
                     };
+                    let in_place = condition.var_token().is_some();
+                    if in_place {
+                        self.in_place(value, "`var` in a condition");
+                    }
                     let ty = self.ty_of(value);
                     let (pat, bindings) = self.pattern(&pattern, ty, false);
                     self.bind(bindings);
-                    conditions.push(Condition::Let { pat, value });
+                    conditions.push(Condition::Let {
+                        pat,
+                        value,
+                        in_place,
+                    });
                 }
                 other => {
                     let id = self.expr(&other, Some(Ty::Bool));
@@ -500,15 +508,8 @@ impl Checker<'_, '_> {
             .syntax()
             .children_with_tokens()
             .any(|e| e.kind() == SyntaxKind::KW_VAR);
-        if in_place && self.place(scrutinee) != super::ops::Place::Mutable {
-            let at = self.body.expr(scrutinee).span;
-            self.report(
-                Code::E2033,
-                at,
-                "`match var` needs a value that can change",
-                "`var` goes on a `var` binding, a `var` parameter or a field of one.",
-                "declare the variable with `var`",
-            );
+        if in_place {
+            self.in_place(scrutinee, "`match var`");
         }
         let ty = self.ty_of(scrutinee);
         let mut join = Join::new(expected);
@@ -542,6 +543,20 @@ impl Checker<'_, '_> {
             arms,
         };
         self.push(ty, span, kind)
+    }
+
+    /// Checks that `value` can be matched in place by the form `written`.
+    fn in_place(&mut self, value: ExprId, written: &str) {
+        if self.place(value) != super::ops::Place::Mutable {
+            let at = self.body.expr(value).span;
+            self.report(
+                Code::E2033,
+                at,
+                format!("{written} needs a value that can change"),
+                "`var` goes on a `var` binding, a `var` parameter or a field of one.",
+                "declare the variable with `var`",
+            );
+        }
     }
 
     /// Checks a loop body with the loop open to `break` and `continue`.

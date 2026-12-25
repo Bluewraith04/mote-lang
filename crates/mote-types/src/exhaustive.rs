@@ -739,7 +739,7 @@ impl Matrix<'_, '_> {
                     Code::W2430,
                     self.body.pat(*pat).span,
                     "this pattern always matches",
-                    "A `let` condition tests whether a pattern matches.",
+                    "A condition with a pattern tests whether it matches.",
                     "use a `let` statement",
                 ));
             }

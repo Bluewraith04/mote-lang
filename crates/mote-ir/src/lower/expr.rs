@@ -818,9 +818,13 @@ impl Lowerer<'_, '_> {
                     self.b.seal(next);
                     self.b.switch_to(next);
                 }
-                Condition::Let { pat, value } => {
-                    let value = self.lower_expr(*value)?;
-                    self.test_pat(*pat, value, fail);
+                Condition::Let {
+                    pat,
+                    value,
+                    in_place,
+                } => {
+                    let (value, at) = self.scrutinee(*value, *in_place)?;
+                    self.test_at(*pat, value, at, fail);
                 }
             }
         }
@@ -889,6 +893,19 @@ impl Lowerer<'_, '_> {
         self.finish_join(join, param)
     }
 
+    /// The value to be matched, with its address when bindings name its storage.
+    fn scrutinee(
+        &mut self,
+        value: ExprId,
+        in_place: bool,
+    ) -> Result<(Val, Option<ValueId>), Diverged> {
+        if !in_place {
+            return Ok((self.lower_expr(value)?, None));
+        }
+        let place = self.lower_place(value)?;
+        Ok((self.read_place(&place), self.place_address(&place)))
+    }
+
     fn match_expr(
         &mut self,
         id: ExprId,
@@ -897,12 +914,7 @@ impl Lowerer<'_, '_> {
         arms: &[mote_types::body::Arm],
     ) -> Lowered {
         let ty = self.ty_of(id);
-        let (value, at) = if in_place {
-            let place = self.lower_place(scrutinee)?;
-            (self.read_place(&place), self.place_address(&place))
-        } else {
-            (self.lower_expr(scrutinee)?, None)
-        };
+        let (value, at) = self.scrutinee(scrutinee, in_place)?;
         let (join, param) = self.join_block(ty);
         for arm in arms {
             let next = self.b.create_block();

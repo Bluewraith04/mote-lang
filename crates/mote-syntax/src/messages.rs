@@ -123,7 +123,7 @@ fn text(code: Code) -> (&'static str, &'static str) {
             "capitalize the name",
         ),
         Code::E0270 => (
-            "`let` conditions are joined only by `&&`",
+            "`let` and `var` conditions are joined only by `&&`",
             "nest the `if` or use `match`",
         ),
         Code::E0271 => (

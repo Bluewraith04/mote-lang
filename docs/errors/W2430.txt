@@ -2,7 +2,7 @@ TITLE
     irrefutable pattern in a let condition
 
 RULE
-    A "let" condition tests whether a pattern matches.
+    A condition with a pattern tests whether it matches.
 
 WHY
     A pattern that always matches tests nothing.

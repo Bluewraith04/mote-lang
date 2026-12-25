@@ -16,3 +16,8 @@ extend Counter {
         self.n += 1
     }
 }
+
+fn conditions() {
+    let n = 0
+    if var 0 = n {} //~ E2033
+}

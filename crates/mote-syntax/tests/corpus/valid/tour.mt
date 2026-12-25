@@ -178,6 +178,8 @@ fn control() {
         continue outer
     }
     while let Some(x) = stack.pop() {}
+    while var Some(var x) = slot {}
+    if ready && var Some(var n) = slot && match var other { _ => true } {}
     for (k, var v) in map.iter_mut() {}
     for i in 0..n {
         break
