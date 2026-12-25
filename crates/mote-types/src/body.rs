@@ -299,6 +299,13 @@ pub enum PatKind {
         variant: u32,
         fields: Vec<PatId>,
     },
+    /// Elements of a fixed array from its start and, after `..`, from its end.
+    /// `suffix` is empty without `rest`.
+    Array {
+        prefix: Vec<PatId>,
+        rest: bool,
+        suffix: Vec<PatId>,
+    },
     Or(Vec<PatId>),
 }
 

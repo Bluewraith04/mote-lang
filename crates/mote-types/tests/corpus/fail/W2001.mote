@@ -1,3 +1,5 @@
+const ONE: Int = 1
+
 fn main() {
     match true {
         _ => {}
@@ -5,6 +7,26 @@ fn main() {
     }
     match 1 {
         1 | 1 => {} //~ W2001
+        _ => {}
+    }
+    match 1 {
+        ONE => {}
+        1 => {} //~ W2001
+        _ => {}
+    }
+    match (true, 1) {
+        (true, 1) => {}
+        (true | false, 1) => {} //~ W2001
+        _ => {}
+    }
+    match (true, 1) {
+        (true, _) => {}
+        (true | false, _) => {} //~ W2001
+    }
+    let cells: [Int; 2] = [1, 2]
+    match cells {
+        [1, ..] => {}
+        [1, 2] => {} //~ W2001
         _ => {}
     }
 }

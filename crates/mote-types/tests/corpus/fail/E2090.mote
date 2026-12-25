@@ -1,0 +1,13 @@
+fn printed() -> Int {
+    println(1)
+    2
+}
+
+struct Options {
+    width: Int = printed() //~ E2090
+}
+
+fn main() {
+    let options = Options {}
+    let _ = options.width
+}

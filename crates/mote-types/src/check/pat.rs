@@ -6,15 +6,18 @@ use mote_base::{Code, Span, Symbol};
 use mote_syntax::ast::{self, AstNode};
 use mote_syntax::{SyntaxElement, SyntaxKind, SyntaxNode, literals};
 
-use super::Checker;
+use super::call::Target;
+use super::comptime::has_param;
 use super::generic::Written;
+use super::{Checker, Flags};
 use crate::body::{Bound, LocalId, PatId, PatKind};
 use crate::collect::{name_of, name_ref};
+use crate::comptime::{ConstValue, const_value};
 use crate::defs::Entity;
 use crate::infer::VarKind;
 use crate::report::{first_token, token_span};
-use crate::sig::{Shape, VariantSig};
-use crate::ty::{DefId, DefKind, IntTy, Ty};
+use crate::sig::{Shape, VariantSig, item_signature};
+use crate::ty::{DefId, DefKind, IntTy, Ty, TyList};
 
 /// The names a pattern binds.
 #[derive(Default)]
@@ -22,6 +25,12 @@ struct Bindings {
     bound: Vec<(Symbol, LocalId)>,
     /// The names of the first alternative, shared by the others.
     shared: Vec<(Symbol, LocalId)>,
+}
+
+/// What a name or a path in a pattern stands for.
+enum Named {
+    Variant(DefId, u32, Written),
+    Constant(DefId, Written),
 }
 
 /// How the parts of a variant pattern are written.
@@ -102,10 +111,16 @@ impl Checker<'_, '_> {
                 let Some((name, name_span)) = name_of(self.file, ident) else {
                     return PatKind::Error;
                 };
-                if !var && let Some((def, variant)) = self.pattern_name(name) {
-                    let parts = Parts::Unit;
-                    let written = Written::default();
-                    return self.variant(def, variant, written, parts, span, ty, mutable, bindings);
+                let named = (!var).then(|| self.pattern_name(name)).flatten();
+                if let Some(named) = named {
+                    return self.named_pattern(
+                        Some(named),
+                        Parts::Unit,
+                        span,
+                        ty,
+                        mutable,
+                        bindings,
+                    );
                 }
                 match self.binding(name, name_span, ty, mutable || var, bindings) {
                     Some(local) => PatKind::Binding { local, sub: None },
@@ -116,10 +131,11 @@ impl Checker<'_, '_> {
                 let Some((name, name_span)) = name_of(self.file, at) else {
                     return PatKind::Error;
                 };
-                let local = self.binding(name, name_span, ty, mutable, bindings);
-                let sub = children::<ast::Pat>(at.syntax())
-                    .first()
-                    .map(|p| self.sub_pattern(p, ty, mutable, bindings));
+                let var = has_token(at.syntax(), SyntaxKind::KW_VAR);
+                let local = self.binding(name, name_span, ty, mutable || var, bindings);
+                let sub = at
+                    .pat()
+                    .map(|p| self.sub_pattern(&p, ty, mutable, bindings));
                 match local {
                     Some(local) => PatKind::Binding { local, sub },
                     None => PatKind::Error,
@@ -167,23 +183,108 @@ impl Checker<'_, '_> {
                     .name()
                     .and_then(|n| name_ref(self.file, &n))
                     .and_then(|(name, at)| self.inferred_variant(name, at, Some(ty)))
-                    .map(|(def, variant)| (def, variant, Written::default()));
+                    .map(|(def, variant)| Named::Variant(def, variant, Written::default()));
                 self.named_pattern(target, parts, span, ty, mutable, bindings)
             }
             P::TuplePat(tuple) => {
                 self.tuple_pattern(tuple.elements().collect(), span, ty, mutable, bindings)
             }
-            P::SlicePat(_) | P::RestPat(_) => {
-                let what = match pattern {
-                    P::SlicePat(_) => "slice patterns",
-                    _ => "rest patterns here",
-                };
-                self.unsupported(span, what);
-                for inner in children::<ast::Pat>(pattern.syntax()) {
-                    self.sub_pattern(&inner, Ty::Error, mutable, bindings);
-                }
+            P::SlicePat(slice) => {
+                let elements = slice.elements().collect();
+                self.array_pattern(elements, span, ty, mutable, bindings)
+            }
+            P::RestPat(_) => {
+                self.unsupported(span, "rest patterns here");
                 PatKind::Error
             }
+        }
+    }
+
+    /// `[a, b]`, `[first, ..]` and `[.., last]` of a fixed array.
+    fn array_pattern(
+        &mut self,
+        patterns: Vec<ast::Pat>,
+        span: Span,
+        ty: Ty,
+        mutable: bool,
+        bindings: &mut Bindings,
+    ) -> PatKind {
+        let Some((element, length)) = self.as_array(ty) else {
+            match self.table.resolve(ty) {
+                Ty::Error | Ty::Never => {}
+                Ty::Var(_) => self.report(
+                    Code::E2009,
+                    span,
+                    "cannot tell what the array holds",
+                    "An array pattern needs a known array type.",
+                    "write the type of the value",
+                ),
+                Ty::Adt(def, _)
+                    if ["List", "Slice"]
+                        .iter()
+                        .any(|name| self.map.std_item("list", name) == Some(def)) =>
+                {
+                    self.unsupported(span, "patterns of lists and slices");
+                }
+                other => {
+                    let name = self.name_of_ty(other);
+                    self.report(
+                        Code::E2049,
+                        span,
+                        format!("this pattern is an array, the value is a `{name}`"),
+                        "A pattern has the type of the value it takes apart.",
+                        format!("write a pattern of `{name}`"),
+                    );
+                }
+            }
+            self.unknown_parts(&Parts::Tuple(patterns), mutable, bindings);
+            return PatKind::Error;
+        };
+        let mut prefix = Vec::new();
+        let mut suffix = Vec::new();
+        let mut rest = false;
+        for pattern in &patterns {
+            if let ast::Pat::RestPat(rest_pattern) = pattern {
+                let span = self.span(pattern.syntax());
+                if rest {
+                    self.report(
+                        Code::E2049,
+                        span,
+                        "a pattern has one `..`",
+                        "`..` stands for all the elements not written.",
+                        "remove one",
+                    );
+                } else if name_of(self.file, rest_pattern).is_some() {
+                    self.unsupported(span, "named rest patterns");
+                }
+                rest = true;
+                continue;
+            }
+            let pat = self.sub_pattern(pattern, element, mutable, bindings);
+            if rest {
+                suffix.push(pat);
+            } else {
+                prefix.push(pat);
+            }
+        }
+        let written = (prefix.len() + suffix.len()) as u64;
+        // A length that is a const parameter is told apart by the pattern.
+        if let Ty::Len(count, _) = length
+            && (written > count || !rest && written != count)
+        {
+            self.report(
+                Code::E2049,
+                span,
+                format!("the pattern has {written} elements, the value has {count}"),
+                "A pattern has one part for each element, or `..` for the others.",
+                "add or remove elements, or use `..`",
+            );
+            return PatKind::Error;
+        }
+        PatKind::Array {
+            prefix,
+            rest,
+            suffix,
         }
     }
 
@@ -228,8 +329,8 @@ impl Checker<'_, '_> {
         }
     }
 
-    /// The unit struct or variant a bare name stands for.
-    fn pattern_name(&mut self, name: Symbol) -> Option<(DefId, u32)> {
+    /// The unit struct, unit variant or constant a bare name stands for.
+    fn pattern_name(&mut self, name: Symbol) -> Option<Named> {
         let entity = if self.scope.iter().any(|(n, _)| *n == name) {
             self.entity_in_scope(name)?
         } else {
@@ -241,16 +342,23 @@ impl Checker<'_, '_> {
             entity
         };
         let (def, variant) = match entity {
+            Entity::Def(def) if self.kind_of(def) == Some(DefKind::Const) => {
+                return Some(Named::Constant(def, Written::default()));
+            }
             Entity::Def(def) if self.kind_of(def) == Some(DefKind::Struct) => (def, 0),
             Entity::Variant(def, variant) => (def, variant),
             _ => return None,
         };
         let adt = self.adt(def)?;
-        (adt.variants[variant as usize].shape == Shape::Unit).then_some((def, variant))
+        (adt.variants[variant as usize].shape == Shape::Unit).then_some(Named::Variant(
+            def,
+            variant,
+            Written::default(),
+        ))
     }
 
-    /// The struct or variant a path names.
-    fn pattern_path(&mut self, path: &ast::PathType) -> Option<(DefId, u32, Written)> {
+    /// The struct, variant or constant a path names.
+    fn pattern_path(&mut self, path: &ast::PathType) -> Option<Named> {
         let span = self.span(path.syntax());
         let mut entity: Option<Entity> = None;
         let mut written = Written::default();
@@ -283,40 +391,166 @@ impl Checker<'_, '_> {
         let entity = entity.map(|entity| self.through_alias(entity, &mut written, span));
         match entity {
             Some(Entity::Def(def)) if self.kind_of(def) == Some(DefKind::Struct) => {
-                Some((def, 0, written))
+                Some(Named::Variant(def, 0, written))
             }
-            Some(Entity::Variant(def, variant)) => Some((def, variant, written)),
+            Some(Entity::Def(def)) if self.kind_of(def) == Some(DefKind::Const) => {
+                Some(Named::Constant(def, written))
+            }
+            Some(Entity::Variant(def, variant)) => Some(Named::Variant(def, variant, written)),
             Some(Entity::Error | Entity::Unsupported) => None,
             _ => {
-                self.report(
-                    Code::E1002,
-                    span,
-                    "this is not a struct or variant",
-                    "A path in a pattern names a struct or a variant.",
-                    "name a struct or a variant, or bind with a single name",
-                );
+                self.not_a_shape(span);
                 None
             }
         }
     }
 
+    fn not_a_shape(&mut self, span: Span) {
+        self.report(
+            Code::E1002,
+            span,
+            "this is not a struct, variant or constant",
+            "A path in a pattern names a struct, a variant or a constant.",
+            "name one of those, or bind with a single name",
+        );
+    }
+
     fn named_pattern(
         &mut self,
-        target: Option<(DefId, u32, Written)>,
+        target: Option<Named>,
         parts: Parts,
         span: Span,
         ty: Ty,
         mutable: bool,
         bindings: &mut Bindings,
     ) -> PatKind {
-        match target {
-            Some((def, variant, written)) => {
-                self.variant(def, variant, written, parts, span, ty, mutable, bindings)
+        match (target, &parts) {
+            (Some(Named::Variant(def, variant, written)), _) => {
+                return self.variant(def, variant, written, parts, span, ty, mutable, bindings);
             }
-            None => {
-                self.unknown_parts(&parts, mutable, bindings);
-                PatKind::Error
+            (Some(Named::Constant(def, written)), Parts::Unit) => {
+                return self.constant_pattern(def, &written, span, ty);
             }
+            (Some(Named::Constant(..)), _) => self.not_a_shape(span),
+            (None, _) => {}
+        }
+        self.unknown_parts(&parts, mutable, bindings);
+        PatKind::Error
+    }
+
+    /// The value of a constant used as a pattern, and the constant's type.
+    fn pattern_value(
+        &mut self,
+        def: DefId,
+        written: &Written,
+        span: Span,
+        expected: Ty,
+    ) -> Option<(ConstValue, Ty)> {
+        let data = self.map.def(def)?;
+        if self.cx.lookup(data.ast).kind == SyntaxKind::STATIC_ITEM {
+            self.report(
+                Code::E2049,
+                span,
+                "a static is not a constant",
+                "A pattern is fixed when the program is compiled.",
+                "compare the value in a guard",
+            );
+            return None;
+        }
+        let name = data.name;
+        let item = item_signature(self.cx, def);
+        let signature = item.as_fn()?;
+        let target = Target {
+            name,
+            at: span,
+            written: written.clone(),
+            span,
+            expected: Some(expected),
+        };
+        let args = self.item_arguments(def, &item.generics, &target);
+        self.select();
+        let ty = self.normalize(signature.ret.substitute(&args), span);
+        let args: Vec<Ty> = args.iter().map(|&arg| self.table.zonk(arg)).collect();
+        if args
+            .iter()
+            .any(|&arg| has_param(arg) || Flags::of(arg).variable)
+        {
+            self.report(
+                Code::E2049,
+                span,
+                "this constant depends on a type that is not known here",
+                "A pattern is fixed when the function is checked.",
+                "compare the value in a guard",
+            );
+            return None;
+        }
+        // What is wrong with the value is reported at the constant.
+        let value = const_value(self.cx, (def, TyList::new(&args)));
+        value.0.as_ref().ok().map(|value| (value.clone(), ty))
+    }
+
+    fn constant_pattern(&mut self, def: DefId, written: &Written, span: Span, ty: Ty) -> PatKind {
+        let Some((value, found)) = self.pattern_value(def, written, span, ty) else {
+            return PatKind::Error;
+        };
+        let kind = match &value {
+            ConstValue::Int(bits) => match found {
+                Ty::Int(int) => Some(exactly(integer_bound(int, *bits))),
+                _ => None,
+            },
+            ConstValue::Char(c) => Some(exactly(Bound {
+                negative: false,
+                magnitude: u128::from(u32::from(*c)),
+            })),
+            ConstValue::Bool(value) => Some(PatKind::Bool(*value)),
+            ConstValue::Str(text) => Some(PatKind::String(text.clone())),
+            ConstValue::Float(_) => {
+                self.float_pattern(span);
+                return PatKind::Error;
+            }
+            ConstValue::Variant(variant, _) => match found {
+                Ty::Adt(adt, _) if self.fieldless(adt) => Some(PatKind::Variant {
+                    adt,
+                    variant: *variant,
+                    fields: Vec::new(),
+                }),
+                _ => None,
+            },
+            _ => None,
+        };
+        let Some(kind) = kind else {
+            let name = self.name_of_ty(found);
+            self.report(
+                Code::E2049,
+                span,
+                format!("a constant of type `{name}` cannot be a pattern"),
+                "A constant pattern is an integer, a `Char`, a `Bool`, a `String` or a variant of \
+                 an enum without fields.",
+                "compare the value in a guard",
+            );
+            return PatKind::Error;
+        };
+        self.fitted(ty, found, kind, span)
+    }
+
+    /// Whether no variant of an enum has fields.
+    fn fieldless(&mut self, def: DefId) -> bool {
+        self.kind_of(def) == Some(DefKind::Enum)
+            && self
+                .adt(def)
+                .is_some_and(|adt| adt.variants.iter().all(|v| v.fields.is_empty()))
+    }
+
+    /// `kind`, if a value of type `found` fits one of type `ty`.
+    fn fitted(&mut self, ty: Ty, found: Ty, kind: PatKind, span: Span) -> PatKind {
+        // A string matches a borrowed string too.
+        if found == Ty::String && self.table.resolve(ty) == Ty::StrSlice {
+            return kind;
+        }
+        if self.pattern_type(ty, found, span) {
+            kind
+        } else {
+            PatKind::Error
         }
     }
 
@@ -732,15 +966,7 @@ impl Checker<'_, '_> {
                 return PatKind::Error;
             }
         };
-        // A string literal matches a borrowed string too.
-        if found == Ty::String && self.table.resolve(ty) == Ty::StrSlice {
-            return kind;
-        }
-        if self.pattern_type(ty, found, span) {
-            kind
-        } else {
-            PatKind::Error
-        }
+        self.fitted(ty, found, kind, span)
     }
 
     fn float_pattern(&mut self, span: Span) {
@@ -793,13 +1019,7 @@ impl Checker<'_, '_> {
                 return None;
             }
             _ => {
-                self.report(
-                    Code::E2049,
-                    span,
-                    "a range runs between integers or characters",
-                    "Only integers and characters are ordered in patterns.",
-                    "use an integer or a character",
-                );
+                self.not_ordered(span);
                 return None;
             }
         };
@@ -810,6 +1030,46 @@ impl Checker<'_, '_> {
             },
             ty,
         ))
+    }
+
+    /// A constant at the end of a range, and its type.
+    fn constant_bound(&mut self, node: &SyntaxNode) -> Option<(Bound, Ty)> {
+        let span = self.span(node);
+        let path = ast::PathPat::cast(node.clone())
+            .and_then(|pattern| pattern.path())
+            .or_else(|| ast::PathType::cast(node.clone()))?;
+        let (def, written) = match self.pattern_path(&path)? {
+            Named::Constant(def, written) => (def, written),
+            Named::Variant(..) => {
+                self.not_ordered(span);
+                return None;
+            }
+        };
+        let expected = self.table.fresh(VarKind::Any);
+        match self.pattern_value(def, &written, span, expected)? {
+            (ConstValue::Int(bits), ty @ Ty::Int(int)) => Some((integer_bound(int, bits), ty)),
+            (ConstValue::Char(c), ty) => {
+                let bound = Bound {
+                    negative: false,
+                    magnitude: u128::from(u32::from(c)),
+                };
+                Some((bound, ty))
+            }
+            _ => {
+                self.not_ordered(span);
+                None
+            }
+        }
+    }
+
+    fn not_ordered(&mut self, span: Span) {
+        self.report(
+            Code::E2049,
+            span,
+            "a range runs between integers or characters",
+            "Only integers and characters are ordered in patterns.",
+            "use an integer or a character",
+        );
     }
 
     fn range_pattern(&mut self, range: &ast::RangePat, span: Span, ty: Ty) -> PatKind {
@@ -827,13 +1087,10 @@ impl Checker<'_, '_> {
                 Some(pattern) => (pattern.literal(), pattern.minus_token().is_some()),
                 None => (ast::Literal::cast(node.clone()), negative),
             };
-            let Some(literal) = literal else {
-                let span = this.span(&node);
-                this.unsupported(span, "constants in patterns");
-                ok = false;
-                return None;
+            let bound = match literal {
+                Some(literal) => this.bound(&literal, negative),
+                None => this.constant_bound(&node),
             };
-            let bound = this.bound(&literal, negative);
             ok &= bound.is_some_and(|(_, found)| this.pattern_type(ty, found, span));
             bound.map(|(bound, _)| bound)
         };
@@ -857,6 +1114,32 @@ impl Checker<'_, '_> {
             low,
             high,
             inclusive,
+        }
+    }
+}
+
+/// The pattern of one integer or character.
+fn exactly(bound: Bound) -> PatKind {
+    PatKind::Range {
+        low: Some(bound),
+        high: Some(bound),
+        inclusive: true,
+    }
+}
+
+/// The sign and magnitude of an integer held as the bits of its type.
+fn integer_bound(int: IntTy, bits: u128) -> Bound {
+    let shift = 128 - int.bits();
+    let value = (bits << shift) as i128 >> shift;
+    if int.signed() && value < 0 {
+        Bound {
+            negative: true,
+            magnitude: value.unsigned_abs(),
+        }
+    } else {
+        Bound {
+            negative: false,
+            magnitude: bits,
         }
     }
 }

@@ -11,7 +11,7 @@ use rustc_hash::FxHashSet;
 
 use crate::collect::{name_of, name_ref};
 use crate::defs::{DefData, DefMap, Entity, PathError, def_map};
-use crate::generics::generics_of;
+use crate::generics::{generics_of, item_around};
 use crate::lower::TypeScope;
 use crate::report::{error, node_span, unsupported};
 use crate::sig::{declaration, emit_all};
@@ -152,8 +152,18 @@ fn compute_predicates(cx: &Cx<'_>, def: DefId) -> Predicates {
     let mut imports = Vec::new();
     let mut diags = Vec::new();
 
+    // A local definition has the bounds of the parameters it takes on.
+    if generics.outer > 0
+        && let Some(around) = item_around(&map, def)
+    {
+        let around = predicates_of(cx, around);
+        list.extend(around.list.iter().cloned());
+        imports.extend(&around.imports);
+    }
     let outer = scopes_of(cx, &map, def);
-    let outer = outer.iter().find(|(_, n)| *n != node);
+    let outer = outer
+        .iter()
+        .find(|(_, n)| *n != node && data.owner.is_some());
     let owner = data.owner.and_then(|o| map.def(o));
     match (owner.map(|o| (o.def, o.kind)), outer) {
         (Some((owner, DefKind::Trait)), _) => {

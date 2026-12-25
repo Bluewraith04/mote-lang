@@ -293,22 +293,21 @@ impl TypeScope<'_, '_> {
         let generics = generics_of(self.cx, def);
         self.used.extend(&generics.imports);
         let total = generics.params.len();
-        let required = generics
-            .params
-            .iter()
-            .filter(|p| p.default.is_none())
-            .count();
-        if written.len() < required || written.len() > total {
-            let takes = if written.len() > total {
-                total
+        let own = &generics.params[generics.outer..];
+        let required = own.iter().filter(|p| p.default.is_none()).count();
+        if written.len() < required || written.len() > own.len() {
+            let takes = if written.len() > own.len() {
+                own.len()
             } else {
                 required
             };
             self.wrong_count(span, name.as_str(), takes, written.len());
             return None;
         }
-        let mut args = written;
-        for (param, arg) in generics.params.iter().zip(&mut args) {
+        // A local type is named inside the items whose parameters it takes on.
+        let mut args: Vec<Ty> = (0..generics.outer as u32).map(Ty::Param).collect();
+        args.extend(written);
+        for (param, arg) in generics.params.iter().zip(&mut args).skip(generics.outer) {
             match fit(param, self.params, *arg, span) {
                 Ok(fitted) => *arg = fitted,
                 Err(diag) => {

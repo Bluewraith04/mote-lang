@@ -14,9 +14,10 @@ use mote_db::{Cx, Durability, Participant, Writer, input, query};
 
 use crate::body::{ExprId, ExprKind, TypedBody};
 use crate::defs::{DefMap, def_map};
+use crate::generics::generics_of;
 use crate::sig::name_span;
 use crate::ty::{DefId, Ty, TyList};
-use crate::typecheck::{CheckedBody, instance_body};
+use crate::typecheck::{CheckedBody, field_defaults, instance_body, instantiate, report_checked};
 
 /// A value that exists at compile time. Its type says how to read it.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -228,6 +229,78 @@ query! {
             replay(cx, diags);
         }
     }
+}
+
+query! {
+    /// The value of one field default at the type arguments of its struct.
+    /// The field is told by its position.
+    pub struct DefaultValueOf as fn default_value(cx, key: (DefId, (TyList, u32))) -> Arc<Evaluated>,
+    recover = default_cycle
+    {
+        let (def, (args, field)) = key;
+        let checked = field_defaults(cx, def);
+        let root = checked.typed.defaults.iter().find(|&&(at, _)| at == field);
+        let (Some(&(_, root)), false) = (root, broken(&checked)) else {
+            return Arc::new(Evaluated(Err(Vec::new())));
+        };
+        let map = def_map(cx, ());
+        let mut body = instantiate(cx, &map, &checked.typed, args.as_slice());
+        body.root = root;
+        let base = declared_at(cx, def).unwrap_or(mote_base::DUMMY_SPAN);
+        let request = Request {
+            def,
+            args,
+            body: Arc::new(body),
+            base,
+        };
+        Arc::new(Evaluated(evaluate(cx, &request)))
+    }
+}
+
+fn default_cycle(
+    cx: &Cx<'_>,
+    key: (DefId, (TyList, u32)),
+    participants: &[Participant],
+) -> Arc<Evaluated> {
+    evaluation_cycle(cx, key.0, participants);
+    Arc::new(Evaluated(Err(Vec::new())))
+}
+
+query! {
+    /// Reports what is wrong with the field defaults of a struct. The
+    /// values of a generic one are only known where they are used.
+    pub struct DefaultDiagnostics as fn default_diagnostics(cx, def: DefId) -> () {
+        let checked = field_defaults(cx, def);
+        report_checked(cx, def, &checked);
+        if !generics_of(cx, def).params.is_empty() || broken(&checked) {
+            return;
+        }
+        for &(field, root) in &checked.typed.defaults {
+            let value = default_value(cx, (def, (TyList::EMPTY, field)));
+            let Err(diags) = &value.0 else {
+                continue;
+            };
+            if diags.iter().any(|d| needs_run_time(d.code)) {
+                let at = declared_at(cx, def).unwrap_or(mote_base::DUMMY_SPAN);
+                let span = checked.typed.expr(root).span;
+                let span = Span::new(at.file, span.lo() + at.lo(), span.hi() + at.lo());
+                let diag = Diag::error(Code::E2090, "a field default is not a constant expression")
+                    .primary(span, "this needs the running program")
+                    .rule("A field default is computed while the program is compiled.")
+                    .help("set the field where the value is built");
+                cx.diags(|sink| {
+                    diag.emit(sink);
+                });
+            } else {
+                replay(cx, diags);
+            }
+        }
+    }
+}
+
+/// Whether an evaluation failed because of something only a run has.
+fn needs_run_time(code: Code) -> bool {
+    matches!(code, Code::E6020 | Code::E6040)
 }
 
 /// Reports diagnostics that were collected earlier.

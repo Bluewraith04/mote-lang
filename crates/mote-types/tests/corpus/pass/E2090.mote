@@ -1,0 +1,17 @@
+const BASE: Int = 40
+
+fn three() -> Int {
+    3
+}
+
+struct Options<T> {
+    width: Int = BASE + three()
+    name: String = "plain"
+    size: (Int, Int) = (1, 2)
+    value: T
+}
+
+fn main() {
+    let options = Options { value: 1 }
+    let _ = options.width
+}

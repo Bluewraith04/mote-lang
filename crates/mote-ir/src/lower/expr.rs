@@ -60,7 +60,7 @@ impl Lowerer<'_, '_> {
                 fields,
                 base,
                 ..
-            } => self.construct(expr.ty, *variant, fields, *base),
+            } => self.construct(expr.ty, *variant, fields, *base, span),
             ExprKind::Field { base, field } => {
                 if self.is_place(*base) {
                     let place = self.lower_place(id)?;
@@ -121,13 +121,7 @@ impl Lowerer<'_, '_> {
                 scrutinee,
                 in_place,
                 arms,
-            } => {
-                if *in_place {
-                    self.unsupported(span, "`match var`");
-                    return Err(Diverged);
-                }
-                self.match_expr(id, *scrutinee, arms)
-            }
+            } => self.match_expr(id, *scrutinee, *in_place, arms),
             ExprKind::Loop { id: loop_id, body } => self.loop_expr(id, *loop_id, *body),
             ExprKind::While {
                 id: loop_id,
@@ -276,6 +270,39 @@ impl Lowerer<'_, '_> {
         self.b.iconst(ty, u128::from(bytes))
     }
 
+    /// The length of a `String` and the address of its bytes.
+    pub(crate) fn string_parts(&mut self, handle: ValueId) -> (ValueId, ValueId) {
+        let offset = self.pointer_offset(16);
+        let length_at = self.b.emit1(
+            Op::PtrAdd {
+                ptr: handle,
+                offset,
+                inbounds: true,
+            },
+            Type::Ptr,
+            None,
+        );
+        let length = self.b.emit1(
+            Op::Load {
+                ptr: length_at,
+                align: 8,
+            },
+            Type::I64,
+            None,
+        );
+        let offset = self.pointer_offset(32);
+        let data = self.b.emit1(
+            Op::PtrAdd {
+                ptr: handle,
+                offset,
+                inbounds: true,
+            },
+            Type::Ptr,
+            None,
+        );
+        (length, data)
+    }
+
     /// A `String` seen as a `StrSlice`.
     fn borrow(&mut self, inner: ExprId) -> Lowered {
         let typed = self.typed();
@@ -302,35 +329,7 @@ impl Lowerer<'_, '_> {
                 let Some(handle) = handle else {
                     mote_base::ice!("a string without a handle");
                 };
-                let at = self.pointer_offset(16);
-                let length_at = self.b.emit1(
-                    Op::PtrAdd {
-                        ptr: handle,
-                        offset: at,
-                        inbounds: true,
-                    },
-                    Type::Ptr,
-                    None,
-                );
-                let len = self.b.emit1(
-                    Op::Load {
-                        ptr: length_at,
-                        align: 8,
-                    },
-                    Type::I64,
-                    None,
-                );
-                let at = self.pointer_offset(32);
-                let data = self.b.emit1(
-                    Op::PtrAdd {
-                        ptr: handle,
-                        offset: at,
-                        inbounds: true,
-                    },
-                    Type::Ptr,
-                    None,
-                );
-                (len, data)
+                self.string_parts(handle)
             };
         let value = self.b.emit1(
             Op::Make {
@@ -349,6 +348,7 @@ impl Lowerer<'_, '_> {
         variant: u32,
         fields: &[(u32, ExprId)],
         base: Option<ExprId>,
+        span: mote_base::Span,
     ) -> Lowered {
         let Ty::Adt(adt, args) = ty else {
             mote_base::ice!("a construction of {ty:?}");
@@ -368,6 +368,14 @@ impl Lowerer<'_, '_> {
                     let field_ty = sig.variants[variant as usize].fields[index].ty;
                     *slot = Some(self.field_of(base_value, 0, index as u32, field_ty));
                 }
+            }
+        }
+        // A literal without a base takes the defaults of the fields it omits.
+        for (index, slot) in values.iter_mut().enumerate() {
+            if slot.is_none() {
+                let field_ty = sig.variants[variant as usize].fields[index].ty;
+                let key = (adt, (args, index as u32));
+                *slot = Some(self.field_default(key, field_ty, span)?);
             }
         }
         let Some(agg) = self.types.agg(&mut self.b.f, ty) else {
@@ -559,6 +567,10 @@ impl Lowerer<'_, '_> {
             Storage::Zst => None,
             Storage::Var(var) => Some(self.b.use_var(var)),
             Storage::Slot(addr) | Storage::Indirect(addr) => self.load_from(addr, ty),
+            Storage::Ref(var) => {
+                let addr = self.b.use_var(var);
+                self.load_from(addr, ty)
+            }
         }
     }
 
@@ -573,6 +585,10 @@ impl Lowerer<'_, '_> {
                     path: Vec::new(),
                 },
                 Storage::Slot(addr) | Storage::Indirect(addr) => Place::Mem { addr, ty: expr.ty },
+                Storage::Ref(var) => Place::Mem {
+                    addr: self.b.use_var(var),
+                    ty: expr.ty,
+                },
             }),
             ExprKind::Field { base, field } => {
                 let base_ty = self.ty_of(*base);
@@ -877,14 +893,20 @@ impl Lowerer<'_, '_> {
         &mut self,
         id: ExprId,
         scrutinee: ExprId,
+        in_place: bool,
         arms: &[mote_types::body::Arm],
     ) -> Lowered {
         let ty = self.ty_of(id);
-        let value = self.lower_expr(scrutinee)?;
+        let (value, at) = if in_place {
+            let place = self.lower_place(scrutinee)?;
+            (self.read_place(&place), self.place_address(&place))
+        } else {
+            (self.lower_expr(scrutinee)?, None)
+        };
         let (join, param) = self.join_block(ty);
         for arm in arms {
             let next = self.b.create_block();
-            self.test_pat(arm.pat, value, next);
+            self.test_at(arm.pat, value, at, next);
             let mut live = true;
             if let Some(guard) = arm.guard {
                 let body = self.b.create_block();

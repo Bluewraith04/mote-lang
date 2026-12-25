@@ -11,7 +11,7 @@ use mote_db::{Cx, Participant, query};
 use mote_syntax::{GreenNode, SyntaxNode};
 
 use crate::body::{BinaryOp, Callee, Expr, ExprId, ExprKind, Literal, TypedBody, UnaryOp};
-use crate::check::check_function;
+use crate::check::{Checked, check_field_defaults, check_function};
 use crate::constcode::{has_no_value, no_value};
 use crate::defs::{DefMap, def_map};
 use crate::generics::generics_of;
@@ -36,7 +36,7 @@ impl StableHash for FnAst {
 }
 
 /// A checked body with what checking it reported.
-#[derive(Debug, PartialEq, Eq)]
+#[derive(Debug, Default, PartialEq, Eq)]
 pub struct CheckedBody {
     pub typed: TypedBody,
     /// Spans are relative to the start of the function.
@@ -70,26 +70,26 @@ query! {
         let checked = body_ast(cx, def).0.map(|green| {
             check_function(cx, &map, def, SyntaxNode::root(green), None)
         });
+        Arc::new(checked.map(CheckedBody::from).unwrap_or_default())
+    }
+}
+
+impl From<Checked> for CheckedBody {
+    fn from(checked: Checked) -> CheckedBody {
         let mut sink = DiagSink::collecting();
-        let (typed, imports, placed) = match checked {
-            Some(checked) => {
-                for diag in checked.diags {
-                    if diag.code().info().severity == Severity::Error {
-                        diag.emit(&mut sink);
-                    } else {
-                        diag.emit_warning(&mut sink);
-                    }
-                }
-                (checked.body, checked.imports, checked.placed)
+        for diag in checked.diags {
+            if diag.code().info().severity == Severity::Error {
+                diag.emit(&mut sink);
+            } else {
+                diag.emit_warning(&mut sink);
             }
-            None => (TypedBody::default(), Vec::new(), Vec::new()),
-        };
-        Arc::new(CheckedBody {
-            typed,
+        }
+        CheckedBody {
+            typed: checked.body,
             diags: sink.into_diagnostics(),
-            imports,
-            placed,
-        })
+            imports: checked.imports,
+            placed: checked.placed,
+        }
     }
 }
 
@@ -384,23 +384,40 @@ fn place(diag: &mut Diagnostic, offset: u32) {
 query! {
     /// Reports what checking a body found, at its place in the file.
     pub struct BodyDiagnostics as fn body_diagnostics(cx, def: DefId) -> () {
-        let checked = typecheck_body(cx, def);
-        crate::comptime::replay(cx, &checked.placed);
-        if checked.diags.is_empty() {
-            return;
+        report_checked(cx, def, &typecheck_body(cx, def));
+    }
+}
+
+/// Reports what checking the expressions of a declaration found, at its place.
+pub(crate) fn report_checked(cx: &Cx<'_>, def: DefId, checked: &CheckedBody) {
+    crate::comptime::replay(cx, &checked.placed);
+    if checked.diags.is_empty() {
+        return;
+    }
+    let map = def_map(cx, ());
+    let Some((_, node)) = declaration(cx, &map, def) else {
+        return;
+    };
+    let offset = node.text_range().start;
+    cx.diags(|sink| {
+        for diag in &checked.diags {
+            let mut diag = diag.clone();
+            place(&mut diag, offset);
+            sink.replay(&diag);
         }
+    });
+}
+
+query! {
+    /// The field defaults of a struct, checked.
+    pub struct FieldDefaults as fn field_defaults(cx, def: DefId) -> Arc<CheckedBody>,
+    recover = body_cycle
+    {
         let map = def_map(cx, ());
-        let Some((_, node)) = declaration(cx, &map, def) else {
-            return;
-        };
-        let offset = node.text_range().start;
-        cx.diags(|sink| {
-            for diag in &checked.diags {
-                let mut diag = diag.clone();
-                place(&mut diag, offset);
-                sink.replay(&diag);
-            }
-        });
+        let checked = body_ast(cx, def)
+            .0
+            .map(|green| check_field_defaults(cx, &map, def, SyntaxNode::root(green)));
+        Arc::new(checked.map(CheckedBody::from).unwrap_or_default())
     }
 }
 

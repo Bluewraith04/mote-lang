@@ -14,7 +14,7 @@ use crate::report::{error, warning};
 use crate::sig::{alias_type, emit_all, item_signature, name_span};
 use crate::traits::{conformance, predicates_of};
 use crate::ty::{DefId, DefKind, Ty};
-use crate::typecheck::typecheck_body;
+use crate::typecheck::{field_defaults, typecheck_body};
 
 /// Which parameters each struct and enum holds directly in its values.
 type Holds = FxHashMap<DefId, FxHashSet<u32>>;
@@ -180,6 +180,8 @@ fn extend_headers(cx: &Cx<'_>, map: &DefMap) -> Vec<u32> {
         let Some(item) = ast_node(cx, ast).and_then(ast::ExtendItem::cast) else {
             continue;
         };
+        let around = map.modules[module].of.map(|of| generics_of(cx, of));
+        let outer = around.map_or_else(Vec::new, |g| g.params.clone());
         Site {
             cx,
             map,
@@ -190,7 +192,7 @@ fn extend_headers(cx: &Cx<'_>, map: &DefMap) -> Vec<u32> {
             def: None,
             trait_member: false,
         }
-        .extend_header(&item);
+        .extend_header(&item, outer);
     }
     emit_all(cx, diags);
     imports
@@ -239,6 +241,7 @@ fn unused_imports(cx: &Cx<'_>, map: &DefMap, extends: Vec<u32>) {
             DefKind::Alias => used.extend(alias_type(cx, data.def).imports),
             DefKind::Struct | DefKind::Enum => {
                 used.extend(&item_signature(cx, data.def).imports);
+                used.extend(&field_defaults(cx, data.def).imports);
             }
             DefKind::Function | DefKind::Const => {
                 used.extend(&item_signature(cx, data.def).imports);

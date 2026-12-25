@@ -1,9 +1,35 @@
 struct Pair(Int, Int)
 
+struct Point {
+    x: Int
+}
+
+static SHARED: Int = 1
+const ORIGIN: Point = Point { x: 0 }
+const WORD: String = "a"
+
 fn main() {
     match 1 {
         true => {} //~ E2049
         5..=1 => {} //~ E2049
+        SHARED => {} //~ E2049
+        WORD => {} //~ E2049
+        _ => {}
+    }
+    let point = Point { x: 1 }
+    match point {
+        ORIGIN => {} //~ E2049
+        _ => {}
+    }
+    let cells: [Int; 3] = [1, 2, 3]
+    match cells {
+        [_, _] => {} //~ E2049
+        [_, _, _, _, ..] => {} //~ E2049
+        [.., _, ..] => {} //~ E2049
+        _ => {}
+    }
+    match "a" {
+        [_] => {} //~ E2049
         _ => {}
     }
     let Pair(a) = Pair(1, 2) //~ E2049

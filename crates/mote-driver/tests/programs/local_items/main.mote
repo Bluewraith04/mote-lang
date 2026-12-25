@@ -1,0 +1,131 @@
+fn check(passed: Bool) {
+    if !passed {
+        let zero = 0
+        let unused = 1 / zero
+    }
+}
+
+fn twice() -> Int {
+    7
+}
+
+fn functions() {
+    check(double(4) == 8)
+    fn double(n: Int) -> Int {
+        n * 2
+    }
+    fn even(n: Int) -> Bool {
+        if n == 0 {
+            true
+        } else {
+            odd(n - 1)
+        }
+    }
+    fn odd(n: Int) -> Bool {
+        if n == 0 {
+            false
+        } else {
+            even(n - 1)
+        }
+    }
+    check(even(10) && odd(3))
+    let double = 1
+    check(double == 1)
+}
+
+fn types() {
+    struct Pair {
+        left: Int
+        right: Int = SHIFT
+    }
+    enum Side { Left, Right }
+    const SHIFT: Int = 3
+    type Both = Pair
+
+    fn pick(pair: Both, side: Side) -> Int {
+        match side {
+            Side.Left => pair.left,
+            Side.Right => pair.right,
+        }
+    }
+
+    extend Pair {
+        fn total(self) -> Int {
+            fn add(a: Int, b: Int) -> Int {
+                a + b
+            }
+            add(self.left, self.right)
+        }
+    }
+
+    let pair = Pair { left: 1 }
+    check(pick(pair, Side.Left) == 1 && pick(pair, Side.Right) == 3)
+    check(pair.total() == 4)
+}
+
+fn nested() {
+    fn twice() -> Int {
+        1
+    }
+    check(twice() == 1)
+    if twice() == 1 {
+        fn twice() -> Int {
+            2
+        }
+        fn outer() -> Int {
+            twice() + inner()
+        }
+        fn inner() -> Int {
+            fn twice() -> Int {
+                5
+            }
+            twice()
+        }
+        check(outer() == 7)
+    }
+    check(twice() == 1)
+}
+
+fn wrap<T, const N: USize>(value: T) -> USize {
+    struct Boxed {
+        held: T
+    }
+    enum Choice<U> { Mine(T), Theirs(U) }
+    type Same = Boxed
+    extend Boxed {
+        fn get(self) -> T {
+            self.held
+        }
+    }
+    fn size() -> USize {
+        N * 5
+    }
+    fn pair<U>(a: T, b: U) -> (T, U) {
+        (a, b)
+    }
+    fn open(boxed: Same) -> T {
+        boxed.get()
+    }
+    let boxed = Boxed { held: value }
+    let again = open(boxed)
+    let both = pair(again, true)
+    check(both.1)
+    let chosen: Choice<Bool> = Choice.Mine(both.0)
+    check(
+        match chosen {
+            Choice.Mine(_) => true,
+            Choice.Theirs(flag) => flag,
+        },
+    )
+    size()
+}
+
+fn main() {
+    check(wrap<Int, 2>(5) == 10)
+    check(wrap<UInt8, 1>(5) == 5)
+    functions()
+    types()
+    nested()
+    check(twice() == 7)
+    println(3)
+}

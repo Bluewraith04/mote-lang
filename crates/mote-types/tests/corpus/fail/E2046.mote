@@ -1,5 +1,13 @@
+enum Side {
+    Left(Int)
+    Right(Int)
+}
+
 fn main() {
     match 1 {
         1 | b => {} //~ E2046
+    }
+    match Side.Left(1) {
+        .Left(var n) | .Right(n) => {} //~ E2046
     }
 }

@@ -15,7 +15,7 @@ use std::sync::Arc;
 
 use mote_base::{Code, Diag, Span, Target};
 use mote_db::Cx;
-use mote_types::body::{ExprId, ExprKind, LocalId, LoopId};
+use mote_types::body::{ExprId, ExprKind, LocalId, LoopId, PatId, PatKind};
 use mote_types::comptime::{CompileOp, ConstValue, Request};
 use mote_types::sig::{Convention, FnSig, SigKind};
 use mote_types::traits::conformance;
@@ -50,6 +50,9 @@ enum Storage {
     Slot(ValueId),
     /// Memory owned by the caller, at the address the parameter holds.
     Indirect(ValueId),
+    /// A `var` binding of `match var`: part of the matched value, at the
+    /// address the variable holds.
+    Ref(Variable),
 }
 
 struct LoopCtx {
@@ -88,14 +91,7 @@ pub fn qualified_name(map: &DefMap, def: DefId) -> String {
     let Some(data) = map.def(def) else {
         mote_base::ice!("the name of a definition that does not exist was asked for");
     };
-    let mut name = map.module_path(data.module);
-    if let Some(owner) = data.owner.and_then(|o| map.def(o)) {
-        name.push('.');
-        name.push_str(owner.name.as_str());
-    }
-    name.push('.');
-    name.push_str(data.name.as_str());
-    name
+    map.path(data)
 }
 
 /// What came of lowering one function.
@@ -206,7 +202,7 @@ fn trait_method_name(cx: &Cx<'_>, map: &DefMap, def: DefId, args: TyList) -> Opt
     let (path, mut arguments) = match self_ty {
         Ty::Adt(adt, of_type) => {
             let adt = map.def(adt)?;
-            let path = format!("{}.{}", map.module_path(adt.module), adt.name);
+            let path = qualified_name(map, adt.def);
             (path, of_type.as_slice().to_vec())
         }
         other => (format!("std.{}", other.builtin_name()?), Vec::new()),
@@ -214,9 +210,8 @@ fn trait_method_name(cx: &Cx<'_>, map: &DefMap, def: DefId, args: TyList) -> Opt
     arguments.append(&mut of);
     arguments.extend_from_slice(own);
     Some(format!(
-        "{path}|{}.{}|{}{}",
-        map.module_path(trait_.module),
-        trait_.name,
+        "{path}|{}|{}{}",
+        qualified_name(map, trait_.def),
         data.name,
         argument_names(map, TyList::new(&arguments)),
     ))
@@ -420,6 +415,7 @@ impl Lowerer<'_, '_> {
             incoming.push(value);
         }
         let slotted = self.address_taken();
+        let in_place = in_place_bindings(&typed.typed);
         self.locals = vec![Storage::Zst; typed.typed.locals.len()];
         // Storage for every local; slots first so they dominate every use.
         for (at, local) in typed.typed.locals.iter().enumerate() {
@@ -435,7 +431,9 @@ impl Lowerer<'_, '_> {
             let Some(ty) = self.value_type(local.ty) else {
                 continue;
             };
-            if slotted[at] {
+            if in_place[at] {
+                self.locals[at] = Storage::Ref(self.b.declare_var(Type::Ptr));
+            } else if slotted[at] {
                 self.locals[at] = Storage::Slot(self.new_slot(local.ty));
             } else {
                 self.locals[at] = Storage::Var(self.b.declare_var(ty));
@@ -481,6 +479,15 @@ impl Lowerer<'_, '_> {
         let typed = self.typed();
         let mut taken = vec![false; typed.typed.locals.len()];
         for expr in &typed.typed.exprs {
+            // The bindings of `match var` are parts of the matched value.
+            if let ExprKind::Match {
+                scrutinee,
+                in_place: true,
+                ..
+            } = expr.kind
+            {
+                mark_root(&typed.typed, scrutinee, &mut taken);
+            }
             // Elements are reached through the address of the array.
             if let ExprKind::Index { base, .. } = expr.kind {
                 mark_root(&typed.typed, base, &mut taken);
@@ -524,6 +531,10 @@ impl Lowerer<'_, '_> {
         match (self.locals[local as usize], value) {
             (Storage::Var(var), Some(value)) => self.b.def_var(var, value),
             (Storage::Slot(addr) | Storage::Indirect(addr), Some(value)) => {
+                self.store_to(addr, ty, value);
+            }
+            (Storage::Ref(var), Some(value)) => {
+                let addr = self.b.use_var(var);
                 self.store_to(addr, ty, value);
             }
             _ => {}
@@ -575,6 +586,42 @@ fn declared_params(sig: &FnSig) -> Vec<(Convention, Ty)> {
 }
 
 /// Marks the local at the root of a place expression.
+/// The locals that a `var` binding of a `match var` arm names.
+fn in_place_bindings(body: &mote_types::body::TypedBody) -> Vec<bool> {
+    fn visit(body: &mote_types::body::TypedBody, pat: PatId, found: &mut [bool]) {
+        let mut inner = |pats: &[PatId]| {
+            for &pat in pats {
+                mote_base::stack_guard(|| visit(body, pat, found));
+            }
+        };
+        match &body.pat(pat).kind {
+            PatKind::Binding { local, sub } => {
+                inner(sub.as_slice());
+                found[*local as usize] |= body.local(*local).mutable;
+            }
+            PatKind::Variant { fields, .. } => inner(fields),
+            PatKind::Array { prefix, suffix, .. } => {
+                inner(prefix);
+                inner(suffix);
+            }
+            PatKind::Or(alternatives) => inner(alternatives),
+            _ => {}
+        }
+    }
+    let mut found = vec![false; body.locals.len()];
+    for expr in &body.exprs {
+        if let ExprKind::Match {
+            in_place: true,
+            arms,
+            ..
+        } = &expr.kind
+        {
+            arms.iter().for_each(|arm| visit(body, arm.pat, &mut found));
+        }
+    }
+    found
+}
+
 fn mark_root(body: &mote_types::body::TypedBody, expr: ExprId, taken: &mut [bool]) {
     match body.expr(expr).kind {
         ExprKind::Local(local) => taken[local as usize] = true,

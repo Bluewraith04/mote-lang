@@ -5,7 +5,7 @@ use mote_types::sig::SigKind;
 use mote_types::{Ty, item_signature};
 
 use super::ops::Class;
-use super::{Lowerer, Val};
+use super::{Lowerer, Storage, Val};
 use crate::ir::{BlockId, FieldKind, IntPred, Op, Type, ValueId};
 
 impl Lowerer<'_, '_> {
@@ -36,15 +36,24 @@ impl Lowerer<'_, '_> {
     /// Control goes on in the current block when the pattern matches and to
     /// `fail` when it does not.
     pub(crate) fn test_pat(&mut self, pat: PatId, val: Val, fail: BlockId) {
+        self.test_at(pat, val, None, fail);
+    }
+
+    /// `test_pat` of a value that is at `at`, whose `var` bindings name it
+    /// there.
+    pub(crate) fn test_at(&mut self, pat: PatId, val: Val, at: Option<ValueId>, fail: BlockId) {
         let typed = self.typed();
         let p = typed.typed.pat(pat);
         match &p.kind {
             PatKind::Error | PatKind::Wild | PatKind::Null => {}
             PatKind::Binding { local, sub } => {
                 if let Some(sub) = sub {
-                    self.test_pat(*sub, val, fail);
+                    mote_base::stack_guard(|| self.test_at(*sub, val, at, fail));
                 }
-                self.write_local(*local, val);
+                match (self.locals[*local as usize], at) {
+                    (Storage::Ref(var), Some(address)) => self.b.def_var(var, address),
+                    _ => self.write_local(*local, val),
+                }
             }
             PatKind::Bool(expected) => {
                 let Some(v) = val else {
@@ -54,9 +63,7 @@ impl Lowerer<'_, '_> {
                 let cond = self.b.icmp(IntPred::Eq, v, want);
                 self.branch_or_fail(cond, fail);
             }
-            PatKind::String(_) => {
-                self.unsupported(p.span, "string patterns");
-            }
+            PatKind::String(text) => self.test_text(text, p.ty, val, fail),
             PatKind::Range {
                 low,
                 high,
@@ -107,21 +114,28 @@ impl Lowerer<'_, '_> {
                     self.branch_or_fail(cond, fail);
                 }
                 for (index, &field) in fields.iter().enumerate() {
+                    let index = index as u32;
                     let field_ty = typed.typed.pat(field).ty;
-                    let inner = self.field_of(val, *variant, index as u32, field_ty);
-                    self.test_pat(field, inner, fail);
+                    let inner = self.field_of(val, *variant, index, field_ty);
+                    let address = at.and_then(|at| self.field_address(p.ty, at, *variant, index));
+                    mote_base::stack_guard(|| self.test_at(field, inner, address, fail));
                 }
             }
+            PatKind::Array {
+                prefix,
+                rest,
+                suffix,
+            } => self.test_array(p.ty, val, at, (prefix, *rest, suffix), fail),
             PatKind::Or(alternatives) => {
                 let matched = self.b.create_block();
                 let last = alternatives.len().saturating_sub(1);
-                for (at, &alternative) in alternatives.iter().enumerate() {
-                    if at == last {
-                        self.test_pat(alternative, val, fail);
+                for (index, &alternative) in alternatives.iter().enumerate() {
+                    if index == last {
+                        mote_base::stack_guard(|| self.test_at(alternative, val, at, fail));
                         self.b.br(matched, &[]);
                     } else {
                         let next = self.b.create_block();
-                        self.test_pat(alternative, val, next);
+                        mote_base::stack_guard(|| self.test_at(alternative, val, at, next));
                         self.b.br(matched, &[]);
                         self.b.seal(next);
                         self.b.switch_to(next);
@@ -130,6 +144,124 @@ impl Lowerer<'_, '_> {
                 self.b.seal(matched);
                 self.b.switch_to(matched);
             }
+        }
+    }
+
+    /// The address of one field of a value of type `ty` at `at`.
+    fn field_address(&mut self, ty: Ty, at: ValueId, variant: u32, field: u32) -> Option<ValueId> {
+        let agg = self.types.agg(&mut self.b.f, ty)?;
+        let kind = self.b.f.agg(agg).variants[variant as usize].fields[field as usize].kind;
+        if kind == FieldKind::Zst {
+            return None;
+        }
+        let op = Op::FieldAddr {
+            agg,
+            ptr: at,
+            variant,
+            field,
+        };
+        Some(self.b.emit1(op, Type::Ptr, None))
+    }
+
+    /// Compares the length of a string and then each of its bytes.
+    fn test_text(&mut self, text: &str, ty: Ty, val: Val, fail: BlockId) {
+        let Some(value) = val else {
+            mote_base::ice!("a string pattern met a value without bytes");
+        };
+        let (length, data) = if ty == Ty::StrSlice {
+            let length = self.b.emit1(
+                Op::Extract {
+                    agg: value,
+                    index: 0,
+                },
+                Type::I64,
+                None,
+            );
+            let data = self.b.emit1(
+                Op::Extract {
+                    agg: value,
+                    index: 1,
+                },
+                Type::Ptr,
+                None,
+            );
+            (length, data)
+        } else {
+            self.string_parts(value)
+        };
+        let want = self.b.iconst(Type::I64, text.len() as u128);
+        let cond = self.b.icmp(IntPred::Eq, length, want);
+        self.branch_or_fail(cond, fail);
+        for (at, byte) in text.bytes().enumerate() {
+            let offset = self.pointer_offset(at as u64);
+            let op = Op::PtrAdd {
+                ptr: data,
+                offset,
+                inbounds: true,
+            };
+            let address = self.b.emit1(op, Type::Ptr, None);
+            let op = Op::Load {
+                ptr: address,
+                align: 1,
+            };
+            let found = self.b.emit1(op, Type::I8, None);
+            let want = self.b.iconst(Type::I8, u128::from(byte));
+            let cond = self.b.icmp(IntPred::Eq, found, want);
+            self.branch_or_fail(cond, fail);
+        }
+    }
+
+    /// Tests the elements of a fixed array. An instance of a generic function
+    /// can have an array too short for the pattern, which then fails.
+    fn test_array(
+        &mut self,
+        ty: Ty,
+        val: Val,
+        at: Option<ValueId>,
+        (prefix, rest, suffix): (&[PatId], bool, &[PatId]),
+        fail: BlockId,
+    ) {
+        let Some((element, length)) = self.types.array(ty) else {
+            mote_base::ice!("an array pattern of {ty:?}");
+        };
+        let written = (prefix.len() + suffix.len()) as u64;
+        let fits = written == length || rest && written < length;
+        if !fits {
+            let never = self.b.iconst(Type::I1, 0);
+            self.branch_or_fail(never, fail);
+        }
+        let base = at.or_else(|| {
+            let value = val?;
+            let slot = self.new_slot(ty);
+            self.store_to(slot, ty, value);
+            Some(slot)
+        });
+        let stride = self.types.layout(element).size;
+        let from_end = length.saturating_sub(suffix.len() as u64);
+        let front = prefix.iter().enumerate().map(|(i, &pat)| (i as u64, pat));
+        let back = suffix
+            .iter()
+            .enumerate()
+            .map(|(i, &pat)| (from_end + i as u64, pat));
+        for (index, pat) in front.chain(back).collect::<Vec<_>>() {
+            let sized = self.value_type(element).is_some();
+            let address = match base {
+                _ if !sized => None,
+                Some(base) if fits => {
+                    let offset = self.pointer_offset(stride * index);
+                    let op = Op::PtrAdd {
+                        ptr: base,
+                        offset,
+                        inbounds: true,
+                    };
+                    Some(self.b.emit1(op, Type::Ptr, None))
+                }
+                // Nothing runs here: the names still need a value.
+                _ => Some(self.new_slot(element)),
+            };
+            let value = address.and_then(|address| self.load_from(address, element));
+            let inside = address.filter(|_| at.is_some());
+            mote_base::stack_guard(|| self.test_at(pat, value, inside, fail));
         }
     }
 

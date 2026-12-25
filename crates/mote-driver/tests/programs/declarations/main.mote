@@ -1,0 +1,70 @@
+const BASE: Int = 40
+
+struct Options {
+    width: Int = BASE + 2
+    name: String = "plain"
+    on: Bool = true
+    size: (Int, Int) = (1, 2)
+    cells: [Int; 3] = [7, 8, 9]
+    required: Int
+}
+
+struct Sized<T> {
+    count: Int = BASE
+    value: T
+}
+
+enum Job { Idle, Run { tries: Int, code: Int } }
+
+fn three() -> Int {
+    3
+}
+
+const DEFAULTED: Options = Options { required: 5 }
+
+fn check(passed: Bool) {
+    if !passed {
+        let zero = 0
+        let unused = 1 / zero
+    }
+}
+
+fn defaults() {
+    let all = Options { required: 1 }
+    check(all.width == 42 && all.on && all.required == 1)
+    check(all.size.0 == 1 && all.size.1 == 2)
+    check(all.cells[0] == 7 && all.cells[2] == 9)
+    check(
+        match all.name {
+            "plain" => true,
+            _ => false,
+        },
+    )
+    let some = Options { width: 1, on: false, required: 2 }
+    check(some.width == 1 && !some.on && some.cells[1] == 8)
+    let copied = Options { required: 3, ..some }
+    check(copied.width == 1 && !copied.on && copied.required == 3)
+    check(DEFAULTED.width == 42 && DEFAULTED.required == 5)
+    let computed = comptime {
+        let made = Options { required: 9 }
+        made.width + made.required
+    }
+    check(computed == 51)
+
+    let small: Sized<UInt8> = Sized { value: 1 }
+    let large: Sized<Int> = Sized { value: 1 }
+    check(small.count == 40 && large.count == 40)
+
+    let job = Job.Run { tries: three(), code: 4 }
+    check(
+        match job {
+            Job.Run { tries, code } => tries == 3 && code == 4,
+            Job.Idle => false,
+        },
+    )
+}
+
+fn main() {
+    defaults()
+    println(2)
+}
