@@ -1,5 +1,5 @@
 TITLE
-    derived Display on an enum with a payload
+    Display derive on an enum with a payload variant
 
 RULE
     `Display` is derived only for an enum whose variants have no payload.

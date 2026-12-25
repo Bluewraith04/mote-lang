@@ -1,5 +1,5 @@
 TITLE
-    not a derive generator
+    derive function has the wrong signature or is missing
 
 RULE
     A generator is `@derive_fn fn name(input: DeriveInput) -> DeriveOutput`.

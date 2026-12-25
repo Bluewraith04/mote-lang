@@ -1,5 +1,5 @@
 TITLE
-    derived Default on an enum without one @default
+    derive Default on an enum without @default
 
 RULE
     A derived `Default` of an enum takes the one unit variant marked `@default`.
