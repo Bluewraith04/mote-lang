@@ -232,6 +232,11 @@ pub struct DefMap {
     pub prelude: bool,
     /// The position of the root of `std`; its modules follow it.
     pub std_root: usize,
+    /// The position of the first module that holds generated items; the
+    /// modules of `std` are those before it.
+    pub generated_from: usize,
+    /// What `@derive` added.
+    pub derives: Vec<crate::derive::Derived>,
     /// The names that `std.prelude` gives every module.
     pub prelude_names: FxHashMap<Symbol, Entity>,
     /// The traits of `std` the compiler knows.
@@ -259,6 +264,10 @@ impl StableHash for DefMap {
         }
         self.prelude.stable_hash(hasher);
         hasher.write_u64(self.std_root as u64);
+        for derived in &self.derives {
+            hasher.write_u32(derived.file.index());
+            hasher.write_u32(derived.at.lo());
+        }
         hasher.write_u64(self.prelude_names.len() as u64);
         for (_, ast) in &self.extends {
             hasher.write_u32(ast.index());
@@ -298,7 +307,7 @@ impl DefMap {
 
     /// Whether a module is part of `std`.
     pub fn is_std(&self, module: usize) -> bool {
-        module >= self.std_root
+        (self.std_root..self.generated_from).contains(&module)
     }
 
     /// The struct of `std` that is a fixed array.
@@ -319,9 +328,12 @@ impl DefMap {
 
     /// The declaration `name` of the module `module` of `std`.
     pub fn std_item(&self, module: &str, name: &str) -> Option<DefId> {
-        let root = self.modules.get(self.std_root)?;
-        let module = mote_base::intern(module);
-        let &(_, at) = root.children.iter().find(|(n, _)| *n == module)?;
+        let mut at = self.std_root;
+        for segment in module.split('.') {
+            let segment = mote_base::intern(segment);
+            let children = &self.modules.get(at)?.children;
+            at = children.iter().find(|(n, _)| *n == segment)?.1;
+        }
         match self.modules[at].names.get(&mote_base::intern(name))?.entity {
             Entity::Def(def) => Some(def),
             _ => None,
@@ -364,6 +376,12 @@ impl DefMap {
 
     /// The path of a module as written from the root of its package.
     pub fn module_path(&self, module: usize) -> String {
+        // Generated items are of the module of what they are derived from.
+        if module >= self.generated_from
+            && let Some(of) = self.modules[module].parent
+        {
+            return self.module_path(of);
+        }
         match self.modules[module].parent {
             None if self.is_std(module) => "std".to_string(),
             None => "pkg".to_string(),

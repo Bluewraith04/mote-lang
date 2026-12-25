@@ -1,0 +1,8 @@
+@derive(Default)
+enum Way {
+    Up,
+    @default
+    Down,
+}
+
+fn main() {}

@@ -1,0 +1,99 @@
+import std.hash.Hash
+import std.hash.Hasher
+
+@derive(Eq, Ord, TotalOrd, Hash, Clone, Default, Debug)
+struct Point {
+    x: Int
+    y: Int
+}
+
+@derive(Eq, Ord, TotalOrd, Hash, Clone, Default, Debug)
+struct Pair(Int, Bool)
+
+@derive(Eq, Clone, Default, Debug)
+struct Nothing
+
+@derive(Eq, Ord, TotalOrd, Hash, Clone, Default, Debug)
+enum Shape {
+    @default
+    Empty,
+    Circle(Int),
+    Rect { w: Int, h: Int },
+}
+
+@derive(Eq, Ord, Clone, Default, Debug)
+struct Wrap<T> {
+    value: T
+}
+
+@derive(Eq, Display)
+enum Color {
+    Red,
+    @display("deep \"blue\"")
+    Blue,
+}
+
+struct Sum {
+    total: UInt64
+}
+
+extend Sum: Hasher {
+    fn write_u8(var self, value: UInt8) { self.total = self.total * 31 + value as UInt64 }
+    fn write_u16(var self, value: UInt16) { self.total = self.total * 31 + value as UInt64 }
+    fn write_u32(var self, value: UInt32) { self.total = self.total * 31 + value as UInt64 }
+    fn write_u64(var self, value: UInt64) { self.total = self.total * 31 + value }
+}
+
+fn hashed<T: Hash>(value: T) -> UInt64 {
+    var sum = Sum { total: 7 }
+    value.hash(var sum)
+    sum.total
+}
+
+fn main() {
+    let a = Point { x: 1, y: 2 }
+    let b = Point { x: 1, y: 3 }
+    println(a == a.clone())
+    println(a < b)
+    println(a > b)
+    println(a.cmp(b) == Ordering.Less)
+    println(hashed(a))
+    println(hashed(b))
+    let d: Point = Default.default()
+    let e: Shape = Default.default()
+    let p = Pair(4, true)
+    show(a)
+    show(d)
+    show(p)
+    show(p.clone())
+    show(e)
+    show(Shape.Circle(3))
+    show(Shape.Rect { w: 2, h: 5 })
+    show(Shape.Rect { w: 2, h: 5 }.clone())
+    show(Wrap { value: a })
+    show(Nothing)
+    println(Shape.Circle(3) < Shape.Rect { w: 0, h: 0 })
+    println(Shape.Circle(3) == Shape.Circle(3))
+    println(Shape.Circle(3).cmp(Shape.Circle(2)) == Ordering.Greater)
+    println(hashed(e))
+    println(hashed(Shape.Circle(3)))
+    println(hashed(p))
+    println(Wrap { value: 1 } < Wrap { value: 2 })
+    println(Color.Red)
+    println(Color.Blue)
+}
+
+fn show<T: Debug>(value: T) {
+    var out = Out { value: value }
+    println(out)
+}
+
+struct Out<T> {
+    value: T
+}
+
+extend<T: Debug> Out<T>: Display {
+    fn fmt(self, var f: Formatter) -> Result<Null, FmtError> {
+        self.value.fmt(var f)
+    }
+}

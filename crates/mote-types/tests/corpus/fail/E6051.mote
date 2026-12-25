@@ -1,3 +1,7 @@
 const AT: USize = @offset_of<Int>("x") //~ E6051
 
 fn main() {}
+
+fn walk() {
+    comptime for v in @variants<Int>() {} //~ E6051
+}

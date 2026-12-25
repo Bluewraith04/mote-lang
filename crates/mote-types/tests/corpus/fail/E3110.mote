@@ -1,0 +1,6 @@
+@derive(Serialize) //~ E3110
+struct Line {
+    from: Int,
+}
+
+fn main() {}

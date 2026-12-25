@@ -84,12 +84,25 @@ impl Parser<'_> {
         }
     }
 
+    /// `[ .. ]` of literals. A list inside one is read here and rejected by
+    /// the checker.
+    fn attr_list(&mut self) {
+        self.separated(R_BRACKET, |p| {
+            if p.at(L_BRACKET) {
+                p.attr_list();
+                true
+            } else {
+                p.literal().is_some()
+            }
+        });
+    }
+
     fn attr_args(&mut self) {
         self.separated(R_PAREN, |p| {
             let m = p.start();
             match p.current() {
                 AT => p.attrs(),
-                L_BRACKET => p.separated(R_BRACKET, |p| p.literal().is_some()),
+                L_BRACKET => p.attr_list(),
                 k if k.is_literal() => {
                     p.literal();
                 }
@@ -98,7 +111,7 @@ impl Parser<'_> {
                         p.name_ref();
                         p.bump();
                         if p.at(L_BRACKET) {
-                            p.separated(R_BRACKET, |p| p.literal().is_some());
+                            p.attr_list();
                         } else {
                             p.literal();
                         }

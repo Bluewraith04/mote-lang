@@ -1,0 +1,32 @@
+TITLE
+    wrong arguments to @new_variant
+
+RULE
+    `@new_variant` takes a variant and one value for each field of its payload.
+
+WHY
+    The value built is that of the variant.
+
+WRONG
+        enum Shape {
+            Circle(Int),
+        }
+
+        fn main() {
+            let shape = @new_variant<Shape>("Circle", 1, 2) //~ E6053
+        }
+
+RIGHT
+        enum Shape {
+            Circle(Int),
+        }
+
+        fn main() {
+            let shape = @new_variant<Shape>("Circle", 1)
+        }
+
+FIXES
+    1. Give one value for each field, in order.
+
+SEE ALSO
+    E6052

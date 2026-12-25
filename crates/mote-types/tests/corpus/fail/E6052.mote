@@ -5,3 +5,7 @@ struct Point {
 const AT: USize = @offset_of<Point>("y") //~ E6052
 
 fn main() {}
+
+fn read(point: Point) {
+    println(@field(point, "z")) //~ E6052
+}

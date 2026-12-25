@@ -1,0 +1,68 @@
+import std.reflect.TypeKind
+
+struct Config {
+    pub name: String,
+    pub retries: Int,
+    @meta(skip)
+    secret: Int,
+}
+
+enum Shape {
+    Empty,
+    Circle(Int),
+    Rect(Int, Int),
+}
+
+fn show<T>(value: T) {
+    comptime for f in @fields<T>() {
+        println(f.name)
+        println(@field(value, f.name))
+    }
+}
+
+fn total<T>() -> USize {
+    var sum: USize = 0
+    comptime for f in @fields<T>() {
+        sum += @size_of<{ f.ty }>()
+    }
+    sum
+}
+
+fn names<T>() {
+    comptime for v in @variants<T>() {
+        println(v.name)
+        println(v.index)
+    }
+}
+
+fn describe(shape: Shape) {
+    println(@variant_index(shape))
+    if let .Some(found) = @variant_payload(shape, "Circle") {
+        println(found.0)
+    } else if let .Some(sides) = @variant_payload(shape, "Rect") {
+        println(sides.0 + sides.1)
+    } else {
+        println("empty")
+    }
+}
+
+fn is_struct<T>() -> Bool {
+    comptime if @type_info<T>().kind == TypeKind.Struct {
+        true
+    } else {
+        false
+    }
+}
+
+fn main() {
+    var config = Config { name: String.from("mote"), retries: 3, secret: 7 }
+    @field(config, "retries") = 5
+    show(config)
+    println(total<Config>() > 0)
+    names<Shape>()
+    describe(.Empty)
+    describe(@new_variant<Shape>("Circle", 2))
+    describe(@new_variant<Shape>(2, 3, 4))
+    println(is_struct<Config>())
+    println(is_struct<Shape>())
+}

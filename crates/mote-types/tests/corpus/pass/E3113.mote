@@ -1,0 +1,8 @@
+@derive(Display)
+enum Shape {
+    @display("nothing")
+    Empty,
+    Circle,
+}
+
+fn main() {}
