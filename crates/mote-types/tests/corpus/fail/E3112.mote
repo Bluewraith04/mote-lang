@@ -1,0 +1,7 @@
+@derive(Default)
+enum Way { //~ E3112
+    Up,
+    Down,
+}
+
+fn main() {}

@@ -10,8 +10,11 @@ use support::{
 };
 
 /// Programs that start and end.
-const PROGRAMS: [&str; 29] = [
+const PROGRAMS: [&str; 32] = [
     "comptime",
+    "derive",
+    "derive_shapes",
+    "reflect",
     "hello",
     "structs",
     "enums",
@@ -557,4 +560,61 @@ fn the_default_wasm_output_is_named_after_the_source() {
     );
     assert_eq!(result.status, Some(0), "{}", result.stderr);
     assert!(folder.join("main.wasm").is_file());
+}
+
+#[test]
+fn derives_give_the_same_on_the_jit_the_executable_and_wasm() {
+    let (jit, native, wasm) = on_all("derive");
+    let expected = "true\ntrue\nfalse\ntrue\n6760\n6761\n\
+        Point { x: 1, y: 2 }\nPoint { x: 0, y: 0 }\nPair(4, true)\nPair(4, true)\n\
+        Empty\nCircle(3)\nRect { w: 2, h: 5 }\nRect { w: 2, h: 5 }\n\
+        Wrap { value: Point { x: 1, y: 2 } }\nNothing\ntrue\ntrue\ntrue\n\
+        217\n6761\n6852\ntrue\nRed\ndeep \"blue\"\n";
+    assert_eq!(jit.stdout, expected, "{}", jit.stderr);
+    assert_eq!(jit, native);
+    assert_eq!(jit, wasm);
+}
+
+#[test]
+fn reflection_gives_the_same_on_the_jit_the_executable_and_wasm() {
+    let (jit, native, wasm) = on_all("reflect");
+    let expected = "name\nmote\nretries\n5\nsecret\n7\ntrue\n\
+        Empty\n0\nCircle\n1\nRect\n2\n\
+        0\nempty\n1\n2\n2\n7\ntrue\nfalse\n";
+    assert_eq!(jit.stdout, expected, "{}", jit.stderr);
+    assert_eq!(jit, native);
+    assert_eq!(jit, wasm);
+}
+
+#[test]
+fn no_reflection_data_reaches_an_output() {
+    let folder = scratch("targets-no-reflection");
+    let cache = folder.join("cache");
+    let outputs = [
+        build_native("reflect", &folder, &cache),
+        build_wasm("reflect", &folder, &cache),
+    ];
+    for output in outputs {
+        let bytes = std::fs::read(&output).expect("the output is read");
+        for name in [
+            "FieldInfo",
+            "VariantInfo",
+            "TypeInfo",
+            "DeriveInput",
+            "skip",
+        ] {
+            let found = bytes.windows(name.len()).any(|w| w == name.as_bytes());
+            assert!(!found, "`{name}` is in {}", output.display());
+        }
+    }
+}
+
+/// Declarations named like `std` items, without fields, or with const
+/// parameters.
+#[test]
+fn derives_of_unusual_declarations_give_the_same_on_all_back_ends() {
+    let (jit, native, wasm) = on_all("derive_shapes");
+    assert_eq!(jit.stdout, "true\n".repeat(6), "{}", jit.stderr);
+    assert_eq!(jit, native);
+    assert_eq!(jit, wasm);
 }

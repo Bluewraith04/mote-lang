@@ -1,0 +1,35 @@
+struct Eq {}
+struct Option {}
+struct std {}
+
+@derive(Eq, Ord, Clone, Default, Debug)
+struct Braces {}
+
+@derive(Eq, Ord, Clone, Default, Debug, Hash)
+struct One(Int)
+
+@derive(Eq, Clone, Debug, Default, Ord)
+enum Single { @default Only }
+
+@derive(Eq, Debug, Clone)
+struct Fixed<const N: USize, T> where T: Display {
+    items: [T; N]
+    pair: (T, Int)
+    maybe: T?
+}
+
+@derive(Eq, Ord, Debug)
+enum Gen<A, B> { L(A), R(B), Both(A, B) }
+
+fn main() {
+    let b = Braces {}
+    println(b == b.clone())
+    let o = One(3)
+    println(o < One(4))
+    println(Single.Only == Single.Only)
+    let f: Fixed<2, Int> = Fixed { items: [1, 2], pair: (3, 4), maybe: null }
+    println(f == f.clone())
+    let l: Gen<Int, Bool> = Gen.L(1)
+    println(l < Gen.R(true))
+    println(Gen.Both(1, false) > l)
+}

@@ -6,6 +6,7 @@ use mote_base::Target;
 use mote_db::Cx;
 use mote_layout::{Layout, Variants, layout_of};
 use mote_types::comptime::ConstValue;
+use mote_types::reflect::{numbered_type, type_number};
 use mote_types::ty::FloatTy;
 use mote_types::{Ty, adt_instance, def_map};
 
@@ -110,6 +111,7 @@ impl Codec<'_, '_> {
         match (value, self.shape(ty)) {
             (ConstValue::Bool(b), _) => out.set_int(0, layout.size, u128::from(*b)),
             (ConstValue::Char(c), _) => out.set_int(0, layout.size, u128::from(u32::from(*c))),
+            (ConstValue::Type(of), _) => out.set_int(0, layout.size, u128::from(type_number(*of))),
             (ConstValue::Int(v), _) => out.set_int(0, layout.size, *v),
             (ConstValue::Float(bits), _) => out.set_int(0, layout.size, u128::from(*bits)),
             (ConstValue::Str(text), Shape::String) => {
@@ -236,6 +238,10 @@ impl Codec<'_, '_> {
             }
             Shape::Adt(types) => {
                 let map = def_map(self.cx, ());
+                if matches!(ty, Ty::Adt(def, _) if map.std_item("reflect", "Type") == Some(def)) {
+                    let number = blob.int(0, size) as u64;
+                    return Some(ConstValue::Type(numbered_type(number)?));
+                }
                 let is_enum = matches!(ty, Ty::Adt(def, _)
                     if map.def(def).is_some_and(|d| d.kind == mote_types::ty::DefKind::Enum));
                 let at = match &layout.variants {

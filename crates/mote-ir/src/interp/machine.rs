@@ -175,6 +175,7 @@ impl Heap for Memory {
             Blob {
                 bytes,
                 ptrs: Default::default(),
+                width: 0,
             },
             true,
         );
@@ -462,6 +463,7 @@ impl Machine<'_, '_> {
                         let blob = Blob {
                             bytes: global.bytes.clone(),
                             ptrs: Default::default(),
+                            width: 0,
                         };
                         let ptr = self.memory.add(blob, true);
                         self.globals.insert(global.symbol.clone(), ptr);
@@ -1094,6 +1096,20 @@ impl Memory {
         Ok(())
     }
 
+    /// The text a string slice shows.
+    fn text_of(&mut self, value: &V) -> Result<Arc<str>, Stop> {
+        let V::Agg(slice) = value else {
+            mote_base::ice!("text that is not a string slice");
+        };
+        let length = slice.int(0, 8) as u64;
+        let data = *slice
+            .ptrs
+            .get(&8)
+            .ok_or(Stop::Invalid("text without bytes"))?;
+        self.read_string(data, Some(length))
+            .ok_or(Stop::Invalid("bytes that are not text"))
+    }
+
     fn operate(&mut self, op: CompileOp, args: &[V], element: Element) -> Result<Option<V>, Stop> {
         let target = |at: usize| match args.get(at) {
             Some(V::Ptr(p)) => Ok(*p),
@@ -1147,19 +1163,13 @@ impl Memory {
                 None
             }
             CompileOp::StringPushStr => {
-                let V::Agg(slice) = &args[1] else {
-                    mote_base::ice!("text that is not a string slice");
-                };
-                let length = slice.int(0, 8) as u64;
-                let data = *slice
-                    .ptrs
-                    .get(&8)
-                    .ok_or(Stop::Invalid("text without bytes"))?;
-                let text = self
-                    .read_string(data, Some(length))
-                    .ok_or(Stop::Invalid("bytes that are not text"))?;
+                let text = self.text_of(&args[1])?;
                 self.append(target(0)?, &text, pointer)?;
                 None
+            }
+            CompileOp::SameText => {
+                let same = self.text_of(&args[0])? == self.text_of(&args[1])?;
+                Some(V::Int(u128::from(same)))
             }
             CompileOp::HasFeature => {
                 let names = match &args[0] {
@@ -1170,13 +1180,7 @@ impl Memory {
                 let names = names
                     .and_then(|p| self.read_string(p, None))
                     .ok_or(Stop::Invalid("features without names"))?;
-                let V::Agg(slice) = &args[1] else {
-                    mote_base::ice!("text that is not a string slice");
-                };
-                let length = slice.int(0, 8) as u64;
-                let wanted = (slice.ptrs.get(&8))
-                    .and_then(|&data| self.read_string(data, Some(length)))
-                    .ok_or(Stop::Invalid("bytes that are not text"))?;
+                let wanted = self.text_of(&args[1])?;
                 let found = names.split(' ').any(|name| name == &*wanted);
                 Some(V::Int(u128::from(found)))
             }

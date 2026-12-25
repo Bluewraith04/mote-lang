@@ -1,0 +1,33 @@
+TITLE
+    derive Default on an enum without @default
+
+RULE
+    A derived `Default` of an enum takes the one unit variant marked `@default`.
+
+WHY
+    No variant of an enum is the default unless it is named.
+
+WRONG
+        @derive(Default)
+        enum Way { //~ E3112
+            Up,
+            Down,
+        }
+
+        fn main() {}
+
+RIGHT
+        @derive(Default)
+        enum Way {
+            Up,
+            @default
+            Down,
+        }
+
+        fn main() {}
+
+FIXES
+    1. Mark one variant without payload `@default`.
+
+SEE ALSO
+    E3110

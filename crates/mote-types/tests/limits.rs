@@ -86,3 +86,17 @@ fn an_embedded_file_is_bounded() {
     let text = "@embed_str(\"data.bin\")";
     assert_eq!(embedding(text, &[b'a'; 1 << 13], small), ["E6006"]);
 }
+
+#[test]
+fn a_generator_that_does_not_finish_is_an_error() {
+    let text = "@derive(Debug)\nstruct Point {\n    x: Int,\n}\n\nfn main() {}\n";
+    let small = Limits {
+        comptime_steps: 10,
+        ..Limits::default()
+    };
+    assert_eq!(
+        codes(&main_file(text.to_string()), Limits::default()),
+        [""; 0]
+    );
+    assert_eq!(codes(&main_file(text.to_string()), small), ["E6090"]);
+}

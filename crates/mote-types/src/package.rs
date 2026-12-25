@@ -307,6 +307,7 @@ query! {
         recursive_types(cx, &map);
         shared_names(cx, &map);
         overlapping_methods(cx, &map);
+        crate::derive::check_fields(cx);
         crate::coherence::check(cx, &map);
         let imports = extend_headers(cx, &map);
         unused_imports(cx, &map, imports);

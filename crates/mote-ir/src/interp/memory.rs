@@ -15,6 +15,8 @@ pub struct Ptr {
 pub struct Blob {
     pub bytes: Vec<u8>,
     pub ptrs: BTreeMap<u64, Ptr>,
+    /// The widest pointer stored, in bytes.
+    pub width: u64,
 }
 
 impl Blob {
@@ -22,6 +24,7 @@ impl Blob {
         Blob {
             bytes: vec![0; size as usize],
             ptrs: BTreeMap::new(),
+            width: 0,
         }
     }
 
@@ -51,11 +54,12 @@ impl Blob {
     pub fn set_ptr(&mut self, offset: u64, size: u64, ptr: Ptr) {
         self.set_int(offset, size, u128::from(u32::MAX));
         self.ptrs.insert(offset, ptr);
+        self.width = self.width.max(size);
     }
 
     /// Drops the pointers that overlap a range.
     fn forget(&mut self, offset: u64, size: u64) {
-        let from = offset.saturating_sub(7);
+        let from = offset.saturating_sub(self.width.saturating_sub(1));
         let gone: Vec<u64> = self
             .ptrs
             .range(from..offset + size)
@@ -70,6 +74,7 @@ impl Blob {
     pub fn slice(&self, offset: u64, size: u64) -> Blob {
         let at = offset as usize;
         Blob {
+            width: self.width,
             bytes: self.bytes[at..at + size as usize].to_vec(),
             ptrs: self
                 .ptrs
@@ -84,6 +89,7 @@ impl Blob {
         self.forget(offset, size);
         let at = offset as usize;
         self.bytes[at..at + from.bytes.len()].copy_from_slice(&from.bytes);
+        self.width = self.width.max(from.width);
         for (&p, &to) in &from.ptrs {
             self.ptrs.insert(offset + p, to);
         }

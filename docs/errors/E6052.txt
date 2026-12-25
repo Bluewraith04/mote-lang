@@ -2,10 +2,10 @@ TITLE
     unknown field or variant name
 
 RULE
-    A name given to a built-in is that of a field of the type.
+    A name given to a built-in is that of a field or variant of the type.
 
 WHY
-    The built-in reads that field.
+    The built-in reads that member.
 
 WRONG
         struct Point {
@@ -26,7 +26,7 @@ RIGHT
         fn main() {}
 
 FIXES
-    1. Name a field of the type.
+    1. Name a member of the type.
 
 SEE ALSO
     E6051

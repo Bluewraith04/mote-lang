@@ -1,0 +1,6 @@
+@meta(names = ["a", "b"], skip)
+struct Point {
+    x: Int,
+}
+
+fn main() {}

@@ -37,6 +37,21 @@ pub enum ConstValue {
     Variant(u32, Vec<ConstValue>),
     /// The elements of a `List` or `Slice`.
     List(Vec<ConstValue>),
+    /// A `std.reflect.Type`, which only compile time holds.
+    Type(Ty),
+}
+
+impl ConstValue {
+    /// Whether a `Type` is part of the value.
+    pub fn holds_type(&self) -> bool {
+        match self {
+            ConstValue::Type(_) => true,
+            ConstValue::Struct(values)
+            | ConstValue::Variant(_, values)
+            | ConstValue::List(values) => values.iter().any(ConstValue::holds_type),
+            _ => false,
+        }
+    }
 }
 
 /// An expression to evaluate: the body it is the root of, for one instance.
@@ -91,6 +106,10 @@ pub(crate) fn embedded_file(cx: &Cx<'_>, path: &str) -> Option<Arc<Vec<u8>>> {
 
 pub fn set_embedded_file(writer: &mut Writer<'_>, path: String, bytes: Vec<u8>) {
     writer.set::<EmbeddedInput>(mote_base::intern(&path), Arc::new(bytes), Durability::Low);
+}
+
+pub(crate) fn engine_of(cx: &Cx<'_>) -> Option<Engine> {
+    engine_input(cx, ()).map(|EngineValue(engine)| engine)
 }
 
 /// Evaluates one expression.
@@ -377,6 +396,7 @@ pub enum CompileOp {
     StringPush,
     StringPushStr,
     HasFeature,
+    SameText,
 }
 
 /// The operation a function of `std` stands for.
@@ -395,6 +415,7 @@ pub fn compile_op(map: &DefMap, def: DefId) -> Option<CompileOp> {
         ("std.text", "push") => CompileOp::StringPush,
         ("std.text", "push_str") => CompileOp::StringPushStr,
         ("std.target", "has") => CompileOp::HasFeature,
+        ("std.text", "same_text") => CompileOp::SameText,
         _ => return None,
     })
 }

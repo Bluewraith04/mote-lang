@@ -12,6 +12,7 @@ use crate::config::build_config;
 use crate::defs::{
     Binding, DefData, DefMap, Entity, ImportData, ModuleData, PathError, Vis, in_prelude,
 };
+use crate::derive::{self, Derived};
 use crate::lang::Lang;
 use crate::modules::{module_tree, package};
 use crate::report::{error, node_span, unsupported, warning};
@@ -56,6 +57,8 @@ struct Collector<'a, 'db> {
     /// Where each name of each module was declared.
     spans: FxHashMap<(usize, Symbol), Span>,
     disambiguators: FxHashMap<(DefId, DefKind, Symbol), u32>,
+    /// The structs and enums with `@derive`, with their modules.
+    derivable: Vec<(usize, AstId, DefId)>,
 }
 
 pub fn visibility(node: &impl HasVisibility) -> Vis {
@@ -90,6 +93,7 @@ pub fn collect(cx: &Cx<'_>) -> DefMap {
     let mut map = DefMap {
         prelude: package(cx, ()).is_some_and(|p| p.prelude),
         std_root: tree.std_root,
+        generated_from: tree.modules.len(),
         ..DefMap::default()
     };
     for (at, module) in tree.modules.iter().enumerate() {
@@ -114,6 +118,7 @@ pub fn collect(cx: &Cx<'_>) -> DefMap {
         extends: Vec::new(),
         spans: FxHashMap::default(),
         disambiguators: FxHashMap::default(),
+        derivable: Vec::new(),
     };
     for module in 0..collector.map.modules.len() {
         collector.declare_module(module);
@@ -126,6 +131,7 @@ pub fn collect(cx: &Cx<'_>) -> DefMap {
     collector.unnamed_traits();
     collector.std_names();
     collector.extends();
+    collector.derives();
     collector.map
 }
 
@@ -276,6 +282,7 @@ impl Collector<'_, '_> {
             }
             AstItem::StructItem(s) => {
                 self.declare_def(module, file, s, DefKind::Struct, entry, &[]);
+                self.derivable_item(module, s, entry);
             }
             AstItem::EnumItem(e) => {
                 let variants: Vec<Symbol> = e
@@ -286,6 +293,7 @@ impl Collector<'_, '_> {
                     .filter_map(|v| Some(name_of(file, &v)?.0))
                     .collect();
                 self.declare_def(module, file, e, DefKind::Enum, entry, &variants);
+                self.derivable_item(module, e, entry);
             }
             AstItem::TypeItem(t) => {
                 self.declare_def(module, file, t, DefKind::Alias, entry, &[]);
@@ -321,6 +329,24 @@ impl Collector<'_, '_> {
             AstItem::IncludeItem(i) => {
                 not_supported(self, &|| name_of(file, i), "foreign libraries");
             }
+        }
+    }
+
+    /// Records a struct or enum that has `@derive`, if it was declared.
+    fn derivable_item(&mut self, module: usize, node: &(impl HasName + HasAttrs), entry: &Item) {
+        if !node.attrs().any(|a| when::attr_name(&a) == "derive") {
+            return;
+        }
+        let file = self.map.modules[module].file;
+        let binding =
+            name_of(file, node).and_then(|(name, _)| self.map.modules[module].names.get(&name));
+        if let Some(&Binding {
+            entity: Entity::Def(def),
+            ..
+        }) = binding
+            && self.spans_def(def, entry.id)
+        {
+            self.derivable.push((module, entry.id, def));
         }
     }
 
@@ -1040,22 +1066,7 @@ impl Collector<'_, '_> {
             }
             let listed = item.members().into_iter().flat_map(|l| l.members());
             if item.trait_type().is_some() {
-                let parent = self.map.modules[module].def;
-                let name = intern("extend");
-                let def = self.def_id(parent, DefKind::Extend, name);
-                self.define(DefData {
-                    def,
-                    kind: DefKind::Extend,
-                    name,
-                    module,
-                    vis: Vis::Public,
-                    ast,
-                    owner: None,
-                    methods: Vec::new(),
-                    assoc: Vec::new(),
-                    variants: Vec::new(),
-                });
-                self.members(module, file, def, Vis::Private, listed, &members);
+                self.conformance_block(module, file, ast, listed, &members);
                 continue;
             }
             let Some(ty) = item.self_type() else {
@@ -1090,6 +1101,107 @@ impl Collector<'_, '_> {
                     self.member(module, owner, kind, found, vis, entry.id);
                 }
             }
+        }
+    }
+
+    /// Declares an `extend` block that gives a type a trait.
+    fn conformance_block(
+        &mut self,
+        module: usize,
+        file: FileId,
+        ast: AstId,
+        listed: impl Iterator<Item = Member>,
+        members: &[Item],
+    ) -> DefId {
+        let parent = self.map.modules[module].def;
+        let name = intern("extend");
+        let def = self.def_id(parent, DefKind::Extend, name);
+        self.define(DefData {
+            def,
+            kind: DefKind::Extend,
+            name,
+            module,
+            vis: Vis::Public,
+            ast,
+            owner: None,
+            methods: Vec::new(),
+            assoc: Vec::new(),
+            variants: Vec::new(),
+        });
+        self.members(module, file, def, Vis::Private, listed, members);
+        def
+    }
+
+    /// Adds what every `@derive` writes. Generated text is read in a module
+    /// with the names of the derived type's module, where `std` is `std`.
+    fn derives(&mut self) {
+        let mut generated: FxHashMap<usize, usize> = FxHashMap::default();
+        for (module, ast, of) in std::mem::take(&mut self.derivable) {
+            let requested = derive::requested(self.cx, &self.map, module, ast, of);
+            for request in requested {
+                let into = match generated.get(&module) {
+                    Some(&into) => into,
+                    None => {
+                        let into = self.generated_module(module);
+                        generated.insert(module, into);
+                        into
+                    }
+                };
+                self.derive_one(into, of, request);
+            }
+        }
+    }
+
+    fn generated_module(&mut self, of: usize) -> usize {
+        let data = &self.map.modules[of];
+        let (def, file, mut names) = (data.def, data.file, data.names.clone());
+        let root = Binding {
+            entity: Entity::Module(self.map.modules[self.map.std_root].def),
+            vis: Vis::Private,
+            import: None,
+        };
+        names.insert(intern("std"), root);
+        self.map.modules.push(ModuleData {
+            def,
+            parent: Some(of),
+            file,
+            children: Vec::new(),
+            names,
+        });
+        self.map.modules.len() - 1
+    }
+
+    fn derive_one(&mut self, module: usize, of: DefId, request: derive::Requested) {
+        let derive::Requested {
+            file,
+            at,
+            trait_name,
+        } = request;
+        let (Some(tree), Some(parse)) = (item_tree(self.cx, file), parse_file(self.cx, file))
+        else {
+            return;
+        };
+        let root = parse.syntax();
+        let mut entries = tree.items.iter();
+        for node in root.children() {
+            let Some(item) = AstItem::cast(node) else {
+                continue;
+            };
+            let Some(entry) = entries.find(|i| i.kind == item.syntax().kind()) else {
+                continue;
+            };
+            let AstItem::ExtendItem(block) = item else {
+                continue;
+            };
+            let listed = block.members().into_iter().flat_map(|l| l.members());
+            let extend = self.conformance_block(module, file, entry.id, listed, &entry.members);
+            self.map.derives.push(Derived {
+                of,
+                extend,
+                file,
+                at,
+                trait_name,
+            });
         }
     }
 
