@@ -2,7 +2,7 @@
 
 mod support;
 
-use support::{Ran, mote, program, scratch, text};
+use support::{Ran, mote, mote_in, program, scratch, text};
 
 /// `mote` with the arguments in a cache folder of its own.
 fn run(test: &str, args: &[&str]) -> Ran {
@@ -280,6 +280,21 @@ fn emit_ir_prints_the_program() {
 fn jobs_are_taken() {
     let ran = run("cli-jobs", &["check", "-j", "2", text(&program("hello"))]);
     assert_eq!(ran.status, Some(0), "{}", ran.stderr);
+}
+
+#[test]
+fn a_bare_file_name_is_read_from_the_current_folder() {
+    let folder = scratch("cli-bare-name");
+    std::fs::copy(program("hello"), folder.join("main.mote")).expect("the program is copied");
+    for command in ["check", "run"] {
+        let bare = mote_in(
+            &[command, "main.mote"],
+            &folder.join("cache"),
+            Some(&folder),
+        );
+        assert_eq!(bare.status, Some(0), "{command}: {}", bare.stderr);
+        assert_eq!(bare.stderr, "", "{command}");
+    }
 }
 
 #[test]
