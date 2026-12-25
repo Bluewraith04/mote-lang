@@ -9,7 +9,6 @@ mote-base = { version = "0.1.0", path = "../mote-base" }
 mote-db = { version = "0.1.0", path = "../mote-db" }
 mote-layout = { version = "0.1.0", path = "../mote-layout" }
 mote-types = { version = "0.1.0", path = "../mote-types" }
-rustc-hash = "2.1.5"
 
 [lints]
 workspace = true

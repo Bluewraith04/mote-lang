@@ -4,7 +4,7 @@ use std::fmt;
 use std::path::Path;
 use std::sync::Arc;
 
-use rustc_hash::FxHashMap;
+use crate::hash::FxHashMap;
 
 use crate::diag::Diag;
 use crate::ids::Id;

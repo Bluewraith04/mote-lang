@@ -2,13 +2,13 @@
 
 use std::any::{Any, TypeId};
 use std::cell::RefCell;
-use std::hash::{BuildHasher, BuildHasherDefault};
+use std::hash::BuildHasher;
 use std::sync::OnceLock;
 use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
 
 use mote_base::{CancelToken, DiagSink, Diagnostic};
+use mote_base::{FxHashMap, FxHashSet, Seeded};
 use parking_lot::{Mutex, RwLock};
-use rustc_hash::{FxHashMap, FxHashSet, FxHasher};
 
 use crate::cx::Cx;
 use crate::db::{DbOptions, MemoryUse, QueryStats};
@@ -222,7 +222,7 @@ impl Shared {
     /// The table of type `T` and its number, made on first use.
     pub fn table<T: Table + Default>(&self) -> (u32, &T) {
         let id = TypeId::of::<T>();
-        let start = BuildHasherDefault::<FxHasher>::default().hash_one(id) as usize;
+        let start = Seeded::default().hash_one(id) as usize;
         for probe in 0..TABLES {
             let at = start.wrapping_add(probe) % TABLES;
             let (found, table) =

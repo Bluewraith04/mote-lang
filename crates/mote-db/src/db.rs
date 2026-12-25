@@ -4,8 +4,8 @@ use std::hash::Hash;
 use std::panic::{AssertUnwindSafe, catch_unwind, resume_unwind};
 use std::sync::Arc;
 
+use mote_base::FxHashSet;
 use mote_base::{CancelToken, Cancelled, Id, Limits};
-use rustc_hash::FxHashSet;
 
 use crate::cx::Cx;
 use crate::events::{Event, explain};

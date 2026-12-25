@@ -19,11 +19,11 @@ mod reflect;
 
 use std::sync::Arc;
 
+use mote_base::FxHashSet;
 use mote_base::{Code, Diag, FileId, Span, Symbol, intern};
 use mote_db::Cx;
 use mote_syntax::SyntaxNode;
 use mote_syntax::ast::{self, AstNode};
-use rustc_hash::FxHashSet;
 
 use crate::body::{
     BinaryOp, Callee, Expr, ExprId, ExprKind, Literal, LocalId, LoopId, PatId, PatKind, TypedBody,

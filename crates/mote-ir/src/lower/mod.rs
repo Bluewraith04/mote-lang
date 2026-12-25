@@ -14,6 +14,7 @@ pub use start::{START, lower_start};
 
 use std::sync::Arc;
 
+use mote_base::FxHashMap;
 use mote_base::{Code, Diag, Span, Target};
 use mote_db::Cx;
 use mote_types::body::{ExprId, ExprKind, LocalId, LoopId, PatId, PatKind};
@@ -26,7 +27,6 @@ use mote_types::{
     CheckedBody, DefMap, Ty, TyList, argument_names, def_map, generics_of, instance_body,
     item_signature, normalize_concrete, symbol_arguments,
 };
-use rustc_hash::FxHashMap;
 
 use crate::builder::{Builder, Variable};
 use crate::ir::{BlockId, FaultKind, Function, Level, LocId, Op, Signature, Type, ValueId};

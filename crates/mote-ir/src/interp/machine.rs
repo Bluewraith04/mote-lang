@@ -6,11 +6,11 @@
 use std::rc::Rc;
 use std::sync::Arc;
 
+use mote_base::FxHashMap;
 use mote_base::{Code, Diag, Limits, Span};
 use mote_db::Cx;
 use mote_types::Ty;
 use mote_types::comptime::{CompileOp, ConstValue};
-use rustc_hash::FxHashMap;
 
 use super::memory::{Blob, Ptr};
 use super::value::{Heap, STRING_BYTES, string_object};

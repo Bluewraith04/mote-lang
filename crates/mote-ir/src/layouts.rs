@@ -2,6 +2,7 @@
 
 use std::sync::Arc;
 
+use mote_base::FxHashMap;
 use mote_base::{Target, TargetSpec};
 use mote_db::Cx;
 use mote_layout::{Abi, Layout, Scalar, ScalarKind, Variants, layout_of};
@@ -9,7 +10,6 @@ use mote_types::callable::closure;
 use mote_types::sig::AdtSig;
 use mote_types::ty::DefId;
 use mote_types::{Ty, TyList, adt_instance, argument_names, def_map, type_name};
-use rustc_hash::FxHashMap;
 
 use crate::ir::{AggClass, AggField, AggId, AggLayout, AggVariant, FieldKind, Function, Tag, Type};
 

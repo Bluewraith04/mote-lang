@@ -622,10 +622,12 @@ fn reflection_gives_the_same_on_the_jit_the_executable_and_wasm() {
 fn no_reflection_data_reaches_an_output() {
     let folder = scratch("targets-no-reflection");
     let cache = folder.join("cache");
-    let outputs = [
-        build_native("reflect", &folder, &cache),
-        build_wasm("reflect", &folder, &cache),
-    ];
+    let outputs = ["reflect", "derive"].into_iter().flat_map(|program| {
+        [
+            build_native(program, &folder, &cache),
+            build_wasm(program, &folder, &cache),
+        ]
+    });
     for output in outputs {
         let bytes = std::fs::read(&output).expect("the output is read");
         for name in [

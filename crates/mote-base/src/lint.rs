@@ -1,6 +1,6 @@
 //! Lint levels and groups.
 
-use rustc_hash::FxHashMap;
+use crate::hash::FxHashMap;
 
 use crate::registry::{Code, CodeInfo, REGISTRY};
 

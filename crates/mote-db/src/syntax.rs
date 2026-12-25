@@ -2,11 +2,11 @@
 
 use std::sync::Arc;
 
+use mote_base::FxHashMap;
 use mote_base::{
     FileId, Id, LineIndex, NormPath, SourceProvider, StableHash, StableHasher, Symbol, intern,
 };
 use mote_syntax::{Green, GreenNode, GreenToken, Parse, SyntaxElement, SyntaxKind, SyntaxNode};
-use rustc_hash::FxHashMap;
 
 use crate::cx::Cx;
 use crate::db::Writer;
@@ -232,19 +232,99 @@ pub fn ast_node(cx: &Cx<'_>, id: AstId) -> Option<SyntaxNode> {
         Some(parent) => ast_node(cx, parent)?,
         None => parse_file(cx, key.file)?.syntax(),
     };
-    let lists = parent.children().filter(|n| is_member_list(n.kind()));
-    let nested = lists.flat_map(|list| list.children());
-    let items: Vec<SyntaxNode> = if key.parent.is_some() && !has_members(parent.kind()) {
-        items_in_bodies(&parent)
-    } else {
-        parent.children().chain(nested).collect()
-    };
-    let mut same = 0;
-    items.into_iter().find(|node| {
-        let found = node.kind() == key.kind && same == key.index;
-        same += u32::from(node.kind() == key.kind);
-        found
+    if key.parent.is_some() && !has_members(parent.kind()) {
+        let mut same = items_in_bodies(&parent)
+            .into_iter()
+            .filter(|node| node.kind() == key.kind);
+        return same.nth(key.index as usize);
+    }
+    let places = item_places(cx, (key.file, key.parent));
+    let steps = places.steps(key.kind, key.index)?;
+    steps.iter().try_fold(parent, |node, step| {
+        node.child_node_at(step.child as usize, step.offset)
     })
+}
+
+/// One step down a tree: a child and where it starts in its parent.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct Step {
+    child: u32,
+    offset: u32,
+}
+
+/// Where the items directly in a file, trait or `extend` block are, by kind
+/// and in order.
+#[derive(Debug, Default, PartialEq, Eq)]
+pub struct ItemPlaces(Vec<(SyntaxKind, Vec<Vec<Step>>)>);
+
+impl ItemPlaces {
+    fn add(&mut self, kind: SyntaxKind, steps: Vec<Step>) {
+        match self.0.iter_mut().find(|(of, _)| *of == kind) {
+            Some((_, found)) => found.push(steps),
+            None => self.0.push((kind, vec![steps])),
+        }
+    }
+
+    fn steps(&self, kind: SyntaxKind, index: u32) -> Option<&[Step]> {
+        let (_, found) = self.0.iter().find(|(of, _)| *of == kind)?;
+        found.get(index as usize).map(Vec::as_slice)
+    }
+}
+
+impl StableHash for ItemPlaces {
+    fn stable_hash(&self, hasher: &mut StableHasher) {
+        hasher.write_u64(self.0.len() as u64);
+        for (kind, found) in &self.0 {
+            hasher.write_u32(*kind as u32);
+            hasher.write_u64(found.len() as u64);
+            for steps in found {
+                hasher.write_u64(steps.len() as u64);
+                for step in steps {
+                    hasher.write_u32(step.child);
+                    hasher.write_u32(step.offset);
+                }
+            }
+        }
+    }
+}
+
+/// The child nodes of `node`, each with the step that reaches it.
+fn child_steps(node: &SyntaxNode) -> impl Iterator<Item = (Step, SyntaxNode)> {
+    let start = node.text_range().start;
+    let elements = node.children_with_tokens().enumerate();
+    elements.filter_map(move |(child, element)| {
+        let offset = element.text_range().start - start;
+        let child = child as u32;
+        Some((Step { child, offset }, element.into_node()?))
+    })
+}
+
+query! {
+    /// The places of the items in a file, or in one of its items.
+    pub struct ItemPlacesQuery as fn item_places(cx, key: (FileId, Option<AstId>)) -> Arc<ItemPlaces> {
+        let (file, parent) = key;
+        let node = match parent {
+            Some(parent) => ast_node(cx, parent),
+            None => parse_file(cx, file).map(|parsed| parsed.syntax()),
+        };
+        let mut places = ItemPlaces::default();
+        let Some(node) = node else {
+            return Arc::new(places);
+        };
+        let mut lists = Vec::new();
+        for (step, child) in child_steps(&node) {
+            places.add(child.kind(), vec![step]);
+            if is_member_list(child.kind()) {
+                lists.push((step, child));
+            }
+        }
+        for (list, node) in lists {
+            for (step, child) in child_steps(&node) {
+                places.add(child.kind(), vec![list, step]);
+            }
+        }
+        Arc::new(places)
+    }
 }
 
 /// The items written in the bodies of `item`, in source order, without those

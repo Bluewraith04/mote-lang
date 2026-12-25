@@ -150,6 +150,24 @@ fn a_length_that_an_instance_cannot_compute_is_reported() {
 }
 
 #[test]
+fn an_error_in_derived_code_notes_the_expansion() {
+    let folder = scratch("cli-expansion");
+    let main = folder.join("main.mote");
+    let source = "@derive(Eq)\nstruct P {\n    x: Int\n}\n\nextend P: Eq {\n    \
+                  fn eq(self, other: Self) -> Bool {\n        true\n    }\n}\n\nfn main() {}\n";
+    std::fs::write(&main, source).expect("the file is written");
+    let ran = mote(&["check", text(&main)], &folder.join("cache"));
+    assert_eq!(ran.status, Some(1), "{}", ran.stderr);
+    assert!(ran.stderr.contains("error[E3051]"), "{}", ran.stderr);
+    assert!(
+        ran.stderr
+            .contains("= note: in this expansion of `@derive(Eq)` at "),
+        "{}",
+        ran.stderr
+    );
+}
+
+#[test]
 fn a_step_limit_that_is_too_low_is_reported() {
     let file = text(&program("comptime")).to_string();
     let ran = run("cli-steps", &["check", "--comptime-steps=10", &file]);

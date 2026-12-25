@@ -3,11 +3,11 @@
 
 use std::sync::Arc;
 
+use mote_base::FxHashSet;
 use mote_base::{Code, Diag, FileId, StableHash, StableHasher, Symbol};
 use mote_db::{Cx, Participant, query};
 use mote_syntax::SyntaxNode;
 use mote_syntax::ast::{self, *};
-use rustc_hash::FxHashSet;
 
 use crate::collect::{name_of, name_ref};
 use crate::defs::{DefData, DefMap, Entity, PathError, def_map};

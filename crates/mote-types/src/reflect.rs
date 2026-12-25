@@ -2,10 +2,10 @@
 
 use std::sync::{LazyLock, Mutex};
 
+use mote_base::FxHashMap;
 use mote_db::Cx;
 use mote_db::syntax::ast_node;
 use mote_syntax::ast::{self, AstNode, HasAttrs};
-use rustc_hash::FxHashMap;
 
 use crate::comptime::{ConstValue, has_indirections};
 use crate::config::build_config;

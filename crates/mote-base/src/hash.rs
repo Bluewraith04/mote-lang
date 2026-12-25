@@ -1,9 +1,48 @@
-//! Hashing that gives the same value on every host.
+//! Hashing that gives the same value on every host, and the hash maps of the
+//! compiler.
 
+use std::collections::{HashMap, HashSet};
+use std::hash::BuildHasher;
+use std::sync::OnceLock;
+
+use rustc_hash::{FxHasher, FxSeededState};
 use xxhash_rust::xxh3::Xxh3;
 
 use crate::intern::Symbol;
 use crate::span::Span;
+
+/// The hasher of [`FxHashMap`] and [`FxHashSet`], seeded by `MOTE_HASH_SEED`, or by 0.
+///
+/// No output depends on the seed; the determinism tests vary it.
+#[derive(Clone)]
+pub struct Seeded(FxSeededState);
+
+impl Default for Seeded {
+    fn default() -> Seeded {
+        static SEED: OnceLock<usize> = OnceLock::new();
+        let seed = *SEED.get_or_init(|| {
+            let given = std::env::var("MOTE_HASH_SEED").ok();
+            given
+                .and_then(|seed| seed.parse::<u64>().ok())
+                .map_or(0, |seed| seed as usize)
+        });
+        Seeded(FxSeededState::with_seed(seed))
+    }
+}
+
+impl BuildHasher for Seeded {
+    type Hasher = FxHasher;
+
+    fn build_hasher(&self) -> FxHasher {
+        self.0.build_hasher()
+    }
+}
+
+/// A hash map; its order of iteration is not fixed.
+pub type FxHashMap<K, V> = HashMap<K, V, Seeded>;
+
+/// A hash set; its order of iteration is not fixed.
+pub type FxHashSet<K> = HashSet<K, Seeded>;
 
 /// 128-bit identity of a value. It is not a security hash.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]

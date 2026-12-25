@@ -3,9 +3,9 @@
 use std::hash::Hash;
 use std::mem::size_of;
 
+use mote_base::FxHashMap;
 use mote_base::{Arena, Id};
 use parking_lot::RwLock;
-use rustc_hash::FxHashMap;
 
 use crate::db::MemoryUse;
 use crate::runtime::Table;

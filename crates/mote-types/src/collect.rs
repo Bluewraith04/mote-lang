@@ -1,12 +1,12 @@
 //! Builds the [`DefMap`]: declarations, imports, then `extend` blocks.
 
+use mote_base::FxHashMap;
 use mote_base::{Code, FileId, Span, Symbol, intern};
 use mote_db::Cx;
 use mote_db::syntax::{AstId, Item, ast_node, body_items, item_tree, parse_file};
 use mote_syntax::ast::Item as AstItem;
 use mote_syntax::ast::*;
 use mote_syntax::{SyntaxKind, SyntaxNode};
-use rustc_hash::FxHashMap;
 
 use crate::config::build_config;
 use crate::defs::{

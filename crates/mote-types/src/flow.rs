@@ -1,8 +1,8 @@
 //! Assignment of bindings declared without a value: each is assigned before
 //! it is read, and a `let` only once.
 
+use mote_base::FxHashSet;
 use mote_base::{Code, Diag};
-use rustc_hash::FxHashSet;
 
 use crate::body::{Condition, ExprId, ExprKind, LocalId, LoopId, Stmt, TypedBody};
 use crate::report::error;

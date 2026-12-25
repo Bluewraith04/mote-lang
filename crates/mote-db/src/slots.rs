@@ -1,10 +1,10 @@
 //! A sharded, append-only map from keys to numbered slots.
 
-use std::hash::{BuildHasher, BuildHasherDefault, Hash};
+use std::hash::{BuildHasher, Hash};
 use std::sync::Arc;
 
+use mote_base::{FxHashMap, Seeded};
 use parking_lot::RwLock;
-use rustc_hash::{FxHashMap, FxHasher};
 
 const SHARD_BITS: u32 = 6;
 const SHARDS: usize = 1 << SHARD_BITS;
@@ -40,7 +40,7 @@ impl<K, S> Default for Slots<K, S> {
 
 impl<K: Clone + Eq + Hash, S: Default> Slots<K, S> {
     fn shard(&self, key: &K) -> usize {
-        let hash = BuildHasherDefault::<FxHasher>::default().hash_one(key);
+        let hash = Seeded::default().hash_one(key);
         (hash >> (u64::BITS - SHARD_BITS)) as usize
     }
 

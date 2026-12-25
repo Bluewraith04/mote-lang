@@ -8,7 +8,8 @@ use std::cell::RefCell;
 use std::sync::Arc;
 
 use mote_base::{
-    Code, Diag, FileId, NormPath, Report, Severity, Span, StableHash, StableHasher, Symbol, intern,
+    ChainStep, Code, Diag, FileId, NormPath, Report, Severity, Span, StableHash, StableHasher,
+    Symbol, intern,
 };
 use mote_db::syntax::{AstId, ast_node, parse_file};
 use mote_db::{Cx, Db, DbOptions, Durability, query};
@@ -673,9 +674,9 @@ fn field_spans(cx: &Cx<'_>, map: &DefMap, def: DefId) -> Vec<Span> {
     found
 }
 
-/// Moves what was found in generated text to the `@derive` that wrote it.
-/// Warnings there are dropped, and errors that follow from a field lacking
-/// the trait.
+/// Moves what was found in generated text to the `@derive` that wrote it, and
+/// notes the expansion. Warnings there are dropped, and errors that follow
+/// from a field lacking the trait.
 pub(crate) fn relocate(cx: &Cx<'_>, report: &mut Report) {
     let map = def_map(cx, ());
     if map.derives.is_empty() {
@@ -690,23 +691,32 @@ pub(crate) fn relocate(cx: &Cx<'_>, report: &mut Report) {
         .collect();
     let (mut errors, mut warnings) = (0, 0);
     report.diagnostics.retain_mut(|diag| {
+        let labels = diag.secondary.iter().chain(&diag.related);
+        let mut labelled = labels.filter_map(|label| of(label.span.file));
+        let primary = of(diag.primary.span.file);
+        let expanded = primary.or_else(|| labelled.next());
         diag.secondary.retain(|label| of(label.span.file).is_none());
         diag.related.retain(|label| of(label.span.file).is_none());
         diag.suggestions
             .retain(|s| s.edits.iter().all(|e| of(e.span.file).is_none()));
-        let Some(derived) = of(diag.primary.span.file) else {
-            return true;
-        };
-        if diag.severity != Severity::Error {
-            warnings += 1;
-            return false;
+        if let Some(derived) = primary {
+            if diag.severity != Severity::Error {
+                warnings += 1;
+                return false;
+            }
+            if explained.contains(&derived.at) {
+                errors += 1;
+                return false;
+            }
+            diag.primary.span = derived.at;
+            diag.primary.text = "required by this derive".to_string();
         }
-        if explained.contains(&derived.at) {
-            errors += 1;
-            return false;
+        if let Some(derived) = expanded {
+            diag.chain.push(ChainStep {
+                span: derived.at,
+                text: format!("in this expansion of `@derive({})`", derived.trait_name),
+            });
         }
-        diag.primary.span = derived.at;
-        diag.primary.text = "required by this derive".to_string();
         true
     });
     report.errors = report.errors.saturating_sub(errors);
