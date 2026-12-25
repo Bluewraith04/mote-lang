@@ -5,6 +5,55 @@
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
+use std::time::{Duration, Instant};
+
+/// Every file under `folder`.
+pub fn files(folder: &Path) -> Vec<PathBuf> {
+    let mut found = Vec::new();
+    let Ok(entries) = fs::read_dir(folder) else {
+        return found;
+    };
+    for entry in entries.flatten() {
+        let path = entry.path();
+        if path.is_dir() {
+            found.extend(files(&path));
+        } else {
+            found.push(path);
+        }
+    }
+    found
+}
+
+/// Copies a program of the corpus into `folder` and gives its main file.
+pub fn copy_program(name: &str, folder: &Path) -> PathBuf {
+    let written = program(name);
+    let source = written.parent().expect("a program folder");
+    for file in files(source) {
+        let below = file.strip_prefix(source).expect("below the program");
+        fs::copy(&file, folder.join(below)).expect("the program is copied");
+    }
+    folder.join("main.mote")
+}
+
+/// Builds `main` to `output`, which must succeed, and gives the time it took.
+#[track_caller]
+pub fn build(main: &Path, output: &Path, cache: &Path, extra: &[&str]) -> Duration {
+    let output_flag = format!("--output={}", text(output));
+    let mut args = vec!["build", text(main), output_flag.as_str()];
+    args.extend_from_slice(extra);
+    let start = Instant::now();
+    let ran = mote(&args, cache);
+    let elapsed = start.elapsed();
+    assert_eq!(ran.status, Some(0), "{}", ran.stderr);
+    elapsed
+}
+
+/// Replaces the first `from` of a file by `to`.
+pub fn edit(main: &Path, from: &str, to: &str) {
+    let source = fs::read_to_string(main).expect("the file reads");
+    assert!(source.contains(from), "{from:?} is in the file");
+    fs::write(main, source.replacen(from, to, 1)).expect("the file is written");
+}
 
 /// The main file of a program of `tests/programs`.
 pub fn program(name: &str) -> PathBuf {
