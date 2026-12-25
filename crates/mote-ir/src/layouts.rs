@@ -5,9 +5,10 @@ use std::sync::Arc;
 use mote_base::{Target, TargetSpec};
 use mote_db::Cx;
 use mote_layout::{Abi, Layout, Scalar, ScalarKind, Variants, layout_of};
+use mote_types::callable::closure;
 use mote_types::sig::AdtSig;
 use mote_types::ty::DefId;
-use mote_types::{Ty, TyList, adt_instance, argument_names, def_map};
+use mote_types::{Ty, TyList, adt_instance, argument_names, def_map, type_name};
 use rustc_hash::FxHashMap;
 
 use crate::ir::{AggClass, AggField, AggId, AggLayout, AggVariant, FieldKind, Function, Tag, Type};
@@ -77,7 +78,9 @@ impl<'a, 'cx> Types<'a, 'cx> {
             return None;
         }
         Some(match ty {
-            Ty::Adt(..) | Ty::StrSlice => Type::Agg(self.agg(f, ty)?),
+            Ty::Adt(..) | Ty::StrSlice | Ty::Fn(..) | Ty::Closure(..) => {
+                Type::Agg(self.agg(f, ty)?)
+            }
             Ty::Param(_) | Ty::Var(_) | Ty::Error => {
                 mote_base::ice!("the type {ty:?} reached the IR")
             }
@@ -193,6 +196,19 @@ impl<'a, 'cx> Types<'a, 'cx> {
                     mote_base::ice!("the layout of a definition that is not a type was asked for");
                 };
                 (self.name_of(def, args), field_types(&adt))
+            }
+            // The code and the environment; each is a pointer, as the data of
+            // a `String` is.
+            Ty::Fn(..) => {
+                let name = type_name(&def_map(self.cx, ()), ty);
+                (name, vec![vec![Ty::String, Ty::String]])
+            }
+            Ty::Closure(..) => {
+                let count = closure(ty).map_or(0, |c| c.captures.len());
+                (
+                    type_name(&def_map(self.cx, ()), ty),
+                    vec![vec![Ty::String; count]],
+                )
             }
             _ => mote_base::ice!("the type {ty:?} has no aggregate layout"),
         }

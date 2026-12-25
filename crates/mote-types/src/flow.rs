@@ -131,6 +131,14 @@ impl Flow<'_> {
             ExprKind::Len(base) => self.expr(*base),
             ExprKind::Comptime { value, .. } => self.expr(*value),
             ExprKind::Const(_) | ExprKind::Intrinsic { .. } => {}
+            ExprKind::Closure { index } => self.closure(id, *index),
+            ExprKind::CallValue { callee, args, .. } => {
+                self.expr(*callee);
+                for &arg in args {
+                    self.expr(arg);
+                }
+            }
+            ExprKind::FnValue(value) => self.expr(*value),
             ExprKind::Unroll { id, copies } => self.unroll(*id, copies),
             ExprKind::Call { receiver, args, .. } => {
                 if let Some(receiver) = *receiver {
@@ -253,6 +261,21 @@ impl Flow<'_> {
                 self.state = None;
             }
         }
+    }
+
+    /// A closure reads what it captures where it is written. Its body runs
+    /// apart from the code around it.
+    fn closure(&mut self, at: ExprId, index: u32) {
+        let body = self.body;
+        let closure = &body.closures[index as usize];
+        for &local in &closure.captures {
+            self.read(at, local);
+        }
+        let around = self.state.clone();
+        let loops = std::mem::take(&mut self.loops);
+        self.expr(closure.root);
+        self.loops = loops;
+        self.state = around;
     }
 
     fn statement(&mut self, stmt: &Stmt) {

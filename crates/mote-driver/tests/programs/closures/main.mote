@@ -1,0 +1,169 @@
+import std.ops.Call as _
+import std.ops.CallMut as _
+
+struct Range {
+    at: Int
+    end: Int
+}
+
+extend Range: Iter {
+    type Item = Int
+
+    fn next(var self) -> Int? {
+        if self.at >= self.end {
+            return null
+        }
+        let at = self.at
+        self.at += 1
+        at
+    }
+}
+
+struct Map<I: Iter, F> {
+    source: I
+    map: F
+}
+
+extend<I: Iter, F: fn(I.Item) -> Int> Map<I, F>: Iter {
+    type Item = Int
+
+    fn next(var self) -> Int? {
+        match self.source.next() {
+            Some(item) => (self.map)(item),
+            None => null,
+        }
+    }
+}
+
+struct Point {
+    x: Int
+    y: Int
+}
+
+extend Point {
+    fn sum(self) -> Int {
+        self.x + self.y
+    }
+
+    fn scaled(self, by: Int) -> Int {
+        (self.x + self.y) * by
+    }
+}
+
+fn apply<F: fn(Int) -> Int>(f: F, x: Int) -> Int {
+    f(x)
+}
+
+fn twice<F: var fn()>(var f: F) {
+    f()
+    f()
+}
+
+fn once<F: move fn() -> Int>(f: F) -> Int {
+    f()
+}
+
+fn each<F: var fn(Int)>(end: Int, var f: F) {
+    for i in 0..end {
+        f(i)
+    }
+}
+
+fn through<F: fn(Int) -> Int>(f: F) -> Int {
+    apply(f, 10) + apply(|x| f(x) + 1, 20)
+}
+
+fn pointer(f: fn(Int) -> Int, x: Int) -> Int {
+    f(x)
+}
+
+fn double(x: Int) -> Int {
+    x * 2
+}
+
+fn add(a: Int, b: Int) -> Int {
+    a + b
+}
+
+fn identity<T>(x: T) -> T {
+    x
+}
+
+fn bump(var n: Int) {
+    n += 1
+}
+
+fn choose(up: Bool) -> fn(Int) -> Int {
+    if up {
+        double
+    } else {
+        |x| x - 1
+    }
+}
+
+struct Table {
+    op: fn(Int, Int) -> Int
+}
+
+fn main() {
+    let base = 100
+    println(apply(|x| x + base, 1))
+    println(apply(double, 21))
+    println(apply(identity, 7))
+    println(through(|x| x * base))
+
+    var count = 0
+    twice(|| count += 1)
+    println(count)
+
+    var total = 0
+    each(5, |i| total += i)
+    println(total)
+
+    var add_one = || total += 1
+    add_one()
+    add_one.call_mut(null)
+    println(total)
+
+    let offset = |x: Int| x + base
+    println(offset(2))
+    println(offset.call((3,)))
+    println(once(|| base * 2))
+
+    println(pointer(double, 4))
+    println(pointer(|x| x * x, 5))
+    println(choose(true)(6))
+    println(choose(false)(6))
+
+    let table = Table { op: add }
+    println((table.op)(2, 3))
+    var op = add
+    op = add
+    println(op(4, 5))
+    let held: fn(var Int) = bump
+    var n = 1
+    held(var n)
+    held(var n)
+    println(n)
+
+    let point = Point { x: 3, y: 4 }
+    let sum = point.sum
+    let scaled = point.scaled
+    println(sum())
+    println(scaled(10))
+    let scale = Point.scaled
+    println(scale(point, 2))
+
+    let outer = |a: Int| {
+        let inner = |b: Int| a + b + base
+        inner(a)
+    }
+    println(outer(1))
+
+    var mapped = Map { source: Range { at: 0, end: 4 }, map: double }
+    var sum_of = 0
+    for value in mapped {
+        sum_of += value
+    }
+    println(sum_of)
+}

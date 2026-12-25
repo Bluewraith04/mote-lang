@@ -317,6 +317,9 @@ impl Intrinsic {
 pub enum Callee {
     Direct(CalleeRef),
     Intrinsic(Intrinsic),
+    /// The function at the address the first argument holds; the signature is
+    /// that of the others.
+    Indirect(Signature),
 }
 
 impl Callee {
@@ -324,6 +327,7 @@ impl Callee {
         match self {
             Callee::Direct(callee) => callee.sig.clone(),
             Callee::Intrinsic(intrinsic) => intrinsic.signature(),
+            Callee::Indirect(sig) => sig.clone(),
         }
     }
 }
@@ -439,6 +443,8 @@ pub enum FaultKind {
     BrokenPipe,
     /// A function was called with arguments it does not accept.
     ContractViolated,
+    /// The code before it has written what went wrong.
+    Reported,
 }
 
 /// A branch to a block, with one operand per parameter of the block.
@@ -462,6 +468,8 @@ pub enum Op {
     Fconst(u64),
     Null,
     GlobalAddr(GlobalId),
+    /// The address of a function, to be called indirectly.
+    FuncAddr(CalleeRef),
     Unary(UnOp, ValueId),
     Binary(BinOp, ValueId, ValueId),
     /// Results: the wrapped value and an `i1` that tells whether it overflowed.
@@ -585,7 +593,8 @@ impl Op {
     /// Calls `f` on every operand, which it may replace.
     pub fn for_each_use_mut(&mut self, mut f: impl FnMut(&mut ValueId)) {
         match self {
-            Op::Iconst(_) | Op::Fconst(_) | Op::Null | Op::GlobalAddr(_) | Op::Slot(_) => {}
+            Op::Iconst(_) | Op::Fconst(_) | Op::Null | Op::Slot(_) => {}
+            Op::GlobalAddr(_) | Op::FuncAddr(_) => {}
             Op::Unreachable => {}
             Op::Unary(_, a) | Op::Cast(_, a) | Op::TagOf(a) => f(a),
             Op::Binary(_, a, b) | Op::Overflow(_, a, b) | Op::ICmp(_, a, b) | Op::FCmp(_, a, b) => {

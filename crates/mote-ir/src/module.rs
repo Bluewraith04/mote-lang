@@ -42,10 +42,11 @@ impl Module {
         for function in self.functions.values() {
             errors.extend(verify(function));
             for inst in &function.insts {
-                let Op::Call {
+                let (Op::Call {
                     callee: Callee::Direct(target),
                     ..
-                } = &inst.op
+                }
+                | Op::FuncAddr(target)) = &inst.op
                 else {
                     continue;
                 };

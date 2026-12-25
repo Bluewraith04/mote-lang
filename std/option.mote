@@ -1,5 +1,8 @@
 //! A value that may be absent.
 
+import pkg.fmt.stderr
+import pkg.sys
+
 pub enum Option<T> { Some(T), None }
 
 extend<T> Option<T> {
@@ -12,6 +15,99 @@ extend<T> Option<T> {
 
     pub fn is_none(self) -> Bool {
         !self.is_some()
+    }
+
+    /// The value. Faults without one.
+    pub fn unwrap(move self) -> T {
+        self!
+    }
+
+    /// The value. Faults with `msg` without one.
+    pub fn expect(move self, msg: StrSlice) -> T {
+        match self {
+            Some(value) => value,
+            None => {
+                var out = stderr()
+                let _ = out.write("fault: expect failed: ")
+                let _ = out.write(msg)
+                let _ = out.write("\n")
+                sys.reported_fault()
+            }
+        }
+    }
+
+    /// The value, or what `f` gives without one.
+    pub fn unwrap_or_else<F: move fn() -> T>(move self, move f: F) -> T {
+        match self {
+            Some(value) => value,
+            None => f(),
+        }
+    }
+
+    /// What `f` gives for the value, `null` without one.
+    pub fn map<U, F: move fn(move T) -> U>(move self, move f: F) -> U? {
+        match self {
+            Some(value) => Some(f(value)),
+            None => None,
+        }
+    }
+
+    /// What `f` gives for the value, or `other` without one.
+    pub fn map_or<U, F: move fn(move T) -> U>(move self, move other: U, move f: F) -> U {
+        match self {
+            Some(value) => f(value),
+            None => other,
+        }
+    }
+
+    /// What `f` gives for the value, or what `other` gives without one.
+    pub fn map_or_else<U, D: move fn() -> U, F: move fn(move T) -> U>(
+        move self,
+        move other: D,
+        move f: F,
+    ) -> U {
+        match self {
+            Some(value) => f(value),
+            None => other(),
+        }
+    }
+
+    /// The optional `f` gives for the value, `null` without one.
+    pub fn and_then<U, F: move fn(move T) -> U?>(move self, move f: F) -> U? {
+        match self {
+            Some(value) => f(value),
+            None => None,
+        }
+    }
+
+    /// This optional when it has a value, else what `f` gives.
+    pub fn or_else<F: move fn() -> T?>(move self, move f: F) -> T? {
+        match self {
+            Some(value) => Some(value),
+            None => f(),
+        }
+    }
+
+    /// The value when `pred` holds for it, else `null`.
+    pub fn filter<F: move fn(T) -> Bool>(move self, move pred: F) -> T? {
+        match self {
+            Some(value) => {
+                if pred(value) {
+                    Some(value)
+                } else {
+                    None
+                }
+            }
+            None => None,
+        }
+    }
+
+    /// `Ok` of the value, or `Err` of what `err` gives without one.
+    pub fn ok_or_else<E, F: move fn() -> E>(move self, move err: F) -> Result<T, E> {
+        match self {
+            Some(value) => Result.Ok(value),
+            None => Result.Err(err()),
+        }
     }
 
     /// The value, or `other` without one.

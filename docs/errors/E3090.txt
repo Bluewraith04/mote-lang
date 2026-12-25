@@ -1,0 +1,28 @@
+TITLE
+    closure cannot coerce to fn type
+
+RULE
+    A closure that changes what it captures does not have a function type.
+
+WHY
+    A call through a function type does not change the value called.
+
+WRONG
+        fn main() {
+            var n = 0
+            let bump: fn() = || n += 1
+        }
+
+RIGHT
+        fn main() {
+            var n = 0
+            var bump = || n += 1
+            bump()
+        }
+
+FIXES
+    1. Keep the closure's own type.
+    2. Pass it to a parameter with a "var fn" bound.
+
+SEE ALSO
+    E2465

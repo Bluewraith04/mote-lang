@@ -222,6 +222,13 @@ impl Printer<'_> {
             Op::Iconst(value) => format!("iconst {value}"),
             Op::Fconst(bits) => format!("fconst 0x{bits:x}"),
             Op::Null => "null".to_string(),
+            Op::FuncAddr(target) => format!(
+                "func_addr @{} : ({}) -> {}{}",
+                target.name,
+                types_text(&target.sig.params),
+                rets_text(&target.sig),
+                if target.suspends { " suspends" } else { "" }
+            ),
             Op::GlobalAddr(g) => format!("global_addr g{}", g.0),
             Op::Slot(s) => format!("slot s{}", s.0),
             Op::Unary(o, a) => format!("{} {}", name_of(UNARY, *o), v(a)),
@@ -282,6 +289,12 @@ impl Printer<'_> {
                     if target.suspends { " suspends" } else { "" }
                 ),
                 Callee::Intrinsic(i) => format!("call {}({})", i.name(), self.values(args)),
+                Callee::Indirect(sig) => format!(
+                    "call_indirect({}) : ({}) -> {}",
+                    self.values(args),
+                    types_text(&sig.params),
+                    rets_text(sig),
+                ),
             },
             Op::Br(edge) => format!("br {}", self.edge(edge)),
             Op::CondBr { cond, then, other } => {

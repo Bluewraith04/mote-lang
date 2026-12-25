@@ -11,7 +11,7 @@ use super::ops::{Operand, Place};
 use super::{Checker, Site};
 use crate::body::{Callee, ExprId, ExprKind};
 use crate::collect::name_ref;
-use crate::defs::{Entity, nearest};
+use crate::defs::{Builtin, Entity, nearest};
 use crate::generics::{Generics, generics_of};
 use crate::infer::VarKind;
 use crate::lang::Lang;
@@ -26,16 +26,16 @@ struct Marker {
     span: Span,
 }
 
-struct Param {
-    name: Symbol,
-    convention: Convention,
-    ty: Ty,
-    has_default: bool,
+pub(super) struct Param {
+    pub name: Symbol,
+    pub convention: Convention,
+    pub ty: Ty,
+    pub has_default: bool,
 }
 
-struct Argument {
-    name: Option<(Symbol, Span)>,
-    value: ast::Expr,
+pub(super) struct Argument {
+    pub name: Option<(Symbol, Span)>,
+    pub value: ast::Expr,
 }
 
 /// What a call names and where it is.
@@ -106,7 +106,7 @@ impl Checker<'_, '_> {
     }
 
     /// Checks arguments nobody takes, so their own errors show.
-    fn stray(&mut self, args: Vec<Argument>) {
+    pub(super) fn stray(&mut self, args: Vec<Argument>) {
         for arg in args {
             let value = match &arg.value {
                 ast::Expr::MarkedExpr(m) => m.inner(),
@@ -166,11 +166,16 @@ impl Checker<'_, '_> {
             },
             Resolved::Value => {
                 let callee = self.expr(&callee, None);
-                if self.ty_of(callee) != Ty::Error {
-                    self.not_a_function(self.body.expr(callee).span);
+                match self.value_call(callee, args, span, expected) {
+                    Ok(id) => id,
+                    Err(args) => {
+                        if self.ty_of(callee) != Ty::Error {
+                            self.not_a_function(self.body.expr(callee).span);
+                        }
+                        self.stray(args);
+                        self.poison(span)
+                    }
                 }
-                self.stray(args);
-                self.poison(span)
             }
         }
     }
@@ -224,16 +229,7 @@ impl Checker<'_, '_> {
             },
             Entity::Variant(def, variant) => self.call_tuple(def, variant, true, &target, args),
             Entity::Builtin(builtin) => {
-                let params: Vec<Param> = builtin
-                    .params()
-                    .iter()
-                    .map(|&(name, ty)| Param {
-                        name: mote_base::intern(name),
-                        convention: Convention::Read,
-                        ty,
-                        has_default: false,
-                    })
-                    .collect();
+                let params = builtin_params(builtin);
                 let args = self.arguments(&params, args, at, name);
                 let kind = ExprKind::Call {
                     callee: Callee::Builtin(builtin),
@@ -573,26 +569,14 @@ impl Checker<'_, '_> {
             }
             _ => {}
         }
-        let owner = match ty {
-            Ty::Adt(def, _) => Some(def),
-            _ => self.map.primitive_owner(ty),
-        };
-        if let Some(def) = owner {
-            match self.choose_method(def, name, ty, name_span) {
-                Choice::One(method) => {
-                    self.check_method_visibility(method, name, name_span);
-                    return Some(method);
-                }
-                Choice::Ambiguous => return None,
-                Choice::Missing => {}
-            }
-        }
-        match self.trait_item(ty, name, name_span) {
+        match self.method_named(ty, name, name_span) {
             Member::Trait(method) => return Some(method),
             Member::Error => {}
             Member::Missing => match ty {
-                Ty::Adt(..) | Ty::Param(_) | Ty::Proj(..) => self.no_method(ty, name, name_span),
-                _ if owner.is_some() => self.no_method(ty, name, name_span),
+                Ty::Adt(..) | Ty::Param(_) | Ty::Proj(..) | Ty::Fn(..) | Ty::Closure(..) => {
+                    self.no_method(ty, name, name_span)
+                }
+                _ if self.map.primitive_owner(ty).is_some() => self.no_method(ty, name, name_span),
                 _ => {
                     let names = self.member_names(ty);
                     if nearest(name.as_str(), names.into_iter()).is_some() {
@@ -606,8 +590,28 @@ impl Checker<'_, '_> {
         None
     }
 
+    /// [`Self::find_method`] without a report when there is none. The member
+    /// is one of an `extend` block or of a trait.
+    pub(super) fn method_named(&mut self, ty: Ty, name: Symbol, name_span: Span) -> Member {
+        let owner = match ty {
+            Ty::Adt(def, _) => Some(def),
+            _ => self.map.primitive_owner(ty),
+        };
+        if let Some(def) = owner {
+            match self.choose_method(def, name, ty, name_span) {
+                Choice::One(method) => {
+                    self.check_method_visibility(method, name, name_span);
+                    return Member::Trait(method);
+                }
+                Choice::Ambiguous => return Member::Error,
+                Choice::Missing => {}
+            }
+        }
+        self.trait_item(ty, name, name_span)
+    }
+
     /// Puts type arguments into parameters and a result, and returns the result.
-    fn at_instance(
+    pub(super) fn at_instance(
         &mut self,
         params: &mut [Param],
         ret: Ty,
@@ -696,9 +700,12 @@ impl Checker<'_, '_> {
         };
         // A block for other type arguments has the name.
         let (code, help) = if methods.iter().any(|(n, _)| *n == name) {
-            (Code::E1001, "check the type arguments")
+            (Code::E1001, "check the type arguments".to_string())
+        } else if self.has_field(ty, name) {
+            let help = format!("call the field as `(value.{name})(..)`");
+            (Code::E3062, help)
         } else {
-            (Code::E3062, "check the spelling")
+            (Code::E3062, "check the spelling".to_string())
         };
         let mut diag = crate::report::error(
             code,
@@ -713,6 +720,15 @@ impl Checker<'_, '_> {
             diag = diag.suggest_maybe(span, "a similar method exists", close);
         }
         self.diags.push(diag);
+    }
+
+    fn has_field(&mut self, ty: Ty, name: Symbol) -> bool {
+        let Ty::Adt(def, _) = ty else {
+            return false;
+        };
+        self.adt(def).is_some_and(|adt| {
+            !adt.is_enum && adt.variants[0].fields.iter().any(|f| f.name == name)
+        })
     }
 
     fn missing_var(&mut self, span: Span) {
@@ -744,7 +760,7 @@ impl Checker<'_, '_> {
     }
 
     /// Matches arguments to parameters and checks them, in written order.
-    fn arguments(
+    pub(super) fn arguments(
         &mut self,
         params: &[Param],
         args: Vec<Argument>,
@@ -862,8 +878,11 @@ impl Checker<'_, '_> {
             other => (other.clone(), None),
         };
         let id = self.expr(&value, Some(param.ty));
+        // A closure or a function written in the call is a temporary of its own.
+        let written_here = matches!(self.body.expr(id).kind, ExprKind::Closure { .. });
         match (param.convention, marker) {
             (Convention::Var, Some(marker)) if marker.var => self.require_mutable(id),
+            (Convention::Var, None) if written_here => {}
             (Convention::Var, _) => {
                 let at = self.body.expr(id).span;
                 self.missing_var(at);
@@ -881,8 +900,22 @@ impl Checker<'_, '_> {
     }
 }
 
+/// The parameters of a built-in.
+pub(super) fn builtin_params(builtin: Builtin) -> Vec<Param> {
+    builtin
+        .params()
+        .iter()
+        .map(|&(name, ty)| Param {
+            name: mote_base::intern(name),
+            convention: Convention::Read,
+            ty,
+            has_default: false,
+        })
+        .collect()
+}
+
 /// The parameters a call matches; `with_receiver` puts `self` first.
-fn params_of(signature: &FnSig, with_receiver: bool) -> Vec<Param> {
+pub(super) fn params_of(signature: &FnSig, with_receiver: bool) -> Vec<Param> {
     let receiver = signature
         .receiver
         .filter(|_| with_receiver)

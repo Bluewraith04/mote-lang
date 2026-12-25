@@ -271,6 +271,11 @@ impl<M: Module> Translator<'_, '_, M> {
                 let v = self.b.ins().iconst(self.pointer, 0);
                 self.set(results[0], v);
             }
+            Op::FuncAddr(target) => {
+                let target = self.func_ref(self.env.functions[&target.name]);
+                let v = self.b.ins().func_addr(self.pointer, target);
+                self.set(results[0], v);
+            }
             Op::GlobalAddr(global) => {
                 let symbol = &self.f.globals[global.index()].symbol;
                 let data = self.env.data[symbol];
@@ -380,12 +385,24 @@ impl<M: Module> Translator<'_, '_, M> {
             Op::Call { callee, args } => {
                 let args: Vec<Value> = args.iter().map(|&a| self.value(a)).collect();
                 let target = match callee {
-                    Callee::Direct(callee) => self.env.functions[&callee.name],
-                    Callee::Intrinsic(Intrinsic::SysWrite) => self.env.imports.sys_write,
-                    Callee::Intrinsic(Intrinsic::SysExit) => self.env.imports.sys_exit,
+                    Callee::Direct(callee) => Some(self.env.functions[&callee.name]),
+                    Callee::Intrinsic(Intrinsic::SysWrite) => Some(self.env.imports.sys_write),
+                    Callee::Intrinsic(Intrinsic::SysExit) => Some(self.env.imports.sys_exit),
+                    Callee::Indirect(_) => None,
                 };
-                let target = self.func_ref(target);
-                let call = self.b.ins().call(target, &args);
+                let call = match target {
+                    Some(target) => {
+                        let target = self.func_ref(target);
+                        self.b.ins().call(target, &args)
+                    }
+                    None => {
+                        let sig = callee.signature();
+                        let sig =
+                            clif_signature(&sig, self.pointer, self.b.func.signature.call_conv);
+                        let sig = self.b.import_signature(sig);
+                        self.b.ins().call_indirect(sig, args[0], &args[1..])
+                    }
+                };
                 let produced = self.b.inst_results(call).to_vec();
                 if produced.len() != results.len() {
                     ice!(

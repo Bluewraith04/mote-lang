@@ -17,7 +17,7 @@ pub(super) enum Goal {
 }
 
 pub(super) struct Obligation {
-    goal: Goal,
+    pub goal: Goal,
     span: Span,
     /// Whether only the trait was named, so nothing else says what `Self` is.
     bare: bool,

@@ -48,7 +48,7 @@ impl Checker<'_, '_> {
     }
 
     /// Whether what the write changes in the end may change.
-    pub(super) fn place_through_index(&self, id: ExprId) -> Place {
+    pub(super) fn place_through_index(&mut self, id: ExprId) -> Place {
         if let Some((receiver, _)) = self.indexed(id) {
             return self.place_through_index(receiver);
         }

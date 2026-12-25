@@ -83,6 +83,21 @@ fn primitive(ty: Ty, spec: TargetSpec) -> Layout {
             let parts = [integer(IntTy::I64, spec), pointer(spec)].map(|s| Arc::new(scalar(s)));
             aggregate::structure(&parts, max_size(spec)).expect("two words fit every target")
         }
+        // A code pointer, never null, and an environment pointer.
+        Ty::Fn(..) => {
+            let env = Scalar::full(ScalarKind::Pointer, u32::from(spec.pointer_width));
+            let parts = [pointer(spec), env].map(|s| Arc::new(scalar(s)));
+            aggregate::structure(&parts, max_size(spec)).expect("two words fit every target")
+        }
+        // The addresses of what a closure captures.
+        Ty::Closure(..) => {
+            let count = mote_types::callable::closure(ty).map_or(0, |c| c.captures.len());
+            let parts: Vec<_> = (0..count)
+                .map(|_| Arc::new(scalar(pointer(spec))))
+                .collect();
+            aggregate::structure(&parts, max_size(spec))
+                .expect("the captures of one closure fit every target")
+        }
         Ty::Adt(..)
         | Ty::Param(_)
         | Ty::Proj(..)

@@ -9,8 +9,11 @@ use std::sync::Arc;
 use mote_base::{StableHash, StableHasher};
 use mote_db::{Cx, query};
 
+use crate::callable;
+use crate::defs::DefMap;
 use crate::generics::generics_of;
 use crate::infer::{InferTable, VarKind};
+use crate::lang::Lang;
 use crate::traits::{Predicate, assoc_info, conformance, head, impls_of, predicates_of};
 use crate::ty::ConstType;
 use crate::ty::{DefId, Ty, TyList};
@@ -109,6 +112,7 @@ impl<'a, 'db> Solver<'a, 'db> {
             trait_,
             args,
             bindings: Vec::new(),
+            shape: None,
         };
         if self.stack.len() >= DEPTH || self.stack.contains(&(assoc, args)) {
             self.cycled = true;
@@ -146,6 +150,7 @@ impl<'a, 'db> Solver<'a, 'db> {
             trait_: goal.trait_,
             args: TyList::new(&args),
             bindings: goal.bindings.clone(),
+            shape: goal.shape,
         };
         if args.contains(&Ty::Error) {
             return Err(Failure::Ambiguous);
@@ -211,8 +216,12 @@ impl<'a, 'db> Solver<'a, 'db> {
 
     /// A trait the compiler gives to a scalar type.
     fn built_in(&mut self, table: &mut InferTable, goal: &Predicate) -> Option<Source> {
-        let lang = crate::defs::def_map(self.cx, ()).lang_of(goal.trait_)?;
+        let map = crate::defs::def_map(self.cx, ());
+        let lang = map.lang_of(goal.trait_)?;
         let of = table.resolve(goal.self_ty());
+        if matches!(lang, Lang::Call | Lang::CallMut | Lang::CallOnce) {
+            return call(&map, table, lang, of, goal);
+        }
         // A literal is given what every number of its class has.
         let class = match table.kind(of) {
             Some(VarKind::Int | VarKind::Float) => table.default_of(of),
@@ -254,6 +263,10 @@ impl<'a, 'db> Solver<'a, 'db> {
         };
         for bound in env.iter().chain(&declared) {
             if bound.trait_ != goal.trait_ {
+                continue;
+            }
+            // `fn(T)` and `fn(var T)` take their arguments differently.
+            if matches!((goal.shape, bound.shape), (Some(a), Some(b)) if a != b) {
                 continue;
             }
             // A variable is not fixed by a bound on another type.
@@ -307,6 +320,35 @@ impl<'a, 'db> Solver<'a, 'db> {
         }
         Ok(())
     }
+}
+
+/// The callable traits the compiler gives to function types and closures. A
+/// closure that changes a capture is not `Call`.
+fn call(
+    map: &DefMap,
+    table: &mut InferTable,
+    lang: Lang,
+    of: Ty,
+    goal: &Predicate,
+) -> Option<Source> {
+    let signature = callable::callable(of)?;
+    if lang == Lang::Call && callable::closure(of).is_some_and(|c| c.mutates) {
+        return None;
+    }
+    if goal
+        .shape
+        .is_some_and(|shape| !callable::accepts(shape, signature.shape))
+    {
+        return None;
+    }
+    let taken = match signature.params {
+        [] => Ty::Null,
+        params => Ty::Adt(map.tuple_def(params.len())?, TyList::new(params)),
+    };
+    let &args = goal.args.as_slice().get(1)?;
+    table
+        .try_unify(args, taken)
+        .then_some(Source::BuiltIn(signature.ret))
 }
 
 /// Whether a type has no variable and no parameter of an enclosing item.

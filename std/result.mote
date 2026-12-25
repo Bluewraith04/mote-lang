@@ -1,5 +1,8 @@
 //! A value or an error.
 
+import pkg.fmt.stderr
+import pkg.sys
+
 pub enum Result<T, E> { Ok(T), Err(E) }
 
 extend<T, E> Result<T, E> {
@@ -37,6 +40,99 @@ extend<T, E> Result<T, E> {
             Result.Err(_) => other,
         }
     }
+
+    /// The value, or what `f` gives for the error.
+    pub fn unwrap_or_else<F: move fn(move E) -> T>(move self, move f: F) -> T {
+        match self {
+            Result.Ok(value) => value,
+            Result.Err(error) => f(error),
+        }
+    }
+
+    /// The value, changed by `f`.
+    pub fn map<U, F: move fn(move T) -> U>(move self, move f: F) -> Result<U, E> {
+        match self {
+            Result.Ok(value) => Result.Ok(f(value)),
+            Result.Err(error) => Result.Err(error),
+        }
+    }
+
+    /// The error, changed by `op`.
+    pub fn map_err<F2, Op: move fn(move E) -> F2>(move self, move op: Op) -> Result<T, F2> {
+        match self {
+            Result.Ok(value) => Result.Ok(value),
+            Result.Err(error) => Result.Err(op(error)),
+        }
+    }
+
+    /// The result `f` gives for the value, or this error.
+    pub fn and_then<U, F: move fn(move T) -> Result<U, E>>(move self, move f: F) -> Result<U, E> {
+        match self {
+            Result.Ok(value) => f(value),
+            Result.Err(error) => Result.Err(error),
+        }
+    }
+
+    /// This value, or the result `op` gives for the error.
+    pub fn or_else<F2, Op: move fn(move E) -> Result<T, F2>>(move self, move op: Op) -> Result<
+        T,
+        F2,
+    > {
+        match self {
+            Result.Ok(value) => Result.Ok(value),
+            Result.Err(error) => op(error),
+        }
+    }
+
+    /// The value. Faults on an `Err`.
+    pub fn unwrap(move self) -> T where E: Debug {
+        match self {
+            Result.Ok(value) => value,
+            Result.Err(error) => failed("unwrap failed: ", "called unwrap on an Err", error),
+        }
+    }
+
+    /// The value. Faults with `msg` on an `Err`.
+    pub fn expect(move self, msg: StrSlice) -> T
+    where
+        E: Debug,
+    {
+        match self {
+            Result.Ok(value) => value,
+            Result.Err(error) => failed("expect failed: ", msg, error),
+        }
+    }
+
+    /// The error. Faults on an `Ok`.
+    pub fn unwrap_err(move self) -> E where T: Debug {
+        match self {
+            Result.Ok(value) => failed("unwrap failed: ", "called unwrap_err on an Ok", value),
+            Result.Err(error) => error,
+        }
+    }
+
+    /// The error. Faults with `msg` on an `Ok`.
+    pub fn expect_err(move self, msg: StrSlice) -> E
+    where
+        T: Debug,
+    {
+        match self {
+            Result.Ok(value) => failed("expect failed: ", msg, value),
+            Result.Err(error) => error,
+        }
+    }
+}
+
+/// Faults with the kind, the message and the value that was there.
+fn failed<V: Debug>(kind: StrSlice, msg: StrSlice, value: V) -> Never {
+    var out = stderr()
+    let _ = out.write("fault: ")
+    let _ = out.write(kind)
+    let _ = out.write(msg)
+    let _ = out.write(": ")
+    let _ = value.fmt(var out)
+    let _ = out.write("\n")
+    sys.reported_fault()
 }
 
 extend<T: Eq, E: Eq> Result<T, E>: Eq {

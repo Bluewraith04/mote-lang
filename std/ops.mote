@@ -78,6 +78,25 @@ pub trait Shr<Rhs = Int> {
     fn shr(self, rhs: Rhs) -> Self.Output
 }
 
+/// What can be called once. `F: move fn(A) -> R` asks for it, `A` being the
+/// tuple of the arguments.
+pub trait CallOnce<Args> {
+    type Output
+    fn call_once(move self, args: Args) -> Self.Output
+}
+
+/// What can be called again and may change what it captures, as
+/// `F: var fn(A) -> R` asks.
+pub trait CallMut<Args>: CallOnce<Args> {
+    fn call_mut(var self, args: Args) -> Self.Output
+}
+
+/// What can be called without changing anything it captures, as `F: fn(A) -> R`
+/// asks.
+pub trait Call<Args>: CallMut<Args> {
+    fn call(self, args: Args) -> Self.Output
+}
+
 /// `a[i]`, which gives a copy.
 pub trait Index<Idx> {
     type Output

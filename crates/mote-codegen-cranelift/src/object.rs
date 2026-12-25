@@ -257,7 +257,8 @@ pub fn function_object(
         if let Op::Call {
             callee: Callee::Direct(callee),
             ..
-        } = &inst.op
+        }
+        | Op::FuncAddr(callee) = &inst.op
             && !wanted.iter().any(|(name, ..)| *name == callee.name)
         {
             wanted.push((callee.name.clone(), callee.sig.clone(), Linkage::Import));

@@ -236,6 +236,30 @@ pub enum ExprKind {
         id: LoopId,
         copies: Vec<ExprId>,
     },
+    /// A closure value of [`TypedBody::closures`].
+    Closure {
+        index: u32,
+    },
+    /// A call of a closure or of a function value. With `spread`, the one
+    /// argument is a tuple of the parameters.
+    CallValue {
+        callee: ExprId,
+        args: Vec<ExprId>,
+        spread: bool,
+    },
+    /// A closure that captures nothing, as a function value.
+    FnValue(ExprId),
+}
+
+/// The function of a closure. Its expressions and locals are among those of the
+/// body it is written in.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ClosureBody {
+    pub def: DefId,
+    pub params: Vec<LocalId>,
+    /// The locals of the surrounding body that it names, in order.
+    pub captures: Vec<LocalId>,
+    pub root: ExprId,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -338,6 +362,10 @@ pub struct TypedBody {
     /// A `comptime if` or `comptime for` depends on a type parameter, so each
     /// instance is checked on its own.
     pub dependent: bool,
+    pub closures: Vec<ClosureBody>,
+    /// Whether this is the body of a closure, seen as a function. The body it
+    /// is written in is the one that reports about it.
+    pub closure_view: bool,
 }
 
 impl TypedBody {

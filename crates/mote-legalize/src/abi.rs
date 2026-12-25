@@ -3,7 +3,7 @@
 use std::collections::BTreeMap;
 
 use mote_ir::pass::{Pass, PassInfo};
-use mote_ir::{BlockId, Callee, Function, InstId, Level, Op, Type, ValueId};
+use mote_ir::{BlockId, Callee, Function, InstId, Level, Op, Signature, Type, ValueId};
 
 use crate::emit::Emit;
 
@@ -45,22 +45,30 @@ impl Pass for LowerAbi {
                 out.loc = f.inst(id).loc;
                 match f.inst(id).op.clone() {
                     Op::Call {
-                        callee: Callee::Direct(mut callee),
+                        mut callee,
                         mut args,
-                    } if callee.sig.memory_ret.is_some() => {
-                        let (size, align) = callee.sig.memory_ret.unwrap_or((0, 1));
+                    } if callee.signature().memory_ret.is_some() => {
+                        // The address of an indirect call stays first.
+                        let (sig, at) = match &mut callee {
+                            Callee::Direct(direct) => (&mut direct.sig, 0),
+                            Callee::Indirect(sig) => (sig, 1),
+                            Callee::Intrinsic(_) => {
+                                mote_base::ice!("an intrinsic gives a result by address")
+                            }
+                        };
+                        let (size, align) = sig.memory_ret.unwrap_or((0, 1));
+                        lower_signature(sig);
                         let slot = f.new_slot(size, align);
                         let address = hoisted.one(f, Op::Slot(slot), Type::Ptr);
-                        args.insert(0, address);
-                        callee.sig.params.insert(0, Type::Ptr);
-                        callee.sig.rets.clear();
-                        callee.sig.memory_ret = None;
+                        args.insert(at, address);
                         let old = std::mem::take(&mut f.insts[id.index()].results);
                         alias.insert(old[0], address);
-                        f.insts[id.index()].op = Op::Call {
-                            callee: Callee::Direct(callee),
-                            args,
-                        };
+                        f.insts[id.index()].op = Op::Call { callee, args };
+                        out.ids.push(id);
+                    }
+                    Op::FuncAddr(mut target) if target.sig.memory_ret.is_some() => {
+                        lower_signature(&mut target.sig);
+                        f.insts[id.index()].op = Op::FuncAddr(target);
                         out.ids.push(id);
                     }
                     Op::Ret(values) if result.is_some() => {
@@ -103,4 +111,11 @@ impl Pass for LowerAbi {
         f.replace_uses(|v| alias.get(&v).copied().unwrap_or(v));
         f.abi_lowered = true;
     }
+}
+
+/// Makes a result by address the first parameter.
+fn lower_signature(sig: &mut Signature) {
+    sig.params.insert(0, Type::Ptr);
+    sig.rets.clear();
+    sig.memory_ret = None;
 }

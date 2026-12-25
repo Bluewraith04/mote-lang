@@ -75,6 +75,10 @@ pub enum Lang {
     IntoIter,
     Index,
     IndexMut,
+    /// The callable traits, which function types and closures have.
+    Call,
+    CallMut,
+    CallOnce,
     Neg,
     Not,
     BitNot,
@@ -99,7 +103,10 @@ const OPERATORS: [(BinaryOp, &str, &str); 10] = [
     (BinaryOp::ShiftRight, "Shr", "shr"),
 ];
 
-const NAMED: [(Lang, &str, &str); 13] = [
+const NAMED: [(Lang, &str, &str); 16] = [
+    (Lang::Call, "ops", "Call"),
+    (Lang::CallMut, "ops", "CallMut"),
+    (Lang::CallOnce, "ops", "CallOnce"),
     (Lang::From, "convert", "From"),
     (Lang::Iter, "iter", "Iter"),
     (Lang::IntoIter, "iter", "IntoIter"),
@@ -182,6 +189,8 @@ impl Lang {
             Lang::Clone | Lang::Default => scalar,
             // `From<T>` of `T` is a block of `std`.
             Lang::From | Lang::Iter | Lang::IntoIter | Lang::Index | Lang::IndexMut => false,
+            // No scalar is called.
+            Lang::Call | Lang::CallMut | Lang::CallOnce => false,
             Lang::Neg => matches!(of, Ty::Float(_)) || matches!(of, Ty::Int(i) if i.signed()),
             Lang::Not => of == Ty::Bool,
             Lang::Wrapping(_) => int,

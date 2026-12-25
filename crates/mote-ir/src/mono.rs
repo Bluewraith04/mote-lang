@@ -5,6 +5,7 @@ use std::sync::Arc;
 use mote_base::{Code, Diag, Span, StableHash, StableHasher};
 use mote_db::{Cx, query};
 use mote_types::body::{Callee, ExprKind, TypedBody};
+use mote_types::callable;
 use mote_types::comptime::compile_op;
 use mote_types::entry::{MainForm, main_form, main_function};
 use mote_types::sig::declaration_site;
@@ -58,6 +59,10 @@ impl StableHash for Instances {
 query! {
     /// The instances one instance calls, each once.
     pub struct InstanceCallees as fn instance_callees(cx, key: (DefId, TyList)) -> Arc<Callees> {
+        // The body a closure is written in names what the closure calls.
+        if callable::enclosing(cx, key.0).is_some() {
+            return Arc::new(Callees(Vec::new()));
+        }
         let body = instance_body(cx, key);
         let mut seen = FxHashSet::default();
         let map = def_map(cx, ());
@@ -73,6 +78,10 @@ query! {
                 callee: Callee::Function(def, args),
                 ..
             } if !constant(def) && compile_op(&map, def).is_none() => Some(((def, args), expr.span)),
+            ExprKind::Closure { index } => {
+                let closure = &body.typed.closures[index as usize];
+                Some(((closure.def, key.1), expr.span))
+            }
             _ => None,
         });
         Arc::new(Callees(calls.filter(|&(callee, _)| seen.insert(callee)).collect()))

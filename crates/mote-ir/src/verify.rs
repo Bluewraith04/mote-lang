@@ -510,6 +510,17 @@ impl Verifier<'_> {
                 _ => self.err_types(block, id, "a float constant needs a float result"),
             },
             Op::Null => expect(self, &[Type::Ptr]),
+            Op::FuncAddr(target) => {
+                let mut types = target.sig.params.iter().chain(&target.sig.rets);
+                if !types.all(|&t| self.type_ok(t)) {
+                    self.fail(
+                        Rule::Tables,
+                        Some(block),
+                        "the function names a layout that does not exist",
+                    );
+                }
+                expect(self, &[Type::Ptr]);
+            }
             Op::GlobalAddr(global) => {
                 if global.index() >= f.globals.len() {
                     self.fail(Rule::Tables, Some(block), "a global that does not exist");
@@ -841,7 +852,18 @@ impl Verifier<'_> {
                 ),
             );
         }
-        let got: Vec<Type> = args.iter().map(|&a| f.ty(a)).collect();
+        let mut got: Vec<Type> = args.iter().map(|&a| f.ty(a)).collect();
+        if matches!(callee, crate::ir::Callee::Indirect(_)) {
+            if got.first() != Some(&Type::Ptr) {
+                self.err_types(
+                    block,
+                    id,
+                    "an indirect call needs the address of a function",
+                );
+                return;
+            }
+            got.remove(0);
+        }
         if got != sig.params {
             self.fail(
                 Rule::Calls,
@@ -942,6 +964,7 @@ impl Verifier<'_> {
         f.sig.memory_ret.is_some()
             || f.insts.iter().any(|i| match &i.op {
                 Op::Call { callee, .. } => callee.signature().memory_ret.is_some(),
+                Op::FuncAddr(target) => target.sig.memory_ret.is_some(),
                 _ => false,
             })
     }

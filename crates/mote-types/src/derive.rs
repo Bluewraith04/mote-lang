@@ -600,6 +600,7 @@ pub(crate) fn check_fields(cx: &Cx<'_>) {
                 trait_,
                 args: TyList::new(&args),
                 bindings: Vec::new(),
+                shape: None,
             };
             if crate::solve::holds(cx, &env, &goal) {
                 continue;

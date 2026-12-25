@@ -110,7 +110,9 @@ impl Checker<'_, '_> {
                 _ => Class::Unknown,
             },
             Ty::Error | Ty::Never | Ty::Len(..) | Ty::Expr(..) | Ty::Code(..) => Class::Unknown,
-            Ty::Null | Ty::Adt(..) | Ty::Param(_) | Ty::Proj(..) => Class::Other,
+            Ty::Null | Ty::Adt(..) | Ty::Param(_) | Ty::Proj(..) | Ty::Fn(..) | Ty::Closure(..) => {
+                Class::Other
+            }
         }
     }
 
@@ -369,9 +371,11 @@ impl Checker<'_, '_> {
         (right, Ty::Error)
     }
 
-    pub(super) fn place(&self, id: ExprId) -> Place {
+    /// Where the value `id` is, asked in order to change it.
+    pub(super) fn place(&mut self, id: ExprId) -> Place {
         match self.body.expr(id).kind {
             ExprKind::Local(local) => {
+                self.changed.push(local);
                 if self.body.local(local).mutable {
                     Place::Mutable
                 } else {

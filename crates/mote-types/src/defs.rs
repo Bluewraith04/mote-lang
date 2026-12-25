@@ -44,6 +44,8 @@ pub enum Builtin {
     BrokenPipe,
     /// Faults because a caller broke what a function asks of it.
     ContractViolated,
+    /// Faults after the caller wrote what went wrong to standard error.
+    ReportedFault,
 }
 
 impl Builtin {
@@ -55,6 +57,7 @@ impl Builtin {
             Builtin::WritePacked => "std.sys.write_packed",
             Builtin::BrokenPipe => "std.sys.broken_pipe",
             Builtin::ContractViolated => "std.sys.contract_violated",
+            Builtin::ReportedFault => "std.sys.reported_fault",
         }
     }
 
@@ -68,14 +71,17 @@ impl Builtin {
                 ("bytes", Ty::Int(IntTy::U32)),
                 ("count", Ty::INT),
             ],
-            Builtin::BrokenPipe | Builtin::ContractViolated => &[],
+            Builtin::BrokenPipe | Builtin::ContractViolated | Builtin::ReportedFault => &[],
         }
     }
 
     pub fn ret(self) -> Ty {
         match self {
             Builtin::Write | Builtin::ByteLength | Builtin::WritePacked => Ty::INT,
-            Builtin::Exit | Builtin::BrokenPipe | Builtin::ContractViolated => Ty::Never,
+            Builtin::Exit
+            | Builtin::BrokenPipe
+            | Builtin::ContractViolated
+            | Builtin::ReportedFault => Ty::Never,
         }
     }
 }
@@ -457,6 +463,7 @@ impl DefMap {
                         "write_packed" if !of_std => Builtin::WritePacked,
                         "broken_pipe" if !of_std => Builtin::BrokenPipe,
                         "contract_violated" if !of_std => Builtin::ContractViolated,
+                        "reported_fault" if !of_std => Builtin::ReportedFault,
                         _ => return Err(PathError::Unsupported),
                     };
                     return Ok(public(Entity::Builtin(builtin)));

@@ -22,6 +22,10 @@ use crate::{FAULT, STACK_POINTER, SYS_EXIT, SYS_WRITE};
 /// The addresses and indices a function refers to.
 pub(crate) struct Env<'a> {
     pub functions: &'a BTreeMap<String, u32>,
+    /// The place in the table of each function whose address is taken.
+    pub table: &'a BTreeMap<String, u32>,
+    /// The type of each indirect call, by function and instruction.
+    pub indirect: &'a BTreeMap<(String, u32), u32>,
     pub globals: &'a BTreeMap<String, u32>,
     /// The fault record of an instruction, by function and instruction.
     pub faults: &'a BTreeMap<(String, u32), u32>,
@@ -484,6 +488,11 @@ impl<'a> Emitter<'a> {
                 }
                 self.set(results[0]);
             }
+            Op::FuncAddr(target) => {
+                self.out
+                    .push(I::I32Const(self.env.table[&target.name] as i32));
+                self.set(results[0]);
+            }
             Op::Null => {
                 self.out.push(I::I32Const(0));
                 self.set(results[0]);
@@ -577,22 +586,34 @@ impl<'a> Emitter<'a> {
                 }
             }
             Op::Call { callee, args } => {
-                for &arg in args {
+                // The address of an indirect call is used after the arguments.
+                let skipped = usize::from(matches!(callee, Callee::Indirect(_)));
+                for &arg in &args[skipped..] {
                     self.get(arg);
                 }
                 let target = match callee {
                     Callee::Direct(callee) => match self.env.functions.get(&callee.name) {
-                        Some(&index) => index,
+                        Some(&index) => Some(index),
                         None => ice!(
                             "`{}` calls `{}`, which is not in the module",
                             f.name,
                             callee.name
                         ),
                     },
-                    Callee::Intrinsic(Intrinsic::SysWrite) => SYS_WRITE,
-                    Callee::Intrinsic(Intrinsic::SysExit) => SYS_EXIT,
+                    Callee::Intrinsic(Intrinsic::SysWrite) => Some(SYS_WRITE),
+                    Callee::Intrinsic(Intrinsic::SysExit) => Some(SYS_EXIT),
+                    Callee::Indirect(_) => None,
                 };
-                self.out.push(I::Call(target));
+                match target {
+                    Some(target) => self.out.push(I::Call(target)),
+                    None => {
+                        self.get(args[0]);
+                        self.out.push(I::CallIndirect {
+                            type_index: self.env.indirect[&(f.name.clone(), id.0)],
+                            table_index: 0,
+                        });
+                    }
+                }
                 for &result in results.iter().rev() {
                     self.set(result);
                 }

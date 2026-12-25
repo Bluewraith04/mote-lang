@@ -10,7 +10,8 @@ WHY
 
 WRONG
         fn main() {
-            let double = |x| x
+            let base = 1
+            let kept = (|x: Int| x + base, 2)
         }
 
 RIGHT

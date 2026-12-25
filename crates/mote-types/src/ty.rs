@@ -32,6 +32,8 @@ pub enum DefKind {
     Extend,
     AssocType,
     Const,
+    /// A closure expression, or the value of a function that is named.
+    Closure,
 }
 
 impl DefKind {
@@ -46,6 +48,7 @@ impl DefKind {
             DefKind::Extend => "conformance",
             DefKind::AssocType => "associated type",
             DefKind::Const => "constant",
+            DefKind::Closure => "closure",
         }
     }
 
@@ -245,6 +248,10 @@ pub enum Ty {
     /// An associated type of a trait, at a type and the trait's arguments,
     /// that no conformance fixes.
     Proj(DefId, TyList),
+    /// `fn(A) -> R`: the conventions, then the parameters and the result.
+    Fn(u64, TyList),
+    /// The type of one closure; [`crate::callable`] reads it.
+    Closure(DefId, TyList),
     Var(u32),
     /// The value of a constant argument, the bits of an integer, `Bool` or
     /// `Char`.
@@ -291,6 +298,8 @@ impl Ty {
             Ty::Param(at) => args.get(at as usize).copied().unwrap_or(Ty::Error),
             Ty::Adt(def, list) => Ty::Adt(def, list.substitute(args)),
             Ty::Proj(def, list) => Ty::Proj(def, list.substitute(args)),
+            Ty::Fn(shape, list) => Ty::Fn(shape, list.substitute(args)),
+            Ty::Closure(def, list) => Ty::Closure(def, list.substitute(args)),
             Ty::Expr(op, list) => Ty::constant(op, list.substitute(args)),
             Ty::Code(code, list) => Ty::Code(code, list.substitute(args)),
             other => other,
@@ -312,6 +321,8 @@ impl Ty {
             Ty::Adt(..)
             | Ty::Param(_)
             | Ty::Proj(..)
+            | Ty::Fn(..)
+            | Ty::Closure(..)
             | Ty::Var(_)
             | Ty::Len(..)
             | Ty::Expr(..)
@@ -322,21 +333,26 @@ impl Ty {
         })
     }
 
-    /// The arguments of a struct, enum or projection.
+    /// The types a struct, enum, projection or callable is made of.
     pub fn arguments(self) -> Option<TyList> {
         match self {
-            Ty::Adt(_, list) | Ty::Proj(_, list) | Ty::Expr(_, list) | Ty::Code(_, list) => {
-                Some(list)
-            }
+            Ty::Adt(_, list)
+            | Ty::Proj(_, list)
+            | Ty::Fn(_, list)
+            | Ty::Closure(_, list)
+            | Ty::Expr(_, list)
+            | Ty::Code(_, list) => Some(list),
             _ => None,
         }
     }
 
-    /// The same struct, enum or projection with other arguments.
+    /// The same kind of type with other arguments.
     pub fn with_arguments(self, list: TyList) -> Ty {
         match self {
             Ty::Adt(def, _) => Ty::Adt(def, list),
             Ty::Proj(def, _) => Ty::Proj(def, list),
+            Ty::Fn(shape, _) => Ty::Fn(shape, list),
+            Ty::Closure(def, _) => Ty::Closure(def, list),
             Ty::Expr(op, _) => Ty::constant(op, list),
             Ty::Code(code, _) => Ty::Code(code, list),
             other => other,
@@ -371,6 +387,18 @@ impl StableHash for Ty {
         }
         if let Ty::Proj(def, args) = *self {
             hasher.write_u8(12);
+            hasher.write_u32(def.index());
+            args.stable_hash(hasher);
+            return;
+        }
+        if let Ty::Fn(shape, args) = *self {
+            hasher.write_u8(16);
+            hasher.write_u64(shape);
+            args.stable_hash(hasher);
+            return;
+        }
+        if let Ty::Closure(def, args) = *self {
+            hasher.write_u8(17);
             hasher.write_u32(def.index());
             args.stable_hash(hasher);
             return;
@@ -411,6 +439,8 @@ impl StableHash for Ty {
             Ty::Len(..) => (13, 0),
             Ty::Expr(..) => (14, 0),
             Ty::Code(..) => (15, 0),
+            Ty::Fn(..) => (16, 0),
+            Ty::Closure(..) => (17, 0),
         };
         hasher.write_u8(tag);
         hasher.write_u32(extra);

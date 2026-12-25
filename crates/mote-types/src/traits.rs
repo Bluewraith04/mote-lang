@@ -12,6 +12,7 @@ use rustc_hash::FxHashSet;
 use crate::collect::{name_of, name_ref};
 use crate::defs::{DefData, DefMap, Entity, PathError, def_map};
 use crate::generics::{generics_of, item_around};
+use crate::lang::Lang;
 use crate::lower::TypeScope;
 use crate::report::{error, node_span, unsupported};
 use crate::sig::{declaration, emit_all};
@@ -25,6 +26,9 @@ pub struct Predicate {
     pub args: TyList,
     /// The associated types that are fixed, as `Item = Int`.
     pub bindings: Vec<(DefId, Ty)>,
+    /// The parameter conventions of a callable trait, where a bound or a
+    /// call says them.
+    pub shape: Option<u64>,
 }
 
 impl Predicate {
@@ -33,6 +37,7 @@ impl Predicate {
             trait_,
             args: TyList::new(args),
             bindings: Vec::new(),
+            shape: None,
         }
     }
 
@@ -46,6 +51,7 @@ impl Predicate {
             trait_: self.trait_,
             args: self.args.substitute(args),
             bindings: bindings.map(|&(a, t)| (a, t.substitute(args))).collect(),
+            shape: self.shape,
         }
     }
 }
@@ -59,6 +65,8 @@ impl StableHash for Predicate {
             hasher.write_u32(assoc.index());
             ty.stable_hash(hasher);
         }
+        hasher.write_u8(u8::from(self.shape.is_some()));
+        hasher.write_u64(self.shape.unwrap_or(0));
     }
 }
 
@@ -86,16 +94,24 @@ pub(crate) enum Subject {
     Written(ast::Type),
 }
 
-/// The bounds written on the parameters and in the `where` clause of a node.
-pub(crate) fn written_bounds(
-    file: FileId,
-    node: &SyntaxNode,
-) -> (Vec<(Subject, ast::Bound)>, Vec<ast::CallableBound>) {
+/// The bounds that name a trait and those written as a function type.
+pub(crate) type WrittenBounds = (
+    Vec<(Subject, ast::Bound)>,
+    Vec<(Subject, ast::CallableBound)>,
+);
+
+/// The bounds written on the parameters and in the `where` clause of a node:
+/// those that name a trait and those written as a function type.
+pub(crate) fn written_bounds(file: FileId, node: &SyntaxNode) -> WrittenBounds {
     let mut bounds = Vec::new();
     let mut callables = Vec::new();
     let mut add = |subject: &dyn Fn() -> Option<Subject>, list: Option<ast::BoundList>| {
         if let Some(list) = list {
-            callables.extend(list.callables());
+            for callable in list.callables() {
+                if let Some(subject) = subject() {
+                    callables.push((subject, callable));
+                }
+            }
             for bound in list.bounds() {
                 if let Some(subject) = subject() {
                     bounds.push((subject, bound));
@@ -258,6 +274,7 @@ pub fn elaborate(cx: &Cx<'_>, predicates: &[Predicate]) -> Vec<Predicate> {
                 .find(|p| p.trait_ == predicate.trait_ && p.args == predicate.args)
             {
                 known.bindings.extend(predicate.bindings);
+                known.shape = known.shape.or(predicate.shape);
             }
             continue;
         }
@@ -271,6 +288,7 @@ pub fn elaborate(cx: &Cx<'_>, predicates: &[Predicate]) -> Vec<Predicate> {
                     .iter()
                     .filter(|&&(assoc, _)| owner(cx, assoc) != Some(predicate.trait_));
                 above.bindings.extend(inherited.copied());
+                above.shape = above.shape.or(predicate.shape);
                 if above.args.size() < crate::infer::MAX_TYPE_SIZE {
                     pending.push(above);
                 }
@@ -444,11 +462,18 @@ fn std_trait(
     let name = *segments.last()?;
     let found = map.resolve(module, &segments, &mut |_| {});
     let by_hand_never = BY_HAND_NEVER.contains(&name.as_str());
+    let called = matches!(&found, Ok(binding) if matches!(
+        binding.entity,
+        Entity::Def(def) if matches!(
+            map.lang_of(def),
+            Some(Lang::Call | Lang::CallMut | Lang::CallOnce)
+        )
+    ));
     let std = match found {
         Ok(binding) => binding.entity == Entity::Unsupported,
         Err((_, problem)) => matches!(problem, PathError::Unsupported),
     };
-    if !std {
+    if !std && !called {
         return None;
     }
     let span = node_span(file, written.syntax());
