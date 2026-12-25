@@ -120,7 +120,42 @@ fn wrap<T, const N: USize>(value: T) -> USize {
     size()
 }
 
+fn traits<T, const N: USize>(value: T) -> USize {
+    const SCALED: USize = N * 3
+    const PLAIN: USize = 4
+    static STORED: USize = 1
+    trait Holds<U> {
+        fn held(self) -> T
+
+        fn other(self, more: U) -> U {
+            more
+        }
+
+        fn scaled(self) -> USize {
+            SCALED
+        }
+    }
+    struct Cell {
+        it: T
+    }
+    extend Cell: Holds<Bool> {
+        fn held(self) -> T {
+            self.it
+        }
+    }
+    fn ask<C: Holds<Bool>>(cell: C) -> USize {
+        let _ = cell.held()
+        check(cell.other(true))
+        cell.scaled()
+    }
+    let _ = Cell { it: value }.held()
+    ask(Cell { it: value }) + PLAIN + STORED
+}
+
 fn main() {
+    check(bounded(20) == 41)
+    check(traits<Int, 2>(5) == 11)
+    check(traits<Bool, 3>(true) == 14)
     check(wrap<Int, 2>(5) == 10)
     check(wrap<UInt8, 1>(5) == 5)
     functions()
@@ -128,4 +163,38 @@ fn main() {
     nested()
     check(twice() == 7)
     println(3)
+}
+
+trait Number {
+    fn number(self) -> Int
+}
+
+extend Int: Number {
+    fn number(self) -> Int {
+        self
+    }
+}
+
+fn bounded<T: Number>(value: T) -> Int {
+    struct Held {
+        it: T
+    }
+    trait Reads {
+        fn read(self) -> Int {
+            const EXTRA: Int = 1
+            fn twice(n: T) -> Int {
+                n.number() * 2
+            }
+            let held = Held { it: self.raw() }
+            twice(held.it) + EXTRA
+        }
+
+        fn raw(self) -> T
+    }
+    extend Held: Reads {
+        fn raw(self) -> T {
+            self.it
+        }
+    }
+    Held { it: value }.read()
 }

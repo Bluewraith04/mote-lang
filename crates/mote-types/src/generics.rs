@@ -4,8 +4,8 @@ use std::sync::Arc;
 
 use mote_base::{Code, Diag, FileId, StableHash, StableHasher, Symbol};
 use mote_db::{Cx, Participant, query};
-use mote_syntax::SyntaxNode;
 use mote_syntax::ast::{self, *};
+use mote_syntax::{SyntaxKind, SyntaxNode};
 use rustc_hash::FxHashSet;
 
 use crate::collect::name_of;
@@ -50,13 +50,15 @@ impl StableHash for Written {
 /// The type parameters an item is declared with.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Generics {
-    /// Those of the items around a local one, then those of the `extend`
-    /// block, then those of the item.
+    /// `Self` of a trait, then those of the items around a local definition,
+    /// those of the `extend` block or trait, and those of the item.
     pub params: Vec<GenericParam>,
     /// How many of `params` belong to the `extend` block.
     pub inherited: usize,
     /// How many of `params` belong to the items around a local one.
     pub outer: usize,
+    /// Where those start: after `Self` in a trait and its members.
+    pub outer_at: usize,
     /// The type of `Self`, inside a type or an `extend` block.
     pub self_ty: Option<Ty>,
     /// The imports the written types went through.
@@ -73,6 +75,7 @@ impl StableHash for Generics {
         }
         hasher.write_u64(self.inherited as u64);
         hasher.write_u64(self.outer as u64);
+        hasher.write_u64(self.outer_at as u64);
         self.self_ty.stable_hash(hasher);
         self.imports.stable_hash(hasher);
     }
@@ -469,14 +472,28 @@ pub fn symbol_arguments(generics: &Generics, args: TyList) -> TyList {
     TyList::new(&[of.as_slice(), own].concat())
 }
 
-/// The item whose parameters a local definition takes on. Constants, traits
-/// and their members take none.
-pub(crate) fn item_around(map: &DefMap, def: DefId) -> Option<DefId> {
+/// The parameters that `target` takes on from the items around it, as they
+/// are numbered in `scope`, which is inside those items.
+pub(crate) fn outer_arguments(target: &Generics, scope: &[GenericParam]) -> Vec<Ty> {
+    let outer = target
+        .params
+        .iter()
+        .skip(target.outer_at)
+        .take(target.outer);
+    outer
+        .map(|p| {
+            let at = scope.iter().rposition(|q| q.name == p.name);
+            at.map_or(Ty::Error, |at| Ty::Param(at as u32))
+        })
+        .collect()
+}
+
+/// The item whose parameters a local definition takes on. A `static` is one
+/// value and takes none.
+pub(crate) fn item_around(cx: &Cx<'_>, map: &DefMap, def: DefId) -> Option<DefId> {
     let data = map.def(def)?;
-    let owner = data.owner.and_then(|o| map.def(o));
-    let takes = !matches!(data.kind, DefKind::Const | DefKind::Trait)
-        && owner.is_none_or(|o| o.kind != DefKind::Trait);
-    map.modules[data.module].of.filter(|_| takes)
+    let around = map.modules[data.module].of?;
+    (cx.lookup(data.ast).kind != SyntaxKind::STATIC_ITEM).then_some(around)
 }
 
 /// The `extend` block around a function, if there is one.
@@ -505,14 +522,24 @@ fn compute(cx: &Cx<'_>, def: DefId) -> Generics {
     };
     let mut imports = Vec::new();
     let mut diags = Vec::new();
-    let mut params = Vec::new();
-    // A local function or type sees the parameters of the item around it.
-    if let Some(around) = item_around(&map, def) {
-        let around = generics_of(cx, around);
-        params.clone_from(&around.params);
-        imports.extend(&around.imports);
-    }
-    let outer = params.len();
+    // A local definition sees the parameters of the item around it, which
+    // follow `Self` in a trait and its members.
+    let around = item_around(cx, &map, def).map(|around| generics_of(cx, around));
+    let around = around.as_deref().map_or(&[][..], |g| {
+        imports.extend(&g.imports);
+        &g.params[..]
+    });
+    let in_trait = data.kind == DefKind::Trait
+        || data
+            .owner
+            .and_then(|o| map.def(o))
+            .is_some_and(|o| o.kind == DefKind::Trait);
+    let (outer, outer_at) = (around.len(), usize::from(in_trait));
+    let mut params = if in_trait {
+        Vec::new()
+    } else {
+        around.to_vec()
+    };
     let mut inherited = 0;
     let mut self_ty = None;
     let mut site = Site {
@@ -550,6 +577,7 @@ fn compute(cx: &Cx<'_>, def: DefId) -> Generics {
         && let Some(item) = enclosing_trait(&node)
     {
         params.push(self_param());
+        params.extend_from_slice(around);
         let mut unused = Vec::new();
         let mut header = Site {
             cx,
@@ -584,6 +612,7 @@ fn compute(cx: &Cx<'_>, def: DefId) -> Generics {
         DefKind::Trait => {
             if let Some(t) = ast::TraitItem::cast(node) {
                 params.push(self_param());
+                params.extend_from_slice(around);
                 site.declare(t.generic_params(), &mut params);
                 self_ty = Some(Ty::Param(0));
             }
@@ -611,6 +640,7 @@ fn compute(cx: &Cx<'_>, def: DefId) -> Generics {
         params,
         inherited,
         outer,
+        outer_at,
         self_ty,
         imports,
     }

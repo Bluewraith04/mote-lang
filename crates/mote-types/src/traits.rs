@@ -152,12 +152,23 @@ fn compute_predicates(cx: &Cx<'_>, def: DefId) -> Predicates {
     let mut imports = Vec::new();
     let mut diags = Vec::new();
 
-    // A local definition has the bounds of the parameters it takes on.
+    // A local definition has the bounds of the parameters it takes on. A member
+    // of a block or trait has them from its owner.
+    let from_owner = data
+        .owner
+        .and_then(|o| map.def(o))
+        .is_some_and(|o| matches!(o.kind, DefKind::Trait | DefKind::Extend));
     if generics.outer > 0
-        && let Some(around) = item_around(&map, def)
+        && !from_owner
+        && let Some(around) = item_around(cx, &map, def)
     {
         let around = predicates_of(cx, around);
-        list.extend(around.list.iter().cloned());
+        // `Self` of a trait moves the parameters up by one.
+        let by = generics.outer_at as u32;
+        let moved: Vec<Ty> = (0..generics.outer as u32)
+            .map(|at| Ty::Param(at + by))
+            .collect();
+        list.extend(around.list.iter().map(|p| p.substitute(&moved)));
         imports.extend(&around.imports);
     }
     let outer = scopes_of(cx, &map, def);

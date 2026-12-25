@@ -7,7 +7,9 @@ use super::Checker;
 use super::method::Member;
 use crate::constexpr::fit;
 use crate::defs::{Entity, PathError, nearest};
-use crate::generics::{Generics, default_at, generics_of, headers_unify, is_specialised};
+use crate::generics::{
+    Generics, default_at, generics_of, headers_unify, is_specialised, outer_arguments,
+};
 use crate::infer::VarKind;
 use crate::lower::TypeScope;
 use crate::sig::FnSig;
@@ -126,7 +128,7 @@ impl Checker<'_, '_> {
             return args;
         }
         // A local item is named inside the items whose parameters it takes on.
-        let from = from.max(generics.outer);
+        let from = from.max(generics.outer_at + generics.outer);
         let own = &generics.params[from..];
         let required = own.iter().filter(|p| p.default.is_none()).count();
         if written.len() > own.len() || written.len() < required {
@@ -152,10 +154,11 @@ impl Checker<'_, '_> {
     /// Arguments to infer. The parameters of the items around a local one
     /// stand for themselves.
     fn open_arguments(&mut self, generics: &Generics) -> Vec<Ty> {
+        let outer = outer_arguments(generics, &self.generics.params);
         (0..generics.params.len())
-            .map(|at| match at < generics.outer {
-                true => Ty::Param(at as u32),
-                false => self.table.fresh(VarKind::Any),
+            .map(|at| match at.checked_sub(generics.outer_at) {
+                Some(of) if of < outer.len() => outer[of],
+                _ => self.table.fresh(VarKind::Any),
             })
             .collect()
     }
@@ -412,8 +415,8 @@ impl Checker<'_, '_> {
         if args.is_empty() {
             args = self.open_arguments(&generics);
         } else {
-            let outer = (0..generics.outer as u32).map(Ty::Param);
-            args = outer.chain(args).collect();
+            let outer = outer_arguments(&generics, &self.generics.params);
+            args = outer.into_iter().chain(args).collect();
         }
         for at in args.len()..total {
             let default = default_at(self.cx, def, at).substitute(&args);

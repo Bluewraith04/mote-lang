@@ -302,6 +302,7 @@ pub(crate) fn check_constant(
         params: params.to_vec(),
         inherited: 0,
         outer: 0,
+        outer_at: 0,
         self_ty,
         imports: Vec::new(),
     });

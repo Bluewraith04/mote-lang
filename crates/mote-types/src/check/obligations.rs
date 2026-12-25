@@ -276,7 +276,8 @@ impl Checker<'_, '_> {
             let unknown = matches!(self.table.resolve(goal.self_ty()), Ty::Var(_));
             let trait_ = self.name_of_def(goal.trait_);
             let is_trait = self.kind_of(goal.trait_) == Some(DefKind::Trait);
-            let generic = is_trait && generics_of(self.cx, goal.trait_).params.len() > 1;
+            let of_trait = generics_of(self.cx, goal.trait_);
+            let generic = is_trait && of_trait.params.len() - of_trait.outer > 1;
             if unknown && obligation.bare {
                 self.report(
                     Code::E3061,

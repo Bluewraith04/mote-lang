@@ -8,7 +8,7 @@ use mote_syntax::{SyntaxKind, SyntaxNode};
 use crate::collect::name_ref;
 use crate::constexpr::fit;
 use crate::defs::{DefMap, Entity, PathError};
-use crate::generics::{GenericParam, default_at, generics_of, inherent_args};
+use crate::generics::{GenericParam, default_at, generics_of, inherent_args, outer_arguments};
 use crate::report::{error, first_token, node_span, unsupported};
 use crate::sig::alias_type;
 use crate::traits::{
@@ -305,7 +305,7 @@ impl TypeScope<'_, '_> {
             return None;
         }
         // A local type is named inside the items whose parameters it takes on.
-        let mut args: Vec<Ty> = (0..generics.outer as u32).map(Ty::Param).collect();
+        let mut args = outer_arguments(&generics, self.params);
         args.extend(written);
         for (param, arg) in generics.params.iter().zip(&mut args).skip(generics.outer) {
             match fit(param, self.params, *arg, span) {
@@ -690,7 +690,9 @@ impl TypeScope<'_, '_> {
             .collect();
         let generics = generics_of(self.cx, def);
         self.used.extend(&generics.imports);
-        let params = generics.params.get(1..).unwrap_or(&[]);
+        // Those of the items around a local trait are not written.
+        let first = 1 + generics.outer;
+        let params = generics.params.get(first..).unwrap_or(&[]);
         let required = params.iter().filter(|p| p.default.is_none()).count();
         if written.len() < required || written.len() > params.len() {
             let takes = if written.len() > params.len() {
@@ -712,9 +714,10 @@ impl TypeScope<'_, '_> {
             }
         }
         let mut args = vec![subject];
+        args.extend(outer_arguments(&generics, self.params));
         args.extend(&written);
         // `Self` comes before the parameters that are written.
-        for at in written.len() + 1..=params.len() {
+        for at in written.len() + first..first + params.len() {
             args.push(default_at(self.cx, def, at).substitute(&args));
         }
         let mut predicate = Predicate::new(def, &args);
