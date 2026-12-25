@@ -315,14 +315,29 @@ fn ordering(input: DeriveInput, total: Bool) -> DeriveOutput {
 }
 
 fn same(var out: String, total: Bool) {
-    either(var out, total, "std.cmp.Ordering.Equal", "std.option.Option.Some(std.cmp.Ordering.Equal)")
+    either(
+        var out,
+        total,
+        "std.cmp.Ordering.Equal",
+        "std.option.Option.Some(std.cmp.Ordering.Equal)",
+    )
 }
 
 /// The order of `__i` and `__j`, which differ.
 fn order_of(var out: String, total: Bool, less: StrSlice, greater: StrSlice) {
-    either(var out, total, "if __i < __j { std.cmp.Ordering.", "if __i < __j { std.option.Option.Some(std.cmp.Ordering.")
+    either(
+        var out,
+        total,
+        "if __i < __j { std.cmp.Ordering.",
+        "if __i < __j { std.option.Option.Some(std.cmp.Ordering.",
+    )
     out.push_str(less)
-    either(var out, total, " } else { std.cmp.Ordering.", ") } else { std.option.Option.Some(std.cmp.Ordering.")
+    either(
+        var out,
+        total,
+        " } else { std.cmp.Ordering.",
+        ") } else { std.option.Option.Some(std.cmp.Ordering.",
+    )
     out.push_str(greater)
     either(var out, total, " }", ") }")
 }
@@ -330,7 +345,12 @@ fn order_of(var out: String, total: Bool, less: StrSlice, greater: StrSlice) {
 /// Returns `__o` unless it says equal.
 fn differs(var out: String, total: Bool) {
     out.push_str("match __o {\n")
-    either(var out, total, "std.cmp.Ordering.Equal => {}\n", "std.option.Option.Some(std.cmp.Ordering.Equal) => {}\n")
+    either(
+        var out,
+        total,
+        "std.cmp.Ordering.Equal => {}\n",
+        "std.option.Option.Some(std.cmp.Ordering.Equal) => {}\n",
+    )
     out.push_str("_ => return __o,\n}\n")
 }
 
@@ -549,10 +569,7 @@ fn debug_parts(var out: String, name: StrSlice, fields: Slice<DeriveField>, valu
     out.push_str("\")\n")
 }
 
-enum DebugOf {
-    Field,
-    Binding,
-}
+enum DebugOf { Field, Binding }
 
 /// The header of `fmt` of `Debug` or `Display`.
 fn formats(var out: String) {
