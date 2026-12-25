@@ -131,6 +131,11 @@ impl SyntaxNode {
         })
     }
 
+    /// The child node at `index`, which starts `offset` bytes into this one.
+    pub fn child_node_at(&self, index: usize, offset: u32) -> Option<SyntaxNode> {
+        self.element(index, self.0.offset + offset)?.into_node()
+    }
+
     pub fn children_with_tokens(&self) -> impl Iterator<Item = SyntaxElement> + use<> {
         let node = self.clone();
         let mut offset = self.0.offset;

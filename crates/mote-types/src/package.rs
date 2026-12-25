@@ -2,10 +2,10 @@
 //! shared by fields and methods, and imports nothing uses.
 
 use mote_base::{Code, FileId, Span, Symbol};
+use mote_base::{FxHashMap, FxHashSet};
 use mote_db::syntax::ast_node;
 use mote_db::{Cx, query};
 use mote_syntax::ast::{self, AstNode};
-use rustc_hash::{FxHashMap, FxHashSet};
 
 use crate::collect::{alias_of, name_ref};
 use crate::defs::{DefMap, Entity, Vis, def_map};

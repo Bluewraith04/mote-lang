@@ -2,12 +2,12 @@
 
 use std::cmp::Ordering;
 use std::fmt;
-use std::hash::{BuildHasher, BuildHasherDefault};
+use std::hash::BuildHasher;
 use std::num::NonZeroU32;
 use std::sync::atomic::{AtomicU32, Ordering::Relaxed};
 use std::sync::{LazyLock, Mutex, OnceLock};
 
-use rustc_hash::FxHasher;
+use crate::hash::Seeded;
 
 use crate::span::Span;
 
@@ -129,7 +129,7 @@ fn locate(index: usize) -> (usize, usize) {
 
 impl Interner {
     fn intern(&self, text: &str) -> Symbol {
-        let hash = BuildHasherDefault::<FxHasher>::default().hash_one(text);
+        let hash = Seeded::default().hash_one(text);
         let shard = &self.shards[(hash >> (u64::BITS - SHARD_BITS)) as usize];
         let hash = hash as usize;
         if let Some(symbol) = shard.find(text, hash) {

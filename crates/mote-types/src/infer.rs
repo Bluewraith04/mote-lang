@@ -1,6 +1,6 @@
 //! Type variables and unification.
 
-use rustc_hash::FxHashMap;
+use mote_base::FxHashMap;
 
 use crate::ty::{Ty, TyList};
 

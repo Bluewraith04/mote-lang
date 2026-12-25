@@ -4,8 +4,8 @@ use std::fmt;
 use std::hash::{Hash, Hasher};
 use std::sync::{LazyLock, Mutex};
 
+use mote_base::FxHashMap;
 use mote_base::{Fingerprint, StableHash, StableHasher};
-use rustc_hash::FxHashMap;
 
 use crate::ty::Ty;
 

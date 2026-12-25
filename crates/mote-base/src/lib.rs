@@ -28,7 +28,7 @@ pub use diag::{
 };
 pub use explain::{explain, explain_list};
 pub use fix::{FixResult, apply_fixes};
-pub use hash::{Fingerprint, StableHash, StableHasher};
+pub use hash::{Fingerprint, FxHashMap, FxHashSet, Seeded, StableHash, StableHasher};
 pub use ice::{ice_context, install_ice_hook};
 pub use ids::{Arena, ArenaFull, Id, IdMap, IdSet};
 pub use intern::{Ident, Symbol, intern, sym};

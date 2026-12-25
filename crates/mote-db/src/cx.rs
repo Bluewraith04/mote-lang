@@ -5,8 +5,8 @@ use std::hash::Hash;
 use std::panic::{AssertUnwindSafe, catch_unwind, resume_unwind};
 use std::sync::atomic::{AtomicUsize, Ordering::Relaxed};
 
+use mote_base::FxHashSet;
 use mote_base::{CancelToken, Cancelled, DiagSink, Id, Limits, LintLevels, Report};
-use rustc_hash::FxHashSet;
 
 use crate::db::Schedule;
 use crate::derived::{DerivedTable, Fetched};

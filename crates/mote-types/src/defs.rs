@@ -2,10 +2,10 @@
 
 use std::sync::Arc;
 
+use mote_base::FxHashMap;
 use mote_base::{StableHash, StableHasher, Symbol};
 use mote_db::syntax::AstId;
 use mote_db::{Cx, query};
-use rustc_hash::FxHashMap;
 
 use crate::collect::collect;
 use crate::lang::Lang;

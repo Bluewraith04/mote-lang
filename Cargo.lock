@@ -414,7 +414,6 @@ dependencies = [
  "mote-base",
  "mote-syntax",
  "parking_lot",
- "rustc-hash",
 ]
 
 [[package]]
@@ -450,7 +449,6 @@ dependencies = [
  "mote-db",
  "mote-layout",
  "mote-types",
- "rustc-hash",
 ]
 
 [[package]]
@@ -495,7 +493,6 @@ dependencies = [
  "mote-db",
  "mote-ir",
  "mote-syntax",
- "rustc-hash",
 ]
 
 [[package]]

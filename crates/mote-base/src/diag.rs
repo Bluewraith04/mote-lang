@@ -1,6 +1,6 @@
 //! The diagnostic object, its builder and the sink that collects it.
 
-use rustc_hash::FxHashSet;
+use crate::hash::FxHashSet;
 
 use crate::hash::{Fingerprint, StableHash, StableHasher};
 use crate::lint::{Level, LintLevels};

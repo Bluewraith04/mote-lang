@@ -2,9 +2,9 @@
 
 use std::sync::{Arc, LazyLock, Mutex};
 
+use mote_base::FxHashMap;
 use mote_base::{Code, DUMMY_SPAN, Diag, Diagnostic, Fingerprint, Span};
 use mote_db::Cx;
-use rustc_hash::FxHashMap;
 
 use crate::body::TypedBody;
 use crate::comptime::{ConstValue, Request, evaluate};

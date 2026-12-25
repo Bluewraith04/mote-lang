@@ -2,6 +2,7 @@
 
 use std::sync::Arc;
 
+use mote_base::FxHashSet;
 use mote_base::{Code, Diag, Span, StableHash, StableHasher};
 use mote_db::{Cx, query};
 use mote_types::body::{Callee, ExprKind, TypedBody};
@@ -11,7 +12,6 @@ use mote_types::entry::{MainForm, main_form, main_function};
 use mote_types::sig::declaration_site;
 use mote_types::ty::DefKind;
 use mote_types::{DefId, DefMap, Ty, TyList, def_map, generics_of, instance_body};
-use rustc_hash::FxHashSet;
 
 use crate::lower::instance_name;
 
