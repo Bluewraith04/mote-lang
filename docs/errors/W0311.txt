@@ -1,0 +1,27 @@
+TITLE
+    unbalanced "fmt: off/on" comment
+
+RULE
+    `// fmt: on` ends a region that `// fmt: off` starts.
+
+WHY
+    A comment that ends no region was meant to protect code that the formatter
+    has laid out.
+
+WRONG
+    A `// fmt: on` with no `// fmt: off` above it in the same block or file.
+
+RIGHT
+    Write both comments, each on a line of its own, around the code that keeps
+    its layout.
+
+    // fmt: off
+    const IDENTITY: [Int; 4] = [1, 0, 0, 1]
+    // fmt: on
+
+FIXES
+    1. Remove the `// fmt: on`.
+    2. Write `// fmt: off` above the code to keep.
+
+SEE ALSO
+    W0310

@@ -425,12 +425,21 @@ dependencies = [
  "mote-codegen-cranelift",
  "mote-codegen-wasm",
  "mote-db",
+ "mote-fmt",
  "mote-ir",
  "mote-ld",
  "mote-legalize",
  "mote-syntax",
  "mote-types",
  "wasmparser",
+]
+
+[[package]]
+name = "mote-fmt"
+version = "0.1.0"
+dependencies = [
+ "mote-base",
+ "mote-syntax",
 ]
 
 [[package]]

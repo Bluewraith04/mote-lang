@@ -1,0 +1,25 @@
+TITLE
+    duplicate import removed (--fix-imports)
+
+RULE
+    `mote fmt --fix-imports` keeps one of two imports that are written alike.
+
+WHY
+    The second import brings in nothing.
+
+WRONG
+    The same import written twice, formatted with `--fix-imports`.
+
+    import std.io
+    import std.io
+
+RIGHT
+    The import written once.
+
+    import std.io
+
+FIXES
+    1. Nothing is left to do: the file holds the import once.
+
+SEE ALSO
+    W0311

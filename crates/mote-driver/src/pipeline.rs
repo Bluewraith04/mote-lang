@@ -6,11 +6,12 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
+use mote_base::text::{LINE_WIDTH, display_width};
 use mote_base::{
-    BytePos, Code, Diag, FileId, Level, Limits, LintLevels, NormPath, RenderOptions, Report,
-    Severity, SourceMap, SourceProvider, Span, Target,
+    BytePos, Code, Diag, DiagSink, FileId, Level, Limits, LintLevels, NormPath, RenderOptions,
+    Report, Severity, SourceMap, SourceProvider, Span, Target,
 };
-use mote_db::syntax::Sources;
+use mote_db::syntax::{Sources, file_text};
 use mote_db::{Cx, Db, DbOptions, Durability, Root};
 use mote_ir::lower::instance_name;
 use mote_ir::lower::{START, lower_start};
@@ -27,7 +28,7 @@ use mote_types::comptime::{set_embedded_file, set_engine};
 use mote_types::config::{BuildConfig, Profile, set_build_config};
 use mote_types::entry::{MainForm, main_form, main_function};
 use mote_types::ty::DefKind;
-use mote_types::{PackageSources, TyList, def_map, generics_of, set_package};
+use mote_types::{PackageSources, TyList, def_map, generics_of, package, set_package};
 
 use crate::args::IrLevel;
 use crate::cache::{Cache, KeyBuilder};
@@ -328,6 +329,7 @@ fn cancelled(render: RenderOptions) -> Rendered {
 fn lower(cx: &Cx<'_>, s: &Settings<'_>) -> (Rendered, Option<Module>) {
     let sources = cx.sources();
     let checked = mote_types::check(cx, s.lint_levels(), s.deny_warnings);
+    let checked = merge(checked, long_lines(cx, s));
     if checked.errors > 0 {
         return (render_report(&checked, &sources, s.render), None);
     }
@@ -358,6 +360,35 @@ fn lower(cx: &Cx<'_>, s: &Settings<'_>) -> (Rendered, Option<Module>) {
     }
     add_start(cx, s.target, &mut module);
     (render_report(&report, &sources, s.render), Some(module))
+}
+
+/// The lines of the package that are wider than the limit, if the lint is on.
+fn long_lines(cx: &Cx<'_>, s: &Settings<'_>) -> Report {
+    let mut sink = DiagSink::new();
+    sink.levels = s.lint_levels();
+    let files = match sink.levels.resolve(Code::W0310) {
+        Some(Level::Allow) => Vec::new(),
+        _ => package(cx, ()).map_or_else(Vec::new, |p| p.files.clone()),
+    };
+    for file in files {
+        let Some(text) = file_text(cx, file) else {
+            continue;
+        };
+        let mut start = 0;
+        for line in text.split_inclusive('\n') {
+            let shown = line.trim_end_matches(['\r', '\n']);
+            if display_width(shown) > LINE_WIDTH {
+                let span = Span::new(file, start as u32, (start + shown.len()) as u32);
+                Diag::warning(Code::W0310, "line is longer than 100 columns")
+                    .primary(span, "this line")
+                    .rule("a line of source fits in 100 columns")
+                    .help("break the line, or run `mote fmt`")
+                    .emit_warning(&mut sink);
+            }
+            start += line.len();
+        }
+    }
+    sink.finish(&cx.sources(), usize::MAX, s.deny_warnings)
 }
 
 /// The diagnostics of two reports, each once.

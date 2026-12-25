@@ -141,6 +141,12 @@ impl<'a> Output<'a> {
         let _ = self.err.write_all(text.as_bytes());
     }
 
+    /// Sends what was written.
+    pub fn flush(&mut self) {
+        let _ = self.out.flush();
+        let _ = self.err.flush();
+    }
+
     /// Ends the output of a command: the summary line of the machine format.
     pub fn finish(&mut self) {
         if self.json() {

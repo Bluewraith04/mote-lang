@@ -1,0 +1,24 @@
+TITLE
+    formatter self check failed (file unchanged)
+
+RULE
+    The formatter changes only the layout: its output parses to the same
+    program and formats to itself.
+
+WHY
+    A formatter that changes what a program means is worse than none, so the
+    result is compared with the source before anything is written.
+
+WRONG
+    Any source that brings this up is a bug in the formatter.
+
+RIGHT
+    The file is left as it was. Put `// fmt: off` and `// fmt: on` around the
+    code that brings it up, and report the source.
+
+FIXES
+    1. Report the file as a compiler bug.
+    2. Keep the construct as written with `// fmt: off`.
+
+SEE ALSO
+    E9031

@@ -4,7 +4,7 @@ struct Array<T, const N: USize>
 
 /// The elements of an array, in order.
 pub struct ArrayIter<T, const N: USize> {
-    items: Array<T, N>,
+    items: Array<T, N>
     at: Int
 }
 

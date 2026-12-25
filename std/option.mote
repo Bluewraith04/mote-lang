@@ -1,9 +1,6 @@
 //! A value that may be absent.
 
-pub enum Option<T> {
-    Some(T),
-    None,
-}
+pub enum Option<T> { Some(T), None }
 
 extend<T> Option<T> {
     pub fn is_some(self) -> Bool {

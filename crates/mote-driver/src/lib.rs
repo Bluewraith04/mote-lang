@@ -5,6 +5,7 @@ mod build;
 mod cache;
 mod check;
 mod command;
+mod fmt;
 mod output;
 mod pipeline;
 mod run;
@@ -55,6 +56,7 @@ pub fn run(args: &[String], out: &mut dyn Write, err: &mut dyn Write) -> u8 {
         Command::Check(flags) => check::command(&flags, &mut output),
         Command::Build(flags) => build::command(&flags, &mut output),
         Command::Run(flags) => run::command(&flags, &mut output),
+        Command::Fmt(flags) => fmt::command(&flags, &mut output),
     }
 }
 

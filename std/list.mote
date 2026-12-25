@@ -39,7 +39,7 @@ extend<T> List<T>: Index<Int> {
 
 /// The elements of a list, in order.
 pub struct ListIter<T> {
-    items: List<T>,
+    items: List<T>
     at: Int
 }
 
@@ -90,7 +90,7 @@ extend<T> Slice<T>: Index<Int> {
 
 /// The elements of a slice, in order.
 pub struct SliceIter<T> {
-    items: Slice<T>,
+    items: Slice<T>
     at: Int
 }
 

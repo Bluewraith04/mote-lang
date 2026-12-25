@@ -1,0 +1,23 @@
+TITLE
+    comment would be lost (self check)
+
+RULE
+    Every comment of the source is in the output of the formatter.
+
+WHY
+    A comment is the text of its author, so the result is compared with the
+    source before anything is written.
+
+WRONG
+    Any source that brings this up is a bug in the formatter.
+
+RIGHT
+    The file is left as it was. Move the comment to a line of its own, and
+    report the source.
+
+FIXES
+    1. Report the file as a compiler bug.
+    2. Move the comment to a line of its own.
+
+SEE ALSO
+    E9030

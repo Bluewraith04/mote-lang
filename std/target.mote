@@ -1,36 +1,16 @@
 //! What `@target` says about the target of the build.
 
 /// The operating system.
-pub enum Os {
-    Linux,
-    Windows,
-    Macos,
-    Browser,
-    Wasi,
-    Freestanding
-}
+pub enum Os { Linux, Windows, Macos, Browser, Wasi, Freestanding }
 
 /// The instruction set.
-pub enum Arch {
-    X86_64,
-    Aarch64,
-    Riscv64,
-    Wasm32
-}
+pub enum Arch { X86_64, Aarch64, Riscv64, Wasm32 }
 
 /// The binary interface.
-pub enum Abi {
-    Gnu,
-    Musl,
-    Msvc,
-    None
-}
+pub enum Abi { Gnu, Musl, Msvc, None }
 
 /// The byte order.
-pub enum Endian {
-    Little,
-    Big
-}
+pub enum Endian { Little, Big }
 
 /// The CPU features of a build.
 pub struct Features {
@@ -46,12 +26,12 @@ extend Features {
 
 /// The target of a build.
 pub struct TargetInfo {
-    pub os: Os,
-    pub arch: Arch,
-    pub abi: Abi,
-    pub pointer_width: Int,
-    pub endian: Endian,
-    pub cpu: String,
+    pub os: Os
+    pub arch: Arch
+    pub abi: Abi
+    pub pointer_width: Int
+    pub endian: Endian
+    pub cpu: String
     pub features: Features
 }
 

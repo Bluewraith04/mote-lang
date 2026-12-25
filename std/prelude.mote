@@ -1,5 +1,7 @@
 //! The names every module sees.
 
+pub import pkg.clone.Clone
+pub import pkg.clone.Default
 pub import pkg.cmp.Eq
 pub import pkg.cmp.Ord
 pub import pkg.cmp.Ordering
@@ -19,9 +21,7 @@ pub import pkg.iter.IntoIter
 pub import pkg.iter.Iter
 pub import pkg.list.List
 pub import pkg.list.Slice
+pub import pkg.option.Option
 pub import pkg.range.Range
 pub import pkg.range.RangeInclusive
-pub import pkg.clone.Clone
-pub import pkg.clone.Default
-pub import pkg.option.Option
 pub import pkg.result.Result

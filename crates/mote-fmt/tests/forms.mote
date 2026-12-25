@@ -1,0 +1,56 @@
+//! Forms of the language in small.
+
+import pkg.a
+import std.{io, fs}
+
+/* A block. */
+@inline
+pub fn call(a: Int, b: List<Int>) -> (Int,) {
+    let v = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11]
+    let s = f"x = {a:>5} and {b.len(a, b)} {{}}"
+    let t = """
+        text
+        """
+    items.for_each(|x| {
+        work(x)
+    })
+    spawn_all(a, b, scope {
+        go()
+    })
+    let c = |a, b| a + b
+    let d = if a { b } else { c }
+    let e = a.b().c().d
+    match var a {
+        1 | 2 if b > 0 => "one",
+        .B { c, .. } => {
+            c
+        }
+        _ => f(a)?.g!.h ?? 0,
+    }
+    if a && b {
+        return
+    } else if c {
+        d;
+    } else {
+        e
+    }
+    with a = b, c = d {
+        a
+    }
+    a = b
+    a += c
+}
+
+enum E { A, B(Int), C { d: Int } }
+
+struct S<T> where T: A + B, U: C {
+    a: T = 1
+}
+
+extend S<Int>: T {
+    type A = Int
+
+    fn a(self) -> Int {
+        unsafe { b(self) };
+    }
+}

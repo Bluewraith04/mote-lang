@@ -2,14 +2,14 @@
 
 /// The integers from `start` up to but not including `end`.
 pub struct Range<T> {
-    pub start: T,
+    pub start: T
     pub end: T
 }
 
 /// The integers from `start` to `end`, both included.
 pub struct RangeInclusive<T> {
-    pub start: T,
-    pub end: T,
+    pub start: T
+    pub end: T
     /// Set when `end` has been given.
     done: Bool
 }

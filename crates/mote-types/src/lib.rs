@@ -43,7 +43,7 @@ pub use generics::{
 };
 /// The files of `std` built into the compiler, by path.
 pub use lang::SOURCES as STD_SOURCES;
-pub use modules::{PackageSources, module_tree, set_package};
+pub use modules::{PackageSources, module_tree, package, set_package};
 pub use sig::{AliasType, ItemSignature, alias_type, item_signature};
 pub use solve::{holds, normalize_concrete};
 pub use traits::Predicate;
