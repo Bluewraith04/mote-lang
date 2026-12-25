@@ -137,6 +137,46 @@ fn an_instance_that_a_dependent_branch_refuses_is_reported() {
     );
     assert_eq!(ran.status, Some(1));
     assert!(ran.stderr.contains("error[E6060]: wide"), "{}", ran.stderr);
+    assert!(
+        ran.stderr
+            .contains("= note: instantiated here with `T = Int64` at "),
+        "{}",
+        ran.stderr
+    );
+}
+
+#[test]
+fn the_instantiation_sites_of_an_error_are_listed_outermost_first() {
+    let folder = scratch("cli-instantiations");
+    let main = folder.join("main.mote");
+    let source = "fn narrow<T>() -> Int {\n    comptime if @size_of<T>() == 1 {\n        1\n    \
+                  } else {\n        @compile_error(\"wide\")\n    }\n}\n\n\
+                  fn outer<U>(value: U) -> Int {\n    narrow<U>()\n}\n\n\
+                  fn main() {\n    let a = outer(true)\n    let b = outer(1)\n}\n";
+    std::fs::write(&main, source).expect("the file is written");
+    let ran = mote(&["check", text(&main)], &folder.join("cache"));
+    assert_eq!(ran.status, Some(1), "{}", ran.stderr);
+    let notes: Vec<&str> = ran
+        .stderr
+        .lines()
+        .filter_map(|line| line.trim().strip_prefix("= note: instantiated here with "))
+        .collect();
+    assert_eq!(notes.len(), 2, "{}", ran.stderr);
+    assert!(
+        notes[0].starts_with("`U = Int64` at ") && notes[0].ends_with("main.mote:15:13"),
+        "{}",
+        ran.stderr
+    );
+    assert!(
+        notes[1].starts_with("`T = Int64` at ") && notes[1].ends_with("main.mote:10:5"),
+        "{}",
+        ran.stderr
+    );
+    assert!(
+        !ran.stderr.contains("in the instance with"),
+        "{}",
+        ran.stderr
+    );
 }
 
 #[test]

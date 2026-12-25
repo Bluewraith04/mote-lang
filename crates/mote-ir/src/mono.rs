@@ -2,8 +2,8 @@
 
 use std::sync::Arc;
 
-use mote_base::FxHashSet;
-use mote_base::{Code, Diag, Span, StableHash, StableHasher};
+use mote_base::{ChainStep, Code, Diag, Report, Span, StableHash, StableHasher};
+use mote_base::{FxHashMap, FxHashSet};
 use mote_db::{Cx, query};
 use mote_types::body::{Callee, ExprKind, TypedBody};
 use mote_types::callable;
@@ -11,7 +11,7 @@ use mote_types::comptime::compile_op;
 use mote_types::entry::{MainForm, main_form, main_function};
 use mote_types::sig::declaration_site;
 use mote_types::ty::DefKind;
-use mote_types::{DefId, DefMap, Ty, TyList, def_map, generics_of, instance_body};
+use mote_types::{DefId, DefMap, Ty, TyList, def_map, generics_of, instance_body, type_name};
 
 use crate::lower::instance_name;
 
@@ -165,15 +165,77 @@ query! {
     }
 }
 
+/// Gives each error in the body of an instance the calls that instantiate it,
+/// outermost first, in place of the note naming its type arguments.
+pub fn note_instantiations(cx: &Cx<'_>, report: &mut Report) {
+    if report.errors == 0 {
+        return;
+    }
+    let map = def_map(cx, ());
+    let instances = mono_set(cx, ());
+    // The first call of each instance with type arguments. A caller is listed
+    // before what it is first to call, so following callers ends.
+    let mut callers: FxHashMap<Instance, (Instance, Span)> = FxHashMap::default();
+    for &caller in &instances.0 {
+        for &(callee, span) in &instance_callees(cx, caller).0 {
+            if !callee.1.is_empty() && callee != caller {
+                callers.entry(callee).or_insert((caller, span));
+            }
+        }
+    }
+    for diag in &mut report.diagnostics {
+        let holds = |&&instance: &&Instance| {
+            !instance.1.is_empty()
+                && instance_body(cx, instance).diags.iter().any(|found| {
+                    found.code == diag.code
+                        && found.primary.span == diag.primary.span
+                        && found.message == diag.message
+                })
+        };
+        let Some(&(mut at)) = instances.0.iter().find(holds) else {
+            continue;
+        };
+        let mut chain = Vec::new();
+        while chain.len() < instances.0.len()
+            && let Some(&(caller, span)) = callers.get(&at)
+        {
+            let params = &generics_of(cx, at.0).params;
+            let given: Vec<String> = params
+                .iter()
+                .zip(at.1.as_slice())
+                .map(|(param, &ty)| format!("{} = {}", param.name.as_str(), type_name(&map, ty)))
+                .collect();
+            chain.push(ChainStep {
+                span: placed(cx, &map, caller, span),
+                text: format!("instantiated here with `{}`", given.join(", ")),
+            });
+            at = caller;
+        }
+        if chain.is_empty() {
+            continue;
+        }
+        chain.reverse();
+        chain.append(&mut diag.chain);
+        diag.chain = chain;
+        diag.notes
+            .retain(|note| !note.text.starts_with("in the instance with "));
+    }
+}
+
+/// A span of the body of `instance`, at its place in the file.
+fn placed(cx: &Cx<'_>, map: &DefMap, instance: Instance, span: Span) -> Span {
+    let Some((_, offset)) = declaration_site(cx, map, instance.0) else {
+        mote_base::ice!("a function that calls has no declaration");
+    };
+    Span::new(span.file, span.lo() + offset, span.hi() + offset)
+}
+
 /// Reports a chain of instances that passes a limit, at its first call.
 fn report(cx: &Cx<'_>, map: &DefMap, stack: &[Frame], callee: Instance) {
     // Where the call a frame is walking is written.
     let call = |frame: &Frame| -> Span {
         let (_, span) = frame.callees.0[frame.next - 1];
-        let Some((_, offset)) = declaration_site(cx, map, frame.instance.0) else {
-            mote_base::ice!("a function that calls has no declaration");
-        };
-        Span::new(span.file, span.lo() + offset, span.hi() + offset)
+        placed(cx, map, frame.instance, span)
     };
     let Some(first) = stack.first() else {
         mote_base::ice!("an instantiation chain without a root");

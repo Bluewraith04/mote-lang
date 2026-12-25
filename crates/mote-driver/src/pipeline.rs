@@ -15,7 +15,7 @@ use mote_db::syntax::{Sources, file_text};
 use mote_db::{Cx, Db, DbOptions, Durability, Root};
 use mote_ir::lower::instance_name;
 use mote_ir::lower::{START, lower_start};
-use mote_ir::mono::{MonoSet, mono_set};
+use mote_ir::mono::{MonoSet, mono_set, note_instantiations};
 use mote_ir::ownership::InsertOwnership;
 use mote_ir::pass::run_pipeline;
 use mote_ir::queries::{ir_of_instance, owned_ir};
@@ -349,7 +349,8 @@ fn lower(cx: &Cx<'_>, s: &Settings<'_>) -> (Rendered, Option<Module>) {
                 .map(|&instance| Root::new::<LegalizedIr>((instance, s.target))),
         )
         .collect();
-    let lowered = cx.all_diagnostics(&roots, s.lint_levels(), s.deny_warnings);
+    let mut lowered = cx.all_diagnostics(&roots, s.lint_levels(), s.deny_warnings);
+    note_instantiations(cx, &mut lowered);
     let report = merge(checked, lowered);
     if report.errors > 0 {
         return (render_report(&report, &sources, s.render), None);
