@@ -129,6 +129,12 @@ struct Loaded {
 
 fn load(root: &Path, s: &Settings<'_>) -> Result<Loaded, Rendered> {
     let render = s.render;
+    // A bare file name has an empty parent. Under `.`, it has a folder to read
+    // and is spelled as the files found there are.
+    let root = &match root.parent() {
+        Some(parent) if parent.as_os_str().is_empty() => Path::new(".").join(root),
+        _ => root.to_path_buf(),
+    };
     let folder = root.parent().unwrap_or(Path::new("."));
     let paths = package_paths(root).map_err(|e| unreadable_file(folder, &e.to_string(), render))?;
     let mut options = DbOptions::from_env();
