@@ -1,0 +1,9 @@
+fn main() {
+    var value = Some(1)
+    match var value {
+        Some(var inner) => { //~ W4003
+            let seen = inner
+        }
+        None => {}
+    }
+}

@@ -540,6 +540,7 @@ W2504 | warning | types | feature test with identical branches | active | - | un
 W3001 | warning | generics | bound can never be satisfied | active | - | - | - | -
 W4001 | warning | memory | write after copy of the same buffer in a loop | active | - | cow-copy-in-loop | perf | warn
 W4002 | warning | memory | retired | retired | - | - | - | -
+W4003 | warning | memory | `var` binding never written through (unused-var-borrow) | active | - | unused-var-borrow | suspicious | warn
 W4200 | warning | memory | unsafe block without SAFETY comment (undocumented-unsafe) | active | - | undocumented-unsafe | pedantic | allow
 W4201 | warning | memory | pub unsafe fn without "# Safety" (missing-safety-doc) | active | - | missing-safety-doc | style | warn
 W4202 | warning | memory | unsafe block with no unsafe operation (unused-unsafe) | active | - | unused-unsafe | suspicious | warn

@@ -1,0 +1,59 @@
+struct Count {
+    value: Int
+}
+
+extend Count {
+    fn add(var self) {
+        self.value += 1
+    }
+}
+
+fn bump(var at: Int) {
+    at += 1
+}
+
+fn main() {
+    var number = Some(1)
+    match var number {
+        Some(var inner) => inner += 1,
+        None => {}
+    }
+    match var number {
+        Some(var inner) => inner = 2,
+        None => {}
+    }
+    match var number {
+        Some(var inner) => bump(var inner),
+        None => {}
+    }
+    match var number {
+        Some(var inner) => {
+            var change = || { inner += 1 }
+            change()
+        }
+        None => {}
+    }
+    match var number {
+        Some(var _kept) => {}
+        None => {}
+    }
+    var count = Some(Count { value: 1 })
+    match var count {
+        Some(var inner) => inner.add(),
+        None => {}
+    }
+    match var count {
+        Some(var inner) => inner.value = 3,
+        None => {}
+    }
+    var nested = Some(Some(1))
+    match var nested {
+        Some(var outer) => {
+            match var outer {
+                Some(var inner) => inner += 1,
+                None => {}
+            }
+        }
+        None => {}
+    }
+}

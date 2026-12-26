@@ -16,7 +16,7 @@ use crate::copy::{implements_drop, is_move_only, refused, refused_arguments};
 use crate::defs::DefMap;
 use crate::generics::GenericParam;
 use crate::lang::Lang;
-use crate::report::{error, refusal};
+use crate::report::{error, refusal, warning};
 use crate::sig::{Convention, item_signature};
 use crate::traits::conformance;
 use crate::ty::{DefId, DefKind, Ty};
@@ -96,6 +96,10 @@ struct Builder<'a, 'db> {
     claims: Vec<(Place, Claim, Span)>,
     /// The bindings of the arm whose guard is walked.
     guarded: Vec<LocalId>,
+    /// The `var` bindings of in-place patterns.
+    in_place: Vec<(LocalId, Span)>,
+    /// The locals that the body or one of its closures changes.
+    changed: FxHashSet<LocalId>,
     /// The locals that the closure being walked changes.
     written: FxHashSet<LocalId>,
     ownership: Ownership,
@@ -268,6 +272,7 @@ impl Builder<'_, '_> {
         let root = place.root;
         if how != How::Read {
             self.written.insert(root);
+            self.changed.insert(root);
         }
         self.emit(Event::Use {
             place,
@@ -437,6 +442,10 @@ impl Builder<'_, '_> {
             }
         }
         for local in bound {
+            let declared = self.body.local(local);
+            if in_place && declared.mutable {
+                self.in_place.push((local, declared.span));
+            }
             let moved = self.moved_type(self.body.local(local).ty);
             // What is copied is the binding's own.
             let binding = match binding {
@@ -1038,6 +1047,7 @@ impl Builder<'_, '_> {
         self.against_claims(&target, How::Write, at);
         let (root, part) = (target.root, !target.path.is_empty());
         self.written.insert(root);
+        self.changed.insert(root);
         self.emit(Event::Init {
             place: target,
             at,
@@ -1090,6 +1100,24 @@ impl Builder<'_, '_> {
     }
 
     // What the types of a body may be.
+
+    /// W4003 for a `var` binding that nothing is written through.
+    fn unused_var_borrows(&mut self) {
+        for (local, at) in std::mem::take(&mut self.in_place) {
+            let name = self.body.local(local).name.as_str();
+            if self.changed.contains(&local) || name.starts_with('_') {
+                continue;
+            }
+            let diag = warning(
+                Code::W4003,
+                at,
+                format!("nothing is written through `{name}`"),
+                "A `var` binding is there to change what it names.",
+                "remove `var`",
+            );
+            self.report(diag, Code::W4003, at);
+        }
+    }
 
     /// E2016, E3010 and E3083.
     fn types(&mut self) {
@@ -1171,6 +1199,8 @@ pub(super) fn build(
         loops: Vec::new(),
         claims: Vec::new(),
         guarded: Vec::new(),
+        in_place: Vec::new(),
+        changed: FxHashSet::default(),
         written: FxHashSet::default(),
         ownership: Ownership::default(),
         reported: FxHashSet::default(),
@@ -1195,6 +1225,7 @@ pub(super) fn build(
     }
     builder.expr(body.root, Mode::Value);
     builder.types();
+    builder.unused_var_borrows();
     let mut graphs = builder.done;
     graphs.push(builder.graph);
     Built {
