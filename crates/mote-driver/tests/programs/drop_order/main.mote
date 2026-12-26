@@ -201,6 +201,48 @@ fn either() {
     }
 }
 
+@move_only
+enum Pick { First(Noisy, Noisy), Second(Noisy, Noisy) }
+
+@move_only
+enum Wrap { Front(Pick, Noisy), Back(Noisy, Pick) }
+
+@move_only
+enum Three { Of(Noisy, Noisy, Noisy) }
+
+fn picked(move pick: Pick) {
+    match pick {
+        Pick.First(value, _) | Pick.Second(_, value) => {
+            eat(move value)
+            say("end\n")
+        }
+    }
+}
+
+fn wrapped(move wrap: Wrap) {
+    match wrap {
+        Wrap.Front(Pick.First(value, _) | Pick.Second(_, value), _) |
+        Wrap.Back(_, Pick.First(value, _) | Pick.Second(_, value)) => eat(move value),
+    }
+}
+
+fn leftovers() {
+    say("-- leftovers\n")
+    match Three.Of(noisy(31), noisy(32), noisy(33)) {
+        Three.Of(value, _, _) => eat(move value),
+    }
+    for turn in 0..2 {
+        var pick = if turn == 0 {
+            Pick.First(noisy(34), noisy(35))
+        } else {
+            Pick.Second(noisy(36), noisy(37))
+        }
+        picked(move pick)
+    }
+    wrapped(move Wrap.Front(Pick.Second(noisy(41), noisy(42)), noisy(43)))
+    wrapped(move Wrap.Back(noisy(44), Pick.First(noisy(45), noisy(46))))
+}
+
 fn replaced() {
     say("-- replaced\n")
     var place = noisy(27)
@@ -233,4 +275,5 @@ fn main() {
     replaced()
     doors()
     either()
+    leftovers()
 }

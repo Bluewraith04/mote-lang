@@ -130,13 +130,12 @@ impl Lowerer<'_, '_> {
                 let matched = self.b.create_block();
                 let last = alternatives.len().saturating_sub(1);
                 for (index, &alternative) in alternatives.iter().enumerate() {
-                    if index == last {
-                        mote_base::stack_guard(|| self.test_at(alternative, val, at, fail));
-                        self.b.br(matched, &[]);
-                    } else {
-                        let next = self.b.create_block();
-                        mote_base::stack_guard(|| self.test_at(alternative, val, at, next));
-                        self.b.br(matched, &[]);
+                    let next = (index != last).then(|| self.b.create_block());
+                    let other = next.unwrap_or(fail);
+                    mote_base::stack_guard(|| self.test_at(alternative, val, at, other));
+                    self.chose(pat, index);
+                    self.b.br(matched, &[]);
+                    if let Some(next) = next {
                         self.b.seal(next);
                         self.b.switch_to(next);
                     }

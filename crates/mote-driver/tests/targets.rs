@@ -141,7 +141,10 @@ fn drops_run_in_the_same_order_on_the_jit_the_executable_and_wasm() {
         -- matched, look 24, drop 24, after, eat 25, drop 25, end, drop 26, \
         -- replaced, drop 27, end, drop 28, \
         -- with, inside, close 2, close 1, \
-        -- either, eat 29, drop 29, eat 30, drop 30";
+        -- either, eat 29, drop 29, eat 30, drop 30, \
+        -- leftovers, eat 31, drop 31, drop 32, drop 33, \
+        eat 34, drop 34, end, drop 35, eat 37, drop 37, end, drop 36, \
+        eat 42, drop 42, drop 41, drop 43, eat 45, drop 45, drop 44, drop 46";
     let lines: Vec<&str> = jit.stdout.lines().collect();
     assert_eq!(lines.join(", "), expected, "{}", jit.stderr);
     assert_eq!(jit, native);

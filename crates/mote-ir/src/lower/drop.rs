@@ -9,6 +9,7 @@ use mote_types::copy::{implements_drop, needs_drop};
 use mote_types::lang::Lang;
 use mote_types::sig::SigKind;
 use mote_types::traits::{Predicate, implementation};
+use mote_types::ty::IntTy;
 use mote_types::{DefMap, Ty, TyList, adt_instance, item_signature, normalize_concrete, resolve};
 
 use super::{Lowered, Lowerer, Ref, Storage, Val, concrete, instance_name};
@@ -22,8 +23,9 @@ type Path = Vec<u32>;
 #[derive(Clone)]
 enum Cleanup {
     Local(LocalId),
-    /// A part of a matched value that no binding took.
-    Part(ValueId, Ty),
+    /// A part of a matched value that no binding took, and the flag that says
+    /// whether it is there.
+    Part(ValueId, Ty, Option<ValueId>),
     /// The `close` call of a `with` binding.
     Close(ExprId),
 }
@@ -47,6 +49,8 @@ pub(crate) struct Drops {
     flags: FxHashMap<(LocalId, Path), ValueId>,
     /// The parts that are moved somewhere, of each local.
     parts: FxHashMap<LocalId, Vec<Path>>,
+    /// Which alternative of an `|` pattern matched.
+    matched: FxHashMap<PatId, ValueId>,
 }
 
 /// Where the scopes and temporaries stand, to come back to.
@@ -162,6 +166,7 @@ impl Lowerer<'_, '_> {
             facts,
             scopes: vec![Vec::new()],
             parts,
+            matched: FxHashMap::default(),
             ..Drops::default()
         }));
     }
@@ -217,7 +222,11 @@ impl Lowerer<'_, '_> {
             }
             match cleanup {
                 Cleanup::Local(local) => self.drop_local(local),
-                Cleanup::Part(address, ty) => self.drop_at(Some(address), ty, None, &[]),
+                Cleanup::Part(address, ty, flag) => {
+                    let done = flag.map(|flag| self.only_if(flag, Type::I8, 0, IntPred::Ne));
+                    self.drop_at(Some(address), ty, None, &[]);
+                    self.join(done);
+                }
                 Cleanup::Close(call) => {
                     // A call of a `close` that returns cannot diverge.
                     let _ = self.lower_expr(call);
@@ -439,26 +448,35 @@ impl Lowerer<'_, '_> {
             return;
         }
         let guard = local.and_then(|local| self.flag(local, path));
-        let done = guard.map(|slot| {
-            let held = self.b.emit1(
-                Op::Load {
-                    ptr: slot,
-                    align: 1,
-                },
-                Type::I8,
-                None,
-            );
-            let zero = self.b.iconst(Type::I8, 0);
-            let cond = self.b.icmp(IntPred::Ne, held, zero);
-            let run = self.b.create_block();
-            let done = self.b.create_block();
-            self.b.cond_br(cond, run, done);
-            self.b.seal(run);
-            self.b.switch_to(run);
-            done
-        });
+        let done = guard.map(|slot| self.only_if(slot, Type::I8, 0, IntPred::Ne));
         self.call_drop(address, ty);
         self.drop_held(address, ty, local, path, skip);
+        self.join(done);
+    }
+
+    /// Goes on only where the number in `slot` compares to `value` as `pred`
+    /// says, and gives the block where that ends.
+    fn only_if(&mut self, slot: ValueId, ty: Type, value: u128, pred: IntPred) -> BlockId {
+        let held = self.b.emit1(
+            Op::Load {
+                ptr: slot,
+                align: 1,
+            },
+            ty,
+            None,
+        );
+        let value = self.b.iconst(ty, value);
+        let cond = self.b.icmp(pred, held, value);
+        let run = self.b.create_block();
+        let done = self.b.create_block();
+        self.b.cond_br(cond, run, done);
+        self.b.seal(run);
+        self.b.switch_to(run);
+        done
+    }
+
+    /// Comes back from [`Self::only_if`].
+    fn join(&mut self, done: Option<BlockId>) {
         if let Some(done) = done {
             self.b.br(done, &[]);
             self.b.seal(done);
@@ -622,15 +640,33 @@ impl Lowerer<'_, '_> {
                 self.store_to(slot, ty, value);
                 slot
             });
-            self.leftovers(pat, address, ty);
+            let kept = self.kept();
+            self.leftovers(pat, address, ty, &mut Vec::new());
+            // A scope is left from its end, and the parts of a value are
+            // dropped in the order of its fields.
+            if let Some(scope) = self.drops.as_mut().and_then(|d| d.scopes.last_mut()) {
+                scope[kept..].reverse();
+            }
         }
         for local in bound {
             self.own(local, true);
         }
     }
 
+    /// How many cleanups the innermost scope has.
+    fn kept(&self) -> usize {
+        let scope = self.drops.as_ref().and_then(|d| d.scopes.last());
+        scope.map_or(0, Vec::len)
+    }
+
     /// Keeps for the end of the scope what a taking pattern does not name.
-    fn leftovers(&mut self, pat: PatId, address: Option<ValueId>, ty: Ty) {
+    fn leftovers(
+        &mut self,
+        pat: PatId,
+        address: Option<ValueId>,
+        ty: Ty,
+        when: &mut Vec<(ValueId, usize)>,
+    ) {
         if !needs_drop(self.cx, &self.map, ty) {
             return;
         }
@@ -643,7 +679,7 @@ impl Lowerer<'_, '_> {
                 for (field, &inner) in fields.iter().enumerate() {
                     let at = self.part_address(address, ty, *variant, field as u32);
                     let ty = typed.typed.pat(inner).ty;
-                    mote_base::stack_guard(|| self.leftovers(inner, at, ty));
+                    mote_base::stack_guard(|| self.leftovers(inner, at, ty, when));
                 }
             }
             PatKind::Array {
@@ -664,17 +700,23 @@ impl Lowerer<'_, '_> {
                         prefix.get(index as usize)
                     };
                     match inner {
-                        Some(&inner) => self.leftovers(inner, at, element),
-                        None => self.keep(at, element),
+                        Some(&inner) => self.leftovers(inner, at, element, when),
+                        None => self.keep(at, element, when),
                     }
                 }
             }
-            PatKind::Or(_) if !self.leaves_nothing(pat, ty) => {
-                let span = typed.typed.pat(pat).span;
-                self.unsupported(span, "`|` patterns that discard a part that is dropped");
+            PatKind::Or(alternatives) => {
+                let chosen = self.drops.as_ref().and_then(|d| d.matched.get(&pat));
+                let Some(&chosen) = chosen else {
+                    return;
+                };
+                for (index, &alternative) in alternatives.iter().enumerate() {
+                    when.push((chosen, index));
+                    mote_base::stack_guard(|| self.leftovers(alternative, address, ty, when));
+                    when.pop();
+                }
             }
-            PatKind::Or(_) => {}
-            _ => self.keep(address, ty),
+            _ => self.keep(address, ty, when),
         }
     }
 
@@ -833,10 +875,47 @@ impl Lowerer<'_, '_> {
         result
     }
 
-    fn keep(&mut self, address: Option<ValueId>, ty: Ty) {
+    fn keep(&mut self, address: Option<ValueId>, ty: Ty, when: &[(ValueId, usize)]) {
         let address = address.unwrap_or_else(|| self.b.emit1(Op::Null, Type::Ptr, None));
+        let flag = (!when.is_empty()).then(|| {
+            let flag = self.new_slot(Ty::Bool);
+            self.store_flag(flag, false);
+            let ends: Vec<BlockId> = when
+                .iter()
+                .map(|&(chosen, index)| self.only_if(chosen, Type::I32, index as u128, IntPred::Eq))
+                .collect();
+            self.store_flag(flag, true);
+            for &done in ends.iter().rev() {
+                self.join(Some(done));
+            }
+            flag
+        });
         if let Some(scope) = self.drops.as_mut().and_then(|d| d.scopes.last_mut()) {
-            scope.push(Cleanup::Part(address, ty));
+            scope.push(Cleanup::Part(address, ty, flag));
+        }
+    }
+
+    /// Says that alternative `index` of the `|` pattern `pat` matched, where
+    /// taking the value leaves a part that is dropped.
+    pub(super) fn chose(&mut self, pat: PatId, index: usize) {
+        let ty = self.typed().typed.pat(pat).ty;
+        if self.drops.is_none() || self.leaves_nothing(pat, ty) {
+            return;
+        }
+        let known = self
+            .drops
+            .as_ref()
+            .and_then(|d| d.matched.get(&pat).copied());
+        let slot = known.unwrap_or_else(|| self.new_slot(Ty::Int(IntTy::I32)));
+        let value = self.b.iconst(Type::I32, index as u128);
+        let store = Op::Store {
+            value,
+            ptr: slot,
+            align: 4,
+        };
+        self.b.emit(store, &[], None);
+        if let Some(drops) = &mut self.drops {
+            drops.matched.insert(pat, slot);
         }
     }
 }
