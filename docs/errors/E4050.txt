@@ -1,0 +1,31 @@
+TITLE
+    @borrows_from names an unknown parameter
+
+RULE
+    Each name in @borrows_from is a parameter of the function, or self.
+
+WHY
+    The list says which arguments the result borrows, and a caller relies on
+    it.
+
+WRONG
+        @borrows_from(other)
+        fn all(values: Slice<Int>) -> Slice<Int> {
+            values
+        }
+
+        fn main() {}
+
+RIGHT
+        @borrows_from(values)
+        fn all(values: Slice<Int>) -> Slice<Int> {
+            values
+        }
+
+        fn main() {}
+
+FIXES
+    1. Write the name of a parameter.
+
+SEE ALSO
+    E4051

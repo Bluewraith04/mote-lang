@@ -20,31 +20,36 @@ func @pkg.main() -> () level=L0 ptr=64 {
   agg a0 "StrSlice" size=16 align=8 regs(0:i64, 8:ptr) none [[0:i64, 8:ptr]]
   global g0 ".str191230403feae166" string align=16 bytes="000000000200000000000000000000000500000000000000050000000000000068656c6c6f"
   global g1 ".str492ce8db59fc89e1" string align=16 bytes="0000000002000000000000000000000006000000000000000600000000000000616761696e0a"
+  slot s0 size=8 align=8
   loc l0 = 0:168
   loc l1 = 0:185
   loc l2 = 0:201
 b0():
-  %0: ptr = global_addr g0
-  %1: i64 = iconst 16
-  %2: ptr = ptr_add inbounds %0, %1
-  %3: i64 = load %2, align 8
-  %4: i64 = iconst 32
-  %5: ptr = ptr_add inbounds %0, %4
-  %6: a0 = make a0(%3, %5)
-  %7: i64 = call @pkg.length(%6) : (a0) -> i64 !loc l0
-  %8: i64 = iconst 16
-  %9: ptr = ptr_add inbounds %0, %8
-  %10: i64 = load %9, align 8
-  %11: i64 = iconst 32
-  %12: ptr = ptr_add inbounds %0, %11
-  %13: a0 = make a0(%10, %12)
-  call @pkg.greet(%13) : (a0) -> () !loc l1
-  %14: ptr = global_addr g1
-  %15: i64 = iconst 32
-  %16: ptr = ptr_add inbounds %14, %15
-  %17: i64 = iconst 6
-  %18: a0 = make a0(%17, %16)
-  call @pkg.greet(%18) : (a0) -> () !loc l2
+  %0: ptr = slot s0
+  %1: ptr = global_addr g0
+  store %1, %0, align 8
+  %2: ptr = load %0, align 8
+  %3: i64 = iconst 16
+  %4: ptr = ptr_add inbounds %2, %3
+  %5: i64 = load %4, align 8
+  %6: i64 = iconst 32
+  %7: ptr = ptr_add inbounds %2, %6
+  %8: a0 = make a0(%5, %7)
+  %9: i64 = call @pkg.length(%8) : (a0) -> i64 !loc l0
+  %10: ptr = load %0, align 8
+  %11: i64 = iconst 16
+  %12: ptr = ptr_add inbounds %10, %11
+  %13: i64 = load %12, align 8
+  %14: i64 = iconst 32
+  %15: ptr = ptr_add inbounds %10, %14
+  %16: a0 = make a0(%13, %15)
+  call @pkg.greet(%16) : (a0) -> () !loc l1
+  %17: ptr = global_addr g1
+  %18: i64 = iconst 32
+  %19: ptr = ptr_add inbounds %17, %18
+  %20: i64 = iconst 6
+  %21: a0 = make a0(%20, %19)
+  call @pkg.greet(%21) : (a0) -> () !loc l2
   ret
 }
 
@@ -70,31 +75,36 @@ func @pkg.main() -> () level=L1 ptr=64 {
   agg a0 "StrSlice" size=16 align=8 regs(0:i64, 8:ptr) none [[0:i64, 8:ptr]]
   global g0 ".str191230403feae166" string align=16 bytes="000000000200000000000000000000000500000000000000050000000000000068656c6c6f"
   global g1 ".str492ce8db59fc89e1" string align=16 bytes="0000000002000000000000000000000006000000000000000600000000000000616761696e0a"
+  slot s0 size=8 align=8
   loc l0 = 0:168
   loc l1 = 0:185
   loc l2 = 0:201
 b0():
-  %0: ptr = global_addr g0
-  %1: i64 = iconst 16
-  %2: ptr = ptr_add inbounds %0, %1
-  %3: i64 = load %2, align 8
-  %4: i64 = iconst 32
-  %5: ptr = ptr_add inbounds %0, %4
-  %6: a0 = make a0(%3, %5)
-  %7: i64 = call @pkg.length(%6) : (a0) -> i64 !loc l0
-  %8: i64 = iconst 16
-  %9: ptr = ptr_add inbounds %0, %8
-  %10: i64 = load %9, align 8
-  %11: i64 = iconst 32
-  %12: ptr = ptr_add inbounds %0, %11
-  %13: a0 = make a0(%10, %12)
-  call @pkg.greet(%13) : (a0) -> () !loc l1
-  %14: ptr = global_addr g1
-  %15: i64 = iconst 32
-  %16: ptr = ptr_add inbounds %14, %15
-  %17: i64 = iconst 6
-  %18: a0 = make a0(%17, %16)
-  call @pkg.greet(%18) : (a0) -> () !loc l2
+  %0: ptr = slot s0
+  %1: ptr = global_addr g0
+  store %1, %0, align 8
+  %2: ptr = load %0, align 8
+  %3: i64 = iconst 16
+  %4: ptr = ptr_add inbounds %2, %3
+  %5: i64 = load %4, align 8
+  %6: i64 = iconst 32
+  %7: ptr = ptr_add inbounds %2, %6
+  %8: a0 = make a0(%5, %7)
+  %9: i64 = call @pkg.length(%8) : (a0) -> i64 !loc l0
+  %10: ptr = load %0, align 8
+  %11: i64 = iconst 16
+  %12: ptr = ptr_add inbounds %10, %11
+  %13: i64 = load %12, align 8
+  %14: i64 = iconst 32
+  %15: ptr = ptr_add inbounds %10, %14
+  %16: a0 = make a0(%13, %15)
+  call @pkg.greet(%16) : (a0) -> () !loc l1
+  %17: ptr = global_addr g1
+  %18: i64 = iconst 32
+  %19: ptr = ptr_add inbounds %17, %18
+  %20: i64 = iconst 6
+  %21: a0 = make a0(%20, %19)
+  call @pkg.greet(%21) : (a0) -> () !loc l2
   ret
 }
 

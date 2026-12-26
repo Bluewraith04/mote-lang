@@ -1,0 +1,23 @@
+import std.mem
+
+fn stored(var names: [StrSlice; 2], name: StrSlice) {
+    names[0] = name //~ E4005
+}
+
+fn replaced(var at: StrSlice, name: StrSlice) {
+    let old = mem.replace(var at, name) //~ E4005
+}
+
+fn keep<T>(var places: [T; 2], value: T) {
+    places[0] = value
+}
+
+fn pass<U>(var places: [U; 2], value: U) {
+    keep(var places, value)
+}
+
+fn instantiated(var names: [StrSlice; 2], name: StrSlice) {
+    pass(var names, name) //~ E4005
+}
+
+fn main() {}

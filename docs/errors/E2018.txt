@@ -2,10 +2,11 @@ TITLE
     borrow type not allowed here
 
 RULE
-    A field does not hold a borrow type such as StrSlice.
+    Only a struct or enum marked @borrow has a field of a borrow type such as
+    StrSlice or Slice<T>.
 
 WHY
-    The borrowed text could be gone while the value still exists.
+    The borrowed elements could be gone while the value still exists.
 
 WRONG
         struct Holder {
@@ -19,6 +20,8 @@ RIGHT
 
 FIXES
     1. Store the owning type.
+    2. Mark the type @borrow, and keep its values no longer than what they
+       borrow.
 
 SEE ALSO
-    E2001
+    E4004

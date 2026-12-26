@@ -1,0 +1,6 @@
+@borrows_from(first)
+fn pick(first: Slice<Int>, second: Slice<Int>) -> Slice<Int> {
+    second //~ E4051
+}
+
+fn main() {}

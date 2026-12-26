@@ -209,10 +209,12 @@ impl Matrix<'_, '_> {
                 let fields = fields.iter().map(|&f| self.lower(f)).collect();
                 Pat::Ctor(Ctor::Variant(*variant), fields)
             }
+            PatKind::Deref(inner) => self.lower(*inner),
             PatKind::Array {
                 prefix,
                 rest,
                 suffix,
+                ..
             } => Pat::Slice {
                 prefix: prefix.iter().map(|&p| self.lower(p)).collect(),
                 rest: *rest,
@@ -289,13 +291,18 @@ impl Matrix<'_, '_> {
         ranges
     }
 
-    /// The element type and length of a fixed array.
+    /// The element type and length of an array or a slice. The length of a
+    /// slice is not known.
     fn array(&self, ty: Ty) -> Option<(Ty, Ty)> {
-        match ty {
-            Ty::Adt(def, args) if Some(def) == self.map.array_def() => match *args.as_slice() {
-                [element, length] => Some((element, length)),
-                _ => None,
-            },
+        let Ty::Adt(def, args) = ty else {
+            return None;
+        };
+        let sliced = ["Slice", "MutSlice"]
+            .iter()
+            .any(|name| self.map.std_item("list", name) == Some(def));
+        match *args.as_slice() {
+            [element, length] if Some(def) == self.map.array_def() => Some((element, length)),
+            [element] if sliced => Some((element, Ty::Error)),
             _ => None,
         }
     }

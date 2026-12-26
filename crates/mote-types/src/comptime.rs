@@ -317,12 +317,10 @@ pub fn is_static_type(cx: &Cx<'_>, ty: Ty) -> bool {
     match ty {
         Ty::Adt(def, args) => {
             let map = def_map(cx, ());
-            if map.std_item("list", "List") == Some(def)
-                || map.std_item("list", "Slice") == Some(def)
-            {
+            if map.std_item("list", "List") == Some(def) {
                 return false;
             }
-            if map.array_def() == Some(def) {
+            if map.array_def() == Some(def) || map.std_item("list", "Slice") == Some(def) {
                 return args
                     .as_slice()
                     .first()
@@ -473,12 +471,21 @@ pub enum CompileOp {
 }
 
 /// The operation a function of `std` stands for.
-pub fn compile_op(map: &DefMap, def: DefId) -> Option<CompileOp> {
+pub fn compile_op(cx: &Cx<'_>, map: &DefMap, def: DefId) -> Option<CompileOp> {
     let data = map.def(def)?;
     if !data.kind.has_body() || !map.is_std(data.module) {
         return None;
     }
     let module = map.module_path(data.module);
+    // The methods of a slice share their names with those of a `List`, and
+    // are compiled.
+    if module == "std.list"
+        && let Some(signature) = crate::sig::item_signature(cx, def).as_fn()
+        && let Some((_, receiver)) = signature.receiver
+        && map.slice_element(receiver).is_some()
+    {
+        return None;
+    }
     Some(match (module.as_str(), data.name.as_str()) {
         ("std.list", "new") => CompileOp::ListNew,
         ("std.list", "push") => CompileOp::ListPush,
@@ -541,9 +548,7 @@ pub fn has_indirections(cx: &Cx<'_>, ty: Ty) -> bool {
                     .first()
                     .is_none_or(|&e| has_indirections(cx, e));
             }
-            if map.std_item("list", "List") == Some(def)
-                || map.std_item("list", "Slice") == Some(def)
-            {
+            if map.std_item("list", "List") == Some(def) || crate::copy::declared_borrow(cx, def) {
                 return true;
             }
             crate::generics::adt_instance(cx, (def, args)).is_none_or(|adt| {

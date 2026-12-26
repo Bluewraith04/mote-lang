@@ -190,6 +190,22 @@ impl Heap for Memory {
         Some(self.handle(self.buffers.len() - 1, length))
     }
 
+    fn array(&mut self, items: Vec<Blob>, stride: u64) -> Option<Ptr> {
+        let size = stride.checked_mul(items.len() as u64)?;
+        self.charge(size)?;
+        let mut blob = Blob::zeroed(size);
+        for (at, item) in items.iter().enumerate() {
+            blob.write(stride * at as u64, item);
+        }
+        Some(self.add(blob, true))
+    }
+
+    fn read_array(&self, ptr: Ptr, stride: u64, count: u64) -> Option<Vec<Blob>> {
+        let found = self.at(ptr, stride.checked_mul(count)?).ok()?;
+        let items = (0..count).map(|at| found.blob.slice(ptr.offset + stride * at, stride));
+        Some(items.collect())
+    }
+
     fn read_string(&self, ptr: Ptr, length: Option<u64>) -> Option<Arc<str>> {
         let (from, length) = match length {
             Some(length) => (ptr, length),

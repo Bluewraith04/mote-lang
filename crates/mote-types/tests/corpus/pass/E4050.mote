@@ -1,0 +1,6 @@
+@borrows_from(values)
+fn all(values: Slice<Int>) -> Slice<Int> {
+    values
+}
+
+fn main() {}

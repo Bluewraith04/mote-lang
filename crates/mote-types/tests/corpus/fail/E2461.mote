@@ -1,0 +1,6 @@
+fn main() {
+    var values: [Int; 3] = [1, 2, 3]
+    for var value in values { //~ E2461
+        value += 1
+    }
+}

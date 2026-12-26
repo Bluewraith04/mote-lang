@@ -2,7 +2,7 @@
 
 use mote_base::Span;
 use mote_types::Ty;
-use mote_types::body::{Callee, ExprId, ExprKind, TypedBody};
+use mote_types::body::{Callee, ExprId};
 use mote_types::comptime::compile_op;
 use mote_types::defs::Builtin;
 use mote_types::sig::{Convention, SigKind};
@@ -48,10 +48,12 @@ impl Lowerer<'_, '_> {
                 let first = usize::from(sig.receiver.is_some());
                 // One slot per declared parameter, receiver first.
                 let mut values: Vec<Option<Option<ValueId>>> = vec![None; first + count];
-                if let (Some(receiver), Some((convention, _))) = (receiver, &sig.receiver) {
-                    values[0] = Some(self.lower_argument(receiver, *convention)?);
+                let declared = self.effective(&super::declared_params(sig), sig.ret);
+                if let Some(receiver) = receiver
+                    && sig.receiver.is_some()
+                {
+                    values[0] = Some(self.lower_argument(receiver, declared[0].0)?);
                 }
-                let declared = super::declared_params(sig);
                 for &(param, arg) in args {
                     // A call that names the receiver as an argument counts it as parameter 0.
                     let at = param as usize + usize::from(receiver.is_some());
@@ -100,7 +102,7 @@ impl Lowerer<'_, '_> {
                 let operands: Vec<ValueId> = values.into_iter().flatten().flatten().collect();
                 let map = self.map.clone();
                 let name = instance_name(self.cx, &map, def, type_args);
-                let to = match compile_op(&map, def) {
+                let to = match compile_op(self.cx, &map, def) {
                     Some(op) => {
                         if self.refs.is_none() {
                             self.unsupported(span, "`List` and `String` operations at run time");
@@ -144,7 +146,7 @@ impl Lowerer<'_, '_> {
         if convention != Convention::Var {
             return self.lower_expr(arg);
         }
-        if !is_place(&self.typed().typed, arg) {
+        if !self.is_place(arg) {
             // A temporary receiver gets a slot the callee can change.
             let ty = self.ty_of(arg);
             let Some(value) = self.lower_expr(arg)? else {
@@ -254,14 +256,5 @@ impl Lowerer<'_, '_> {
             None,
         );
         (len, data)
-    }
-}
-
-/// Whether an expression names storage: a local or a field of one.
-fn is_place(body: &TypedBody, expr: ExprId) -> bool {
-    match body.expr(expr).kind {
-        ExprKind::Local(_) => true,
-        ExprKind::Field { base, .. } | ExprKind::Index { base, .. } => is_place(body, base),
-        _ => false,
     }
 }

@@ -10,7 +10,10 @@ use support::{
 };
 
 /// Programs that start and end.
-const PROGRAMS: [&str; 38] = [
+const PROGRAMS: [&str; 41] = [
+    "slices",
+    "fault_slice",
+    "fault_boundary",
     "comptime",
     "derive",
     "derive_shapes",
@@ -66,6 +69,32 @@ fn on_all_in(name: &str, prefix: &str) -> (Ran, Ran, Ran) {
     let native = run_file(&build_native(name, &folder, &cache));
     let wasm = run_wasm(&build_wasm(name, &folder, &cache));
     (jit, native, wasm)
+}
+
+#[test]
+fn slices_give_the_same_on_the_jit_the_executable_and_wasm() {
+    let (jit, native, wasm) = on_all("slices");
+    assert_eq!(
+        jit.stdout, "hello\nworld\nne\nslices ok\n",
+        "{}",
+        jit.stderr
+    );
+    assert_eq!(jit, native);
+    assert_eq!(jit, wasm);
+}
+
+#[test]
+fn a_bad_slice_faults_the_same_on_the_jit_the_executable_and_wasm() {
+    for (name, message) in [
+        ("fault_slice", "range 2..5 out of bounds for length 3"),
+        ("fault_boundary", "byte index 1 is not a char boundary"),
+    ] {
+        let (jit, native, wasm) = on_all(name);
+        assert_eq!(jit.stdout, "before\n");
+        assert!(jit.stderr.contains(message), "{}", jit.stderr);
+        assert_eq!(jit, native);
+        assert_eq!(jit, wasm);
+    }
 }
 
 #[test]

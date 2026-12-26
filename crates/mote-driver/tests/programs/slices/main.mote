@@ -1,0 +1,164 @@
+import std.list.MutRef
+import std.mem
+import std.sys
+
+fn check(passed: Bool) {
+    if !passed {
+        let zero = 0
+        let unused = 1 / zero
+    }
+}
+
+fn say(text: StrSlice) {
+    let _ = sys.write(1, text)
+    let _ = sys.write(1, "\n")
+}
+
+fn total(values: Slice<Int>) -> Int {
+    var sum = 0
+    for value in values {
+        sum += value
+    }
+    sum
+}
+
+@borrows_from(values)
+fn tail(values: Slice<Int>) -> Slice<Int> {
+    values[1..]
+}
+
+fn first_word(text: StrSlice) -> StrSlice {
+    var end = 0
+    while end < text.len() {
+        if text[end..end + 1] == " " {
+            break
+        }
+        end += 1
+    }
+    text[..end]
+}
+
+fn bump(values: MutSlice<Int>) {
+    for var value in values.iter_mut() {
+        value += 1
+    }
+}
+
+fn bump_middle(values: MutSlice<Int>) {
+    bump(values[1..3])
+    values[0] += 0
+}
+
+fn shape(values: Slice<Int>) -> Int {
+    match values {
+        [] => 0,
+        [only] => only,
+        [first, .., last] => first * 100 + last,
+    }
+}
+
+fn middle(values: Slice<Int>) -> Int {
+    match values {
+        [_, ..rest, _] => total(rest),
+        _ => -1,
+    }
+}
+
+
+@borrows_from(names)
+fn all(names: [StrSlice; 3]) -> Slice<StrSlice> {
+    names[..]
+}
+
+fn addressed() {
+    let a: StrSlice = "a"
+    let b: StrSlice = "b"
+    let c: StrSlice = "c"
+    let names: [StrSlice; 3] = [a, b, c]
+    let seen = all(names)
+    let pick: fn([StrSlice; 3]) -> Slice<StrSlice> = all
+    check(seen[2] == "c")
+    check(pick(names)[1] == "b")
+    check(all([c, b, a])[0] == "c")
+}
+
+fn raise(var at: MutRef<Int>) {
+    let old = mem.get(at)
+    mem.set(var at, old + 1)
+}
+
+fn refs() {
+    var values: [Int; 3] = [1, 2, 3]
+    for item in values.iter_mut() {
+        var at = item
+        raise(var at)
+    }
+    check(values[2] == 4)
+}
+
+const BYTES: Slice<UInt8> = @embed_file("data.txt")
+
+fn embedded() {
+    check(BYTES.len() == 3)
+    check(BYTES[0] == 97)
+    check(@embed_file("data.txt")[2] == 99)
+}
+
+fn arrays() {
+    var values: [Int; 5] = [1, 2, 3, 4, 5]
+    check(total(values) == 15)
+    check(total(values[1..3]) == 5)
+    check(total(values[1..=3]) == 9)
+    check(total(values[3..]) == 9)
+    check(total(values[..2]) == 3)
+    check(total(values[..]) == 15)
+    check(total(values[5..]) == 0)
+    let part = values[1..4]
+    check(part.len() == 3)
+    check(!part.is_empty())
+    check(part[0] == 2)
+    check(part[1..][0] == 3)
+    check(tail(part).len() == 2)
+    for var value in values.iter_mut() {
+        value *= 10
+    }
+    check(total(values) == 150)
+    bump(var values)
+    check(total(values) == 155)
+    bump_middle(var values)
+    check(total(values) == 157)
+    check(values[1] == 22)
+}
+
+fn patterns() {
+    let values: [Int; 4] = [1, 2, 3, 4]
+    check(shape(values[..0]) == 0)
+    check(shape(values[..1]) == 1)
+    check(shape(values[..]) == 104)
+    check(middle(values) == 5)
+    check(middle(values[..1]) == -1)
+    let [head, ..rest] = values
+    check(head == 1)
+    check(total(rest) == 9)
+}
+
+fn texts() {
+    let owned: String = "hello world"
+    say(first_word(owned))
+    say(owned[6..])
+    say(first_word("one two")[1..])
+    let slice: StrSlice = owned
+    check(slice.len() == 11)
+    check(slice[..5] == "hello")
+    check(slice[..5] < slice[6..])
+}
+
+fn main() {
+    arrays()
+    patterns()
+    texts()
+    addressed()
+    refs()
+    embedded()
+    say("slices ok")
+}

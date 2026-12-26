@@ -1,0 +1,6 @@
+@borrows_from(other) //~ E4050
+fn all(values: Slice<Int>) -> Slice<Int> {
+    values
+}
+
+fn main() {}

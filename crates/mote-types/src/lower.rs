@@ -225,16 +225,6 @@ impl TypeScope<'_, '_> {
                 length
             }
         };
-        if element == Ty::StrSlice {
-            self.diags.push(error(
-                Code::E2018,
-                span,
-                "a type argument cannot be a `StrSlice`",
-                "A borrow type is not a type argument.",
-                "use a `String`",
-            ));
-            return Ty::Error;
-        }
         self.map.array_def().map_or(Ty::Error, |def| {
             Ty::Adt(def, TyList::new(&[element, length]))
         })
@@ -259,32 +249,12 @@ impl TypeScope<'_, '_> {
                 .push(unsupported(span, "tuples of more than 64 elements"));
             return Ty::Error;
         };
-        if elements.contains(&Ty::StrSlice) {
-            self.diags.push(error(
-                Code::E2018,
-                span,
-                "a type argument cannot be a `StrSlice`",
-                "A borrow type is not a type argument.",
-                "use a `String`",
-            ));
-            return Ty::Error;
-        }
         Ty::Adt(def, TyList::new(&elements))
     }
 
     /// `T?`, which is `Option<T>`.
     fn optional(&mut self, optional: &OptionType) -> Ty {
         let inner = optional.inner().map_or(Ty::Error, |t| self.lower(&t));
-        if inner == Ty::StrSlice {
-            self.diags.push(error(
-                Code::E2018,
-                node_span(self.file, optional.syntax()),
-                "a type argument cannot be a `StrSlice`",
-                "A borrow type is not a type argument.",
-                "use a `String`",
-            ));
-            return Ty::Error;
-        }
         self.map
             .std_item("option", "Option")
             .map_or(Ty::Error, |def| Ty::Adt(def, TyList::new(&[inner])))
@@ -329,24 +299,10 @@ impl TypeScope<'_, '_> {
 
     /// The type written as one argument of a list.
     pub fn argument(&mut self, arg: &GenericArg) -> Ty {
-        let span = node_span(self.file, arg.syntax());
         match arg.ty() {
             // A bare name of a constant is a constant argument.
             Some(written) if let Some(value) = self.named_constant(&written) => value,
-            Some(written) => {
-                let ty = mote_base::stack_guard(|| self.lower(&written));
-                if ty == Ty::StrSlice {
-                    self.diags.push(error(
-                        Code::E2018,
-                        span,
-                        "a type argument cannot be a `StrSlice`",
-                        "A borrow type is not a type argument.",
-                        "use a `String`",
-                    ));
-                    return Ty::Error;
-                }
-                ty
-            }
+            Some(written) => mote_base::stack_guard(|| self.lower(&written)),
             None => {
                 let value = arg.value();
                 let written = value.as_ref().and_then(|v| {

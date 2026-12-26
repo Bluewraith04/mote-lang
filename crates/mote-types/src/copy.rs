@@ -26,6 +26,79 @@ query! {
     }
 }
 
+query! {
+    /// Whether a struct or enum is declared `@borrow`.
+    pub struct DeclaredBorrow as fn declared_borrow(cx, def: DefId) -> bool {
+        let map = def_map(cx, ());
+        let Some((_, node)) = declaration(cx, &map, def) else {
+            return false;
+        };
+        node.children()
+            .filter_map(ast::Attr::cast)
+            .any(|a| crate::when::attr_name(&a) == "borrow")
+    }
+}
+
+/// Whether `ty` as written is a borrow type: a `StrSlice`, a `@borrow` type or
+/// a type given one as an argument.
+pub fn names_borrow(cx: &Cx<'_>, ty: Ty) -> bool {
+    match ty {
+        Ty::StrSlice => true,
+        Ty::Adt(def, args) => {
+            declared_borrow(cx, def)
+                || args
+                    .as_slice()
+                    .iter()
+                    .any(|&arg| mote_base::stack_guard(|| names_borrow(cx, arg)))
+        }
+        _ => false,
+    }
+}
+
+/// Whether a value of `ty` borrows: it is or holds a `StrSlice`, a `@borrow`
+/// value or a function value.
+pub fn is_borrow(cx: &Cx<'_>, map: &DefMap, ty: Ty) -> bool {
+    mentions(cx, map, ty, &mut FxHashSet::default(), &mut |ty| match ty {
+        Ty::StrSlice => true,
+        Ty::Adt(def, _) => declared_borrow(cx, def),
+        _ => crate::callable::closure(ty).is_some(),
+    })
+}
+
+/// Whether a value of `ty` holds a borrow through which it may write.
+pub fn is_exclusive_borrow(cx: &Cx<'_>, map: &DefMap, ty: Ty) -> bool {
+    let writing = [
+        map.std_item("list", "MutSlice"),
+        map.std_item("list", "MutRef"),
+        map.std_item("list", "IterMut"),
+    ];
+    mentions(
+        cx,
+        map,
+        ty,
+        &mut FxHashSet::default(),
+        &mut |ty| matches!(ty, Ty::Adt(def, _) if writing.contains(&Some(def))),
+    )
+}
+
+/// [`contains`], also looking at the types that `ty` is written with.
+fn mentions(
+    cx: &Cx<'_>,
+    map: &DefMap,
+    ty: Ty,
+    seen: &mut FxHashSet<Ty>,
+    found: &mut dyn FnMut(Ty) -> bool,
+) -> bool {
+    if found(ty) {
+        return true;
+    }
+    let written = ty.arguments().is_some_and(|list| {
+        let mut inner = list.as_slice().iter().copied();
+        inner.any(|t| mote_base::stack_guard(|| mentions(cx, map, t, seen, found)))
+    });
+    written || contains(cx, map, ty, seen, found)
+}
+
 /// Whether using a place of `ty` moves it. `params` are the type parameters in
 /// scope.
 pub fn is_move_only(cx: &Cx<'_>, map: &DefMap, params: &[GenericParam], ty: Ty) -> bool {

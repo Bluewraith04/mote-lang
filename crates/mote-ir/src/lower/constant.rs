@@ -127,11 +127,45 @@ impl Lowerer<'_, '_> {
                 self.aggregate(*variant, fields, ty, true, span)?
             }
             ConstValue::List(_) if self.refs.is_some() => self.listed(value, ty, span),
+            ConstValue::List(items) if self.map.slice_element(ty).is_some() => {
+                self.constant_slice(items, ty, span)?
+            }
             ConstValue::List(_) => {
                 self.unsupported(span, "a `List` at run time");
                 return Err(Diverged);
             }
         })
+    }
+
+    /// A constant slice of scalars, whose elements are data of the program.
+    fn constant_slice(
+        &mut self,
+        items: &[ConstValue],
+        ty: Ty,
+        span: Span,
+    ) -> Result<Val, Diverged> {
+        let Some(element) = self.map.slice_element(ty) else {
+            mote_base::ice!("{ty:?} is not a slice");
+        };
+        let stride = self.types.layout(element).size as usize;
+        let mut bytes = Vec::with_capacity(stride * items.len());
+        for item in items {
+            let bits = match item {
+                ConstValue::Bool(b) => u128::from(*b),
+                ConstValue::Char(c) => u128::from(u32::from(*c)),
+                ConstValue::Int(v) => *v,
+                ConstValue::Float(bits) => u128::from(*bits),
+                _ => {
+                    self.unsupported(span, "a constant slice of compound values at run time");
+                    return Err(Diverged);
+                }
+            };
+            bytes.extend_from_slice(&bits.to_le_bytes()[..stride]);
+        }
+        let global = self.data_global(bytes);
+        let data = self.b.emit1(Op::GlobalAddr(global), Type::Ptr, None);
+        let length = self.b.iconst(Type::I64, items.len() as u128);
+        Ok(Some(self.make_slice(length, data)))
     }
 
     /// Refuses a value with a `Type` in it where the program would hold it.

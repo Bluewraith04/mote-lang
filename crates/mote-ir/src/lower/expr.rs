@@ -85,7 +85,7 @@ impl Lowerer<'_, '_> {
             } => self.call_value(id, *callee, args, *spread),
             ExprKind::FnValue(closure) => self.function_of(id, *closure),
             ExprKind::Index { base, index } => {
-                let place = if self.is_place(*base) {
+                let place = if self.is_place(*base) || self.is_slice(self.ty_of(*base)) {
                     self.lower_place(id)?
                 } else {
                     let base_ty = self.ty_of(*base);
@@ -97,9 +97,10 @@ impl Lowerer<'_, '_> {
             ExprKind::Array { elements } => self.array(expr.ty, elements),
             ExprKind::Repeat { value } => self.repeat(expr.ty, *value),
             ExprKind::Len(base) => {
-                let (_, length) = self.types.array(self.ty_of(*base)).unwrap_or_else(|| {
-                    mote_base::ice!("the length of a value that is not an array")
-                });
+                let Some((_, length)) = self.types.array(self.ty_of(*base)) else {
+                    let elements = self.elements(*base)?;
+                    return Ok(Some(elements.len));
+                };
                 if self.is_place(*base) {
                     self.lower_place(*base)?;
                 } else {
@@ -119,7 +120,16 @@ impl Lowerer<'_, '_> {
                 let value = self.lower_expr(*operand)?;
                 self.cast(value, from, expr.ty)
             }
-            ExprKind::Borrow(inner) => self.borrow(*inner),
+            ExprKind::Slice {
+                base,
+                start,
+                end,
+                inclusive,
+            } => self.slice(*base, *start, *end, *inclusive, span),
+            ExprKind::Deref(_) => {
+                let place = self.lower_place(id)?;
+                Ok(self.read_place(&place))
+            }
             ExprKind::Block { stmts, tail } => self.block(stmts, *tail),
             ExprKind::If {
                 conditions,
@@ -289,6 +299,24 @@ impl Lowerer<'_, '_> {
         GlobalId(at)
     }
 
+    /// A global of constant bytes.
+    pub(crate) fn data_global(&mut self, bytes: Vec<u8>) -> GlobalId {
+        let mut hasher = StableHasher::new();
+        hasher.write_bytes(&bytes);
+        let symbol = format!(".data{:016x}", hasher.finish().low64());
+        let known = self.b.f.globals.iter().position(|g| g.symbol == symbol);
+        let at = known.unwrap_or_else(|| {
+            self.b.f.globals.push(Global {
+                symbol,
+                kind: GlobalKind::StringLiteral,
+                align: 16,
+                bytes,
+            });
+            self.b.f.globals.len() - 1
+        });
+        GlobalId(at as u32)
+    }
+
     pub(crate) fn pointer_offset(&mut self, bytes: u64) -> ValueId {
         let ty = self.b.f.pointer_int();
         self.b.iconst(ty, u128::from(bytes))
@@ -325,45 +353,6 @@ impl Lowerer<'_, '_> {
             None,
         );
         (length, data)
-    }
-
-    /// A `String` seen as a `StrSlice`.
-    fn borrow(&mut self, inner: ExprId) -> Lowered {
-        let typed = self.typed();
-        let Some(slice) = self.types.agg(&mut self.b.f, Ty::StrSlice) else {
-            mote_base::ice!("a string slice has no layout");
-        };
-        let (len, data) =
-            if let ExprKind::Literal(Literal::String(text)) = &typed.typed.expr(inner).kind {
-                let global = self.string_global(text);
-                let base = self.b.emit1(Op::GlobalAddr(global), Type::Ptr, None);
-                let offset = self.pointer_offset(32);
-                let data = self.b.emit1(
-                    Op::PtrAdd {
-                        ptr: base,
-                        offset,
-                        inbounds: true,
-                    },
-                    Type::Ptr,
-                    None,
-                );
-                (self.b.iconst(Type::I64, text.len() as u128), data)
-            } else {
-                let handle = self.lower_expr(inner)?;
-                let Some(handle) = handle else {
-                    mote_base::ice!("a string without a handle");
-                };
-                self.string_parts(handle)
-            };
-        let value = self.b.emit1(
-            Op::Make {
-                agg: slice,
-                fields: vec![len, data],
-            },
-            Type::Agg(slice),
-            None,
-        );
-        Ok(Some(value))
     }
 
     fn construct(
@@ -588,9 +577,10 @@ impl Lowerer<'_, '_> {
 
     // Places ----------------------------------------------------------------
 
-    fn is_place(&self, id: ExprId) -> bool {
+    pub(crate) fn is_place(&self, id: ExprId) -> bool {
         match self.body.typed.expr(id).kind {
-            ExprKind::Local(_) => true,
+            ExprKind::Local(_) | ExprKind::Deref(_) => true,
+            ExprKind::Index { base, .. } if self.is_slice(self.ty_of(base)) => true,
             ExprKind::Field { base, .. } | ExprKind::Index { base, .. } => self.is_place(base),
             _ => false,
         }
@@ -661,8 +651,20 @@ impl Lowerer<'_, '_> {
             }
             ExprKind::Index { base, index } => {
                 let base_ty = self.ty_of(*base);
+                if self.is_slice(base_ty) {
+                    return self.slice_element_place(*base, *index, expr.span);
+                }
                 let place = self.lower_place(*base)?;
                 self.element_place(&place, base_ty, *index, expr.span)
+            }
+            ExprKind::Deref(reference) => {
+                let Some(addr) = self.lower_expr(*reference)? else {
+                    mote_base::ice!("a `MutRef` without a value");
+                };
+                Ok(match self.value_type(expr.ty) {
+                    Some(_) => Place::Mem { addr, ty: expr.ty },
+                    None => Place::Zst,
+                })
             }
             _ => mote_base::ice!("an expression that is not a place was assigned to"),
         }
@@ -869,15 +871,15 @@ impl Lowerer<'_, '_> {
             }
             return Ok(());
         };
-        let value = self.lower_expr(init)?;
+        let (value, at) = self.scrutinee(init, false)?;
         match otherwise {
             None => {
                 let fail = self.dead_end();
-                self.test_pat(pat, value, fail);
+                self.test_at(pat, value, at, fail);
             }
             Some(otherwise) => {
                 let fail = self.b.create_block();
-                self.test_pat(pat, value, fail);
+                self.test_at(pat, value, at, fail);
                 let Some(matched) = self.b.current() else {
                     return Err(Diverged);
                 };
@@ -1025,11 +1027,24 @@ impl Lowerer<'_, '_> {
         value: ExprId,
         in_place: bool,
     ) -> Result<(Val, Option<ValueId>), Diverged> {
-        if !in_place {
+        let addressed = in_place || self.sliced_where_it_is(value);
+        if !addressed {
             return Ok((self.lower_expr(value)?, None));
         }
         let place = self.lower_place(value)?;
         Ok((self.read_place(&place), self.place_address(&place)))
+    }
+
+    /// Whether a pattern tried on the array `value` names the rest of it, which
+    /// is then a slice of the place.
+    fn sliced_where_it_is(&self, value: ExprId) -> bool {
+        let body = &self.body.typed;
+        self.types.array(self.ty_of(value)).is_some()
+            && self.is_place(value)
+            && body
+                .matches()
+                .into_iter()
+                .any(|(of, pat)| of == value && body.names_rest(pat))
     }
 
     fn match_expr(

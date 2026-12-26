@@ -1,0 +1,32 @@
+TITLE
+    returned borrow is not derived from the @borrows_from set
+
+RULE
+    A function with @borrows_from returns borrows of the parameters it names
+    and no others.
+
+WHY
+    A caller keeps only the named arguments alive while it uses the result.
+
+WRONG
+        @borrows_from(first)
+        fn pick(first: Slice<Int>, second: Slice<Int>) -> Slice<Int> {
+            second
+        }
+
+        fn main() {}
+
+RIGHT
+        @borrows_from(first, second)
+        fn pick(first: Slice<Int>, second: Slice<Int>) -> Slice<Int> {
+            second
+        }
+
+        fn main() {}
+
+FIXES
+    1. Add the parameter to @borrows_from.
+    2. Return a borrow of a named parameter.
+
+SEE ALSO
+    E4050

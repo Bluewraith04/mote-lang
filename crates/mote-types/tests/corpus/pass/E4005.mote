@@ -1,0 +1,13 @@
+fn keep<T>(var places: [T; 2], value: T) {
+    places[0] = value
+}
+
+fn held(name: StrSlice) {
+    var names: [StrSlice; 2] = [name, name]
+    names[0] = name
+}
+
+fn main() {
+    var numbers: [Int; 2] = [1, 2]
+    keep(var numbers, 3)
+}

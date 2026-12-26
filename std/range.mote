@@ -1,4 +1,4 @@
-//! Ranges of integers, `a..b` and `a..=b`.
+//! Ranges of integers: `a..b`, `a..=b`, `a..`, `..b` and `..`.
 
 /// The integers from `start` up to but not including `end`.
 pub struct Range<T> {
@@ -13,6 +13,19 @@ pub struct RangeInclusive<T> {
     /// Set when `end` has been given.
     done: Bool
 }
+
+/// The integers from `start` on.
+pub struct RangeFrom<T> {
+    pub start: T
+}
+
+/// The integers below `end`.
+pub struct RangeTo<T> {
+    pub end: T
+}
+
+/// Every integer.
+pub struct RangeFull {}
 
 /// An integer a range walks.
 pub trait Step: TotalOrd {
@@ -117,6 +130,16 @@ extend<T: Step> RangeInclusive<T>: Iter {
         } else {
             self.start = at.successor()
         }
+        at
+    }
+}
+
+extend<T: Step> RangeFrom<T>: Iter {
+    type Item = T
+
+    fn next(var self) -> T? {
+        let at = self.start
+        self.start = at.successor()
         at
     }
 }

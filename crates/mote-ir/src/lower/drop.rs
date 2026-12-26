@@ -686,6 +686,7 @@ impl Lowerer<'_, '_> {
                 prefix,
                 rest,
                 suffix,
+                ..
             } => {
                 let Some((element, length)) = self.types.array(ty) else {
                     return;
@@ -933,11 +934,17 @@ fn bindings_of(body: &TypedBody, pat: PatId, found: &mut Vec<LocalId>) {
                 bindings_of(body, field, found);
             }
         }
-        PatKind::Array { prefix, suffix, .. } => {
-            for &element in prefix.iter().chain(suffix) {
+        PatKind::Array {
+            prefix,
+            named,
+            suffix,
+            ..
+        } => {
+            for &element in prefix.iter().chain(named.iter()).chain(suffix) {
                 bindings_of(body, element, found);
             }
         }
+        PatKind::Deref(inner) => bindings_of(body, *inner, found),
         PatKind::Or(alternatives) => {
             if let Some(&first) = alternatives.first() {
                 bindings_of(body, first, found);

@@ -785,6 +785,7 @@ impl Checker<'_, '_> {
     ) -> ExprId {
         self.select();
         let ty = self.ty_of(base);
+        let (base, ty) = self.dereferenced(base, ty);
         let (def, args) = match ty {
             Ty::Adt(def, args) => (Some(def), args),
             Ty::Error | Ty::Never => return self.poison(span),

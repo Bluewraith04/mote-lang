@@ -1,10 +1,21 @@
 //! The methods of strings and characters.
 
+import pkg.clone.Clone
+import pkg.cmp.Eq
+import pkg.cmp.Ord
+import pkg.cmp.Ordering
+import pkg.cmp.TotalOrd
+import pkg.fmt.Display
+import pkg.fmt.FmtError
+import pkg.fmt.Formatter
+import pkg.list.Slice
 import pkg.sys
 
 struct OwnerChar {}
 
 struct OwnerString {}
+
+struct OwnerStrSlice {}
 
 extend Char {
     pub fn is_ascii(self) -> Bool {
@@ -75,6 +86,73 @@ extend String {
 
     pub fn is_empty(self) -> Bool {
         self.len() == 0
+    }
+}
+
+extend StrSlice {
+    /// The length in bytes.
+    pub fn len(self) -> Int {
+        sys.byte_length(self)
+    }
+
+    pub fn is_empty(self) -> Bool {
+        self.len() == 0
+    }
+}
+
+extend StrSlice: Eq {
+    fn eq(self, other: StrSlice) -> Bool {
+        match order(self, other) {
+            Ordering.Equal => true,
+            _ => false,
+        }
+    }
+}
+
+extend StrSlice: Ord {
+    fn compare(self, other: StrSlice) -> Option<Ordering> {
+        Option.Some(order(self, other))
+    }
+}
+
+extend StrSlice: TotalOrd {
+    fn cmp(self, other: StrSlice) -> Ordering {
+        order(self, other)
+    }
+}
+
+extend StrSlice: Clone {
+    fn clone(self) -> StrSlice {
+        self
+    }
+}
+
+extend StrSlice: Display {
+    fn fmt(self, var f: Formatter) -> Result<Null, FmtError> {
+        f.write(self)
+    }
+}
+
+/// The order of the bytes of two texts, which is the order of their characters.
+fn order(a: StrSlice, b: StrSlice) -> Ordering {
+    let left: Slice<UInt8> = a
+    let right: Slice<UInt8> = b
+    var at = 0
+    while at < left.len() && at < right.len() {
+        if left[at] < right[at] {
+            return Ordering.Less
+        }
+        if left[at] > right[at] {
+            return Ordering.Greater
+        }
+        at += 1
+    }
+    if left.len() < right.len() {
+        Ordering.Less
+    } else if left.len() > right.len() {
+        Ordering.Greater
+    } else {
+        Ordering.Equal
     }
 }
 
