@@ -22,7 +22,13 @@ const SECTION_HEADER: u64 = 40;
 const SYSTEM_LIBRARY: &str = "KERNEL32.dll";
 
 /// The functions of the system library an image may import.
-const SYSTEM_FUNCTIONS: [&str; 3] = ["ExitProcess", "GetStdHandle", "WriteFile"];
+const SYSTEM_FUNCTIONS: [&str; 5] = [
+    "ExitProcess",
+    "GetStdHandle",
+    "VirtualAlloc",
+    "VirtualFree",
+    "WriteFile",
+];
 
 /// The bytes of one jump through the import address table: `jmp [rip+disp]`
 /// padded to eight bytes.

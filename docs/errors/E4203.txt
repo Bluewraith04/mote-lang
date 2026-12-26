@@ -1,0 +1,35 @@
+TITLE
+    "unsafe" missing or misplaced on an extend
+
+RULE
+    A conformance to an `unsafe trait` is written `unsafe extend`; no other
+    `extend` block is.
+
+WHY
+    Who writes the conformance states that the type keeps the promise of the
+    trait.
+
+WRONG
+        unsafe trait Plain {}
+
+        struct Id(Int)
+
+        extend Id: Plain {}
+
+        fn main() {}
+
+RIGHT
+        unsafe trait Plain {}
+
+        struct Id(Int)
+
+        unsafe extend Id: Plain {}
+
+        fn main() {}
+
+FIXES
+    1. Write `unsafe` before `extend` when the trait is `unsafe`.
+    2. Remove `unsafe` otherwise.
+
+SEE ALSO
+    E3043

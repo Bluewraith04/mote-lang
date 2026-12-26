@@ -57,6 +57,7 @@ table!(
     FaultKind::DivideByZero => "divide_by_zero", FaultKind::RemainderByZero => "remainder_by_zero",
     FaultKind::ShiftOutOfRange => "shift_out_of_range",
     FaultKind::UnwrapNull => "unwrap_null",
+    FaultKind::NullAddress => "null_address",
     FaultKind::BrokenPipe => "broken_pipe",
     FaultKind::ContractViolated => "contract_violated",
     FaultKind::Reported => "reported",

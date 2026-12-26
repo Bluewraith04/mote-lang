@@ -1,0 +1,9 @@
+import std.mem.InitBuf
+import std.mem.MaybeUninit
+
+fn fill(var storage: MutSlice<MaybeUninit<Int>>) {
+    var buf: InitBuf<Int> = InitBuf.from_uninit(var storage)
+    let _ = buf.into_init()
+}
+
+fn main() {}

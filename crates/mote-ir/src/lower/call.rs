@@ -99,6 +99,7 @@ impl Lowerer<'_, '_> {
                         self.take(arg);
                     }
                 }
+                self.check_layouts(def, type_args, span)?;
                 let operands: Vec<ValueId> = values.into_iter().flatten().flatten().collect();
                 let map = self.map.clone();
                 let name = instance_name(self.cx, &map, def, type_args);
@@ -184,6 +185,7 @@ impl Lowerer<'_, '_> {
                 );
                 Ok(Some(result))
             }
+            Builtin::PageSize => Ok(Some(self.page_size())),
             Builtin::ByteLength => {
                 let Some(text) = values[0] else {
                     mote_base::ice!("the argument of byte_length has no value");

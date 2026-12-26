@@ -1,0 +1,10 @@
+unsafe fn trusted() {}
+
+fn main() {
+    let held: unsafe fn() = trusted
+    // SAFETY: neither asks for anything.
+    unsafe {
+        trusted()
+        held()
+    }
+}

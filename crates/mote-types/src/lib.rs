@@ -26,6 +26,7 @@ mod infer;
 pub mod lang;
 mod list;
 mod lower;
+pub mod markers;
 pub mod modules;
 mod package;
 pub mod reflect;
@@ -37,7 +38,7 @@ pub mod ty;
 pub mod typecheck;
 mod when;
 
-use mote_base::{LintLevels, Report};
+use mote_base::{Level, LintLevels, Report};
 use mote_db::{Cx, Root};
 
 pub use defs::{DefMap, def_map};
@@ -61,7 +62,10 @@ use ty::DefKind;
 use typecheck::BodyDiagnostics;
 
 /// What is wrong with the declarations of `std`, which [`check`] leaves out.
-pub fn check_std(cx: &Cx<'_>, levels: LintLevels, deny_warnings: bool) -> Report {
+pub fn check_std(cx: &Cx<'_>, mut levels: LintLevels, deny_warnings: bool) -> Report {
+    levels
+        .set_manifest("undocumented-unsafe", Level::Warn)
+        .expect("a lint");
     cx.all_diagnostics(&[Root::new::<StdChecks>(())], levels, deny_warnings)
 }
 

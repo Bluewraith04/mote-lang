@@ -30,6 +30,8 @@ fn sample(page: &str, header: &str) -> Vec<(String, String)> {
     files
 }
 
+const LOWERED: [&str; 3] = ["E3021", "E4206", "E4207"];
+
 fn codes(files: &[(String, String)]) -> Vec<String> {
     let found = support::check(files);
     found.into_iter().map(|(_, _, code)| code).collect()
@@ -50,8 +52,8 @@ fn wrong_samples_report_and_right_samples_do_not() {
     for entry in fs::read_dir(folder).expect("explanations") {
         let path = entry.expect("an explanation").path();
         let code = path.file_stem().and_then(|s| s.to_str()).expect("a name");
-        // E3021 is reported when a program is built, not when it is checked.
-        if !is_ours(code) || code == "E3021" {
+        // These are reported when a program is built, not when it is checked.
+        if !is_ours(code) || LOWERED.contains(&code) {
             continue;
         }
         let page = fs::read_to_string(&path)

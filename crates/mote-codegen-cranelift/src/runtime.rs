@@ -4,6 +4,7 @@
 
 #![allow(unsafe_code)] // Compiled code calls these with raw pointers.
 
+use std::alloc::Layout;
 use std::io::Write;
 
 use mote_ir::fault::fault_report;
@@ -51,6 +52,53 @@ pub unsafe extern "C" fn mote_sys_write(fd: i64, length: i64, data: *const u8) -
 pub extern "C" fn mote_sys_exit(code: i64) -> ! {
     let _ = std::io::stdout().flush();
     std::process::exit(code as i32)
+}
+
+/// The alignment of the blocks `mote_page_map` gives.
+const PAGE: usize = 4096;
+
+/// The layout of a mapping of `size` bytes.
+fn pages(size: i64) -> Option<Layout> {
+    let size = usize::try_from(size).ok().filter(|&size| size > 0)?;
+    Layout::from_size_align(size, PAGE).ok()
+}
+
+/// New zeroed memory of `size` bytes, or null.
+pub extern "C" fn mote_page_map(size: i64) -> *mut u8 {
+    match pages(size) {
+        // SAFETY: the size is not 0.
+        Some(layout) => unsafe { std::alloc::alloc_zeroed(layout) },
+        None => std::ptr::null_mut(),
+    }
+}
+
+/// Gives back a mapping.
+///
+/// # Safety
+///
+/// `at` is what `mote_page_map` gave for `size` bytes, and is not used again.
+pub unsafe extern "C" fn mote_page_unmap(at: *mut u8, size: i64) {
+    if let Some(layout) = pages(size) {
+        // SAFETY: the caller states the block and its size.
+        unsafe { std::alloc::dealloc(at, layout) }
+    }
+}
+
+/// Discards the contents of a part of a mapping, which reads as zeroes.
+///
+/// # Safety
+///
+/// `size` bytes at `at` are in a mapping.
+pub unsafe extern "C" fn mote_page_decommit(at: *mut u8, size: i64) {
+    if let Ok(size) = usize::try_from(size) {
+        // SAFETY: the caller states the range.
+        unsafe { std::ptr::write_bytes(at, 0, size) }
+    }
+}
+
+/// Makes a decommitted range usable; it always is.
+pub extern "C" fn mote_page_commit(_at: *mut u8, _size: i64) -> i64 {
+    1
 }
 
 /// Reports a fault and ends the process with the fault status.

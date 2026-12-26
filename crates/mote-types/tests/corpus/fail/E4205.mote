@@ -1,0 +1,34 @@
+import std.mem.FromBytes
+import std.mem.IntoBytes
+
+struct Named {
+    on: Bool
+}
+
+unsafe extend Named: FromBytes {} //~ E4205
+
+@move_only
+struct Held {
+    id: Int
+}
+
+unsafe extend Held: IntoBytes {} //~ E4205
+
+struct Written {
+    id: Int
+}
+
+unsafe extend Written: FromBytes { //~ E4205
+    fn extra(self) {} //~ E3042
+}
+
+enum Color {
+    Red,
+}
+
+@derive(FromBytes) //~ E4205
+enum Shade {
+    Dark,
+}
+
+fn main() {}

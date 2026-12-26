@@ -1,1 +1,1 @@
-//! `write` and `exit`, which the compiler provides.
+//! `write`, `exit` and `page_size`, which the compiler provides.

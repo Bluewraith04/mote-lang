@@ -4,7 +4,7 @@ use crate::body::{BinaryOp, UnaryOp};
 use crate::ty::Ty;
 
 /// The files of `std`, by path.
-pub const SOURCES: [(&str, &str); 24] = [
+pub const SOURCES: [(&str, &str); 26] = [
     ("<std>/mod.mote", include_str!("../../../std/mod.mote")),
     ("<std>/array.mote", include_str!("../../../std/array.mote")),
     ("<std>/clone.mote", include_str!("../../../std/clone.mote")),
@@ -48,6 +48,14 @@ pub const SOURCES: [(&str, &str); 24] = [
     (
         "<std>/reflect/derive.mote",
         include_str!("../../../std/reflect/derive.mote"),
+    ),
+    (
+        "<std>/rt/mod.mote",
+        include_str!("../../../std/rt/mod.mote"),
+    ),
+    (
+        "<std>/rt/sys.mote",
+        include_str!("../../../std/rt/sys.mote"),
     ),
     ("<std>/sys.mote", include_str!("../../../std/sys.mote")),
     ("<std>/text.mote", include_str!("../../../std/text.mote")),

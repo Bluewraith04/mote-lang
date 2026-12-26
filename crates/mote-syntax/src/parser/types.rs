@@ -38,6 +38,7 @@ impl Parser<'_> {
                 self.done(m, ARRAY_TYPE)
             }
             KW_FN | KW_NOSUSPEND => self.fn_type(true),
+            KW_UNSAFE if matches!(self.nth(1), KW_FN | KW_NOSUSPEND) => self.fn_type(true),
             KW_DYN => {
                 let m = self.start();
                 self.bump();
@@ -119,6 +120,7 @@ impl Parser<'_> {
     /// `fn(..) -> R`; `send` allows a trailing `+ Send`.
     fn fn_type(&mut self, send: bool) -> Done {
         let m = self.start();
+        self.eat(KW_UNSAFE);
         self.eat(KW_NOSUSPEND);
         self.expect(KW_FN);
         if self.at(L_PAREN) {

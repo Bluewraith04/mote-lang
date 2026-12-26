@@ -1,6 +1,30 @@
-//! Moving values in and out of places.
+//! Moving values in and out of places, pointers and raw memory.
 
+import pkg.clone.Clone
+import pkg.cmp.Eq
+import pkg.cmp.Ord
+import pkg.cmp.Ordering
+import pkg.cmp.TotalOrd
+import pkg.cmp.compare_scalars
+import pkg.cmp.order_scalars
+import pkg.fmt.Debug
+import pkg.fmt.FmtError
+import pkg.fmt.Formatter
+import pkg.fmt.stderr
+import pkg.hash.Hash
+import pkg.hash.Hasher
+import pkg.iter.Iter
 import pkg.list.MutRef
+import pkg.list.MutSlice
+import pkg.list.Ref
+import pkg.list.Referring
+import pkg.list.Slice
+import pkg.list.index_fault
+import pkg.ops.Drop
+import pkg.ops.Index
+import pkg.ops.IndexMut
+import pkg.rt.sys.map
+import pkg.rt.sys.unmap
 import pkg.sys
 
 /// Stores `value` in `dest` and gives what was there.
@@ -18,13 +42,2039 @@ pub fn take<T: ?Copyable + Default>(var dest: T) -> T {
 pub fn drop<T: ?Copyable>(move value: T) {}
 
 /// The value at the place `source` names.
-pub fn get<T>(source: MutRef<T>) -> T {
+pub fn get<R: ?Copyable + Referring>(source: R) -> R.Item {
     // The compiler writes this body.
     sys.contract_violated()
 }
 
 /// Stores `value` at the place `dest` names.
 pub fn set<T: ?Copyable>(var dest: MutRef<T>, move value: T) {
+    // The compiler writes this body.
+    sys.contract_violated()
+}
+
+/// The bits of `value` as a `B`, which has the size of `A`.
+///
+/// # Safety
+/// The bytes of `value` are a valid `B`.
+pub unsafe fn transmute<A: ?Copyable, B: ?Copyable>(move value: A) -> B {
+    // The compiler writes this body.
+    sys.contract_violated()
+}
+
+/// A value that is not initialized.
+///
+/// # Safety
+/// The value is written before it is read or dropped.
+pub unsafe fn uninit<T: ?Copyable>() -> T {
+    // The compiler writes this body.
+    sys.contract_violated()
+}
+
+/// The size of a `T` in bytes.
+pub(pkg) fn size<T: ?Copyable>() -> USize {
+    // The compiler writes this body.
+    sys.contract_violated()
+}
+
+/// The alignment of a `T` in bytes.
+pub(pkg) fn alignment<T: ?Copyable>() -> USize {
+    // The compiler writes this body.
+    sys.contract_violated()
+}
+
+/// The value at an aligned address, which stays there.
+unsafe fn load<T: ?Copyable>(at: UnsafeRawPointer) -> T {
+    // The compiler writes this body.
+    sys.contract_violated()
+}
+
+/// `load` at any address.
+unsafe fn load_unaligned<T: ?Copyable>(at: UnsafeRawPointer) -> T {
+    // The compiler writes this body.
+    sys.contract_violated()
+}
+
+/// Writes `value` at an aligned address, dropping nothing.
+unsafe fn store<T: ?Copyable>(at: UnsafeMutableRawPointer, move value: T) {
+    // The compiler writes this body.
+    sys.contract_violated()
+}
+
+/// `store` at any address.
+unsafe fn store_unaligned<T: ?Copyable>(at: UnsafeMutableRawPointer, move value: T) {
+    // The compiler writes this body.
+    sys.contract_violated()
+}
+
+/// The address `bytes` after `at`, in the same allocation.
+unsafe fn offset(at: UnsafeRawPointer, bytes: Int) -> UnsafeRawPointer {
+    // The compiler writes this body.
+    sys.contract_violated()
+}
+
+/// The bytes from `from` to `to`, in one allocation.
+unsafe fn distance_bytes(from: UnsafeRawPointer, to: UnsafeRawPointer) -> Int {
+    // The compiler writes this body.
+    sys.contract_violated()
+}
+
+/// Whether `a` is at a lower address than `b`.
+fn below(a: UnsafeRawPointer, b: UnsafeRawPointer) -> Bool {
+    // The compiler writes this body.
+    sys.contract_violated()
+}
+
+/// A typed pointer to the same address.
+fn typed<T: ?Copyable>(at: UnsafeRawPointer) -> UnsafeMutablePointer<T> {
+    // The compiler writes this body.
+    sys.contract_violated()
+}
+
+/// The address of the first element of a slice.
+pub(pkg) fn slice_data<T>(items: Slice<T>) -> UnsafePointer<T> {
+    // The compiler writes this body.
+    sys.contract_violated()
+}
+
+/// The address of the first byte of a string.
+fn text_data(text: StrSlice) -> UnsafePointer<UInt8> {
+    // The compiler writes this body.
+    sys.contract_violated()
+}
+
+/// The `len` elements at `data` as a slice.
+unsafe fn slice_at<T>(data: UnsafePointer<T>, len: Int) -> Slice<T> {
+    // The compiler writes this body.
+    sys.contract_violated()
+}
+
+/// The `len` elements at `data` as a slice that writes.
+unsafe fn mut_slice_at<T>(data: UnsafeMutablePointer<T>, len: Int) -> MutSlice<T> {
+    // The compiler writes this body.
+    sys.contract_violated()
+}
+
+/// Copies `bytes` bytes; the two ranges may overlap.
+unsafe fn copy_bytes(to: UnsafeMutableRawPointer, from: UnsafeRawPointer, bytes: Int) {
+    // SAFETY: the caller states both ranges are `bytes` long.
+    unsafe {
+        if below(to as UnsafeRawPointer, from) {
+            var at = 0
+            while at < bytes {
+                let byte: [UInt8; 1] = load(offset(from, at))
+                store(to.add(at), byte)
+                at += 1
+            }
+        } else {
+            var at = bytes
+            while at > 0 {
+                at -= 1
+                let byte: [UInt8; 1] = load(offset(from, at))
+                store(to.add(at), byte)
+            }
+        }
+    }
+}
+
+/// A type of which any bytes of its size are a value.
+pub unsafe trait FromBytes {}
+
+/// A type whose bytes are all initialized and hold no address.
+pub unsafe trait IntoBytes {}
+
+/// A type whose bytes can be tested to be a value of it.
+pub unsafe trait TryFromBytes {
+    /// Whether `bytes`, as many as the size of the type, are a value of it.
+    fn is_valid_bytes(bytes: Slice<UInt8>) -> Bool {
+        bytes.len() == size<Self>() as Int && valid_bytes<Self>(bytes)
+    }
+}
+
+/// A type with an alignment of one byte.
+pub unsafe trait Unaligned {}
+
+/// Plain data: `FromBytes` and `IntoBytes`.
+pub unsafe trait Pod {}
+
+unsafe extend Float32: FromBytes {}
+unsafe extend Float32: IntoBytes {}
+unsafe extend Float32: TryFromBytes {}
+unsafe extend Float64: FromBytes {}
+unsafe extend Float64: IntoBytes {}
+unsafe extend Float64: TryFromBytes {}
+unsafe extend Bool: IntoBytes {}
+unsafe extend Bool: TryFromBytes {}
+unsafe extend Bool: Unaligned {}
+unsafe extend Char: IntoBytes {}
+unsafe extend Char: TryFromBytes {}
+
+/// Whether the bytes form a value of `T`; they are as many as its size.
+fn valid_bytes<T: ?Copyable>(bytes: Slice<UInt8>) -> Bool {
+    // The compiler writes this body.
+    sys.contract_violated()
+}
+
+/// The bytes of `value` as a `B` of the same size.
+pub fn bitcast<A: IntoBytes, B: FromBytes>(move value: A) -> B {
+    // SAFETY: the bytes of an `A` are initialized and any bytes are a `B`.
+    unsafe {
+        transmute<A, B>(value)
+    }
+}
+
+/// `bitcast`, or `null` when the bytes are not a value of `B`.
+pub fn try_bitcast<A: IntoBytes, B: TryFromBytes>(move value: A) -> B? {
+    let one: [A; 1] = [value]
+    if !valid_bytes<B>(one[..].as_bytes()) {
+        return null
+    }
+    // SAFETY: the bytes of an `A` are initialized and were tested to be a `B`.
+    unsafe {
+        transmute<A, B>(value)
+    }
+}
+
+/// Why a view of bytes was refused.
+pub enum CastError {
+    Misaligned { required: USize, actual: USize },
+    BadSize { elem_size: USize, byte_len: Int },
+    InvalidBits,
+}
+
+extend<T: IntoBytes> Slice<T> {
+    /// The bytes of the elements.
+    pub fn as_bytes(self) -> Slice<UInt8> {
+        let data = typed<UInt8>(slice_data(self) as UnsafeRawPointer)
+        // SAFETY: the elements have no padding and are not written while viewed.
+        unsafe {
+            slice_at(data as UnsafePointer<UInt8>, self.len() * size<T>() as Int)
+        }
+    }
+}
+
+extend<T: Pod> MutSlice<T> {
+    /// The bytes of the elements, to be written.
+    pub fn as_bytes_mut(var self) -> MutSlice<UInt8> {
+        let bytes = self.len() * size<T>() as Int
+        let data = typed<UInt8>(slice_data(self[..]) as UnsafeRawPointer)
+        // SAFETY: any bytes are a `T`, and the slice is borrowed exclusively.
+        unsafe {
+            mut_slice_at(data, bytes)
+        }
+    }
+}
+
+/// Why `bytes` cannot be read where they are as elements of `T`.
+fn misfit<T>(bytes: Slice<UInt8>, whole: Bool) -> CastError? {
+    let stride = size<T>()
+    let len = bytes.len()
+    let extra = if whole { len % stride as Int != 0 } else { len < stride as Int }
+    if extra {
+        return CastError.BadSize { elem_size: stride, byte_len: len }
+    }
+    let data = slice_data(bytes) as UnsafeRawPointer
+    let required = alignment<T>()
+    let past = misalignment(data, required)
+    if past != 0 {
+        let actual = past & (0 as USize).wrapping_sub(past)
+        return CastError.Misaligned { required: required, actual: actual }
+    }
+    null
+}
+
+/// Whether each element of `bytes` is a value of `T`.
+fn all_valid<T>(bytes: Slice<UInt8>) -> Bool {
+    let stride = size<T>() as Int
+    var at = 0
+    while at < bytes.len() {
+        if !valid_bytes<T>(bytes[at..at + stride]) {
+            return false
+        }
+        at += stride
+    }
+    true
+}
+
+/// The elements of `T` that `bytes`, which fit them, hold.
+unsafe fn elements<T>(bytes: Slice<UInt8>) -> Slice<T> {
+    let data = typed<T>(slice_data(bytes) as UnsafeRawPointer)
+    // SAFETY: the caller states the bytes are elements of `T`.
+    unsafe {
+        slice_at(data as UnsafePointer<T>, bytes.len() / size<T>() as Int)
+    }
+}
+
+/// The place of the `T` that `bytes`, which fit it, begin with.
+unsafe fn place_of<T>(bytes: Slice<UInt8>) -> Ref<T> {
+    let data = typed<T>(slice_data(bytes) as UnsafeRawPointer)
+    // SAFETY: a `Ref` is one address, which the caller states holds a `T`.
+    unsafe {
+        transmute<UnsafePointer<T>, Ref<T>>(data as UnsafePointer<T>)
+    }
+}
+
+extend Slice<UInt8> {
+    /// The bytes as elements of `T`, where they are.
+    pub fn view_as<T: FromBytes>(self) -> Result<Slice<T>, CastError> {
+        if let Some(error) = misfit<T>(self, true) {
+            return Err(error)
+        }
+        // SAFETY: the bytes are aligned and whole, and any bytes are a `T`.
+        unsafe {
+            Ok(elements<T>(self))
+        }
+    }
+
+    /// `view_as` for a type that not all bytes are a value of.
+    pub fn try_view_as<T: TryFromBytes>(self) -> Result<Slice<T>, CastError> {
+        if let Some(error) = misfit<T>(self, true) {
+            return Err(error)
+        }
+        if !all_valid<T>(self) {
+            return Err(CastError.InvalidBits)
+        }
+        // SAFETY: the bytes are aligned, whole and tested.
+        unsafe {
+            Ok(elements<T>(self))
+        }
+    }
+
+    /// A copy of the `T` at the start, with the bytes after it.
+    pub fn read_prefix<T: FromBytes>(self) -> (T, Slice<UInt8>)? {
+        let value: T = self.read_unaligned<T>(0)?
+        (value, self[size<T>() as Int..])
+    }
+
+    /// The `T` at the start where it is, with the bytes after it.
+    pub fn view_prefix<T: FromBytes>(self) -> Result<(Ref<T>, Slice<UInt8>), CastError> {
+        if let Some(error) = misfit<T>(self, false) {
+            return Err(error)
+        }
+        // SAFETY: the bytes are aligned and long enough, and any bytes are a `T`.
+        unsafe {
+            Ok((place_of<T>(self), self[size<T>() as Int..]))
+        }
+    }
+
+    /// `view_prefix` for a type that not all bytes are a value of.
+    pub fn try_view_prefix<T: TryFromBytes>(self) -> Result<(Ref<T>, Slice<UInt8>), CastError> {
+        if let Some(error) = misfit<T>(self, false) {
+            return Err(error)
+        }
+        if !valid_bytes<T>(self[..size<T>() as Int]) {
+            return Err(CastError.InvalidBits)
+        }
+        // SAFETY: the bytes are aligned, long enough and tested.
+        unsafe {
+            Ok((place_of<T>(self), self[size<T>() as Int..]))
+        }
+    }
+
+    /// A copy of the `T` at `offset`, `null` when it is not all inside.
+    pub fn read_unaligned<T: FromBytes>(self, offset: Int) -> T? {
+        if offset < 0 || offset > self.len() - size<T>() as Int {
+            return null
+        }
+        let data = slice_data(self)
+        // SAFETY: the `T` is inside the slice, and any bytes are a `T`.
+        unsafe {
+            load_unaligned<T>(data.add(offset) as UnsafeRawPointer)
+        }
+    }
+}
+
+extend MutSlice<UInt8> {
+    /// The bytes as elements of `T`, to be written.
+    pub fn view_as_mut<T: Pod>(var self) -> Result<MutSlice<T>, CastError> {
+        if let Some(error) = misfit<T>(self[..], true) {
+            return Err(error)
+        }
+        let count = self.len() / size<T>() as Int
+        let data = typed<T>(slice_data(self[..]) as UnsafeRawPointer)
+        // SAFETY: the bytes are aligned and whole, and any bytes are a `T`.
+        unsafe {
+            Ok(mut_slice_at(data, count))
+        }
+    }
+
+    /// The place of the `T` at the start, with the bytes after it.
+    pub fn view_prefix_mut<T: Pod>(var self) -> Result<(MutRef<T>, MutSlice<UInt8>), CastError> {
+        if let Some(error) = misfit<T>(self[..], false) {
+            return Err(error)
+        }
+        let rest = self.len() - size<T>() as Int
+        let data = writable(slice_data(self[..]))
+        let start = typed<T>(data as UnsafeRawPointer)
+        // SAFETY: the two ranges are disjoint and inside the borrowed bytes.
+        unsafe {
+            let after = data.add(size<T>() as Int)
+            let place = transmute<UnsafeMutablePointer<T>, MutRef<T>>(start)
+            Ok((place, mut_slice_at(after, rest)))
+        }
+    }
+
+    /// Writes `value` at `offset`; `false` when it does not fit there.
+    pub fn write_unaligned<T: IntoBytes>(var self, offset: Int, move value: T) -> Bool {
+        if offset < 0 || offset > self.len() - size<T>() as Int {
+            return false
+        }
+        let data = writable(slice_data(self[..]))
+        // SAFETY: the `T` fits inside the borrowed bytes.
+        unsafe {
+            let to = data.add(offset) as UnsafeMutableRawPointer
+            store_unaligned<T>(to, value)
+        }
+        true
+    }
+}
+
+/// The size and alignment of a block of memory.
+pub struct Layout {
+    pub size: USize
+    pub align: USize
+}
+
+/// The largest alignment a block is asked for.
+const MAX_ALIGN: USize = 4096
+
+/// The alignment every block has at least.
+const MIN_ALIGN: USize = 16
+
+extend Layout {
+    pub fn of<T: ?Copyable>() -> Layout {
+        Layout { size: size<T>(), align: alignment<T>() }
+    }
+
+    /// The layout of `n` elements, `null` when it is too large.
+    pub fn array<T: ?Copyable>(n: Int) -> Layout? {
+        // A count that does not fit an address is too large.
+        if n < 0 || n as USize as Int != n {
+            return null
+        }
+        let bytes = size<T>().checked_mul(n as USize)?
+        if bytes > Int.MAX as USize {
+            return null
+        }
+        Layout { size: bytes, align: alignment<T>() }
+    }
+}
+
+/// Faults for an alignment that no block has.
+fn check_alignment(align: USize) {
+    if align == 0 || align > MAX_ALIGN || align & (align - 1) != 0 {
+        sys.contract_violated()
+    }
+}
+
+/// Faults because there is no memory left.
+fn out_of_memory() -> Never {
+    var out = stderr()
+    let _ = out.write("fault: out of memory\n")
+    sys.reported_fault()
+}
+
+/// A block of the layout, or `null` without memory for it. Its contents are
+/// zeroes.
+///
+/// # Safety
+/// The block is given to `free` with the same layout.
+pub unsafe fn try_alloc(layout: Layout) -> UnsafeMutableRawPointer? {
+    // SAFETY: the caller takes what `zeroed_block` asks.
+    unsafe {
+        let block = zeroed_block(layout)?
+        if layout.size != 0 {
+            forget_bytes(block, layout.size)
+        }
+        Some(block)
+    }
+}
+
+/// A new block, whose bytes are zeroes.
+unsafe fn zeroed_block(layout: Layout) -> UnsafeMutableRawPointer? {
+    check_alignment(layout.align)
+    if layout.size == 0 {
+        let address = if layout.align > MIN_ALIGN { layout.align } else { MIN_ALIGN }
+        // SAFETY: the address is not 0.
+        unsafe {
+            return address as UnsafeMutableRawPointer
+        }
+    }
+    // SAFETY: the size is not 0 and the alignment is checked.
+    unsafe {
+        map(layout.size, layout.align)
+    }
+}
+
+/// A block of the layout.
+///
+/// # Safety
+/// The block is given to `free` with the same layout.
+pub unsafe fn alloc(layout: Layout) -> UnsafeMutableRawPointer {
+    // SAFETY: the caller takes what `try_alloc` asks.
+    unsafe {
+        match try_alloc(layout) {
+            Some(at) => at,
+            None => out_of_memory(),
+        }
+    }
+}
+
+/// A block of the layout, all zeroes.
+///
+/// # Safety
+/// The block is given to `free` with the same layout.
+pub unsafe fn alloc_zeroed(layout: Layout) -> UnsafeMutableRawPointer {
+    // SAFETY: the caller takes what `zeroed_block` asks.
+    unsafe {
+        match zeroed_block(layout) {
+            Some(at) => at,
+            None => out_of_memory(),
+        }
+    }
+}
+
+/// A block of `new_size` bytes that starts with those of the old one, which is
+/// freed.
+///
+/// # Safety
+/// `block` is a block of the layout `old` and is not used again.
+pub unsafe fn realloc(
+    block: UnsafeMutableRawPointer,
+    old: Layout,
+    new_size: USize,
+) -> UnsafeMutableRawPointer {
+    let kept = if old.size < new_size { old.size } else { new_size }
+    // SAFETY: both blocks have `kept` bytes, and the caller states the old one.
+    unsafe {
+        let new = alloc(Layout { size: new_size, align: old.align })
+        new.copy_from(block as UnsafeRawPointer, kept as Int)
+        free(block, old)
+        new
+    }
+}
+
+/// Gives a block back.
+///
+/// # Safety
+/// `block` is a block of `layout` and is not used again.
+pub unsafe fn free(block: UnsafeMutableRawPointer, layout: Layout) {
+    if layout.size == 0 {
+        return
+    }
+    // SAFETY: the caller states the block and its layout.
+    unsafe {
+        unmap(block, layout.size)
+    }
+}
+
+extend<T: ?Copyable> UnsafeMutablePointer<T> {
+    /// Room for `n` elements, not initialized.
+    ///
+    /// # Safety
+    /// The room is given back by `free` with the same `n`.
+    pub unsafe fn alloc(n: Int) -> UnsafeMutablePointer<T> {
+        // SAFETY: the block has the layout of the elements.
+        unsafe {
+            match Layout.array<T>(n) {
+                Some(layout) => typed<T>(alloc(layout) as UnsafeRawPointer),
+                None => out_of_memory(),
+            }
+        }
+    }
+
+    /// Gives back the room of `n` elements; drops nothing.
+    ///
+    /// # Safety
+    /// `self` is what `alloc` gave for `n` and is not used again.
+    pub unsafe fn free(self, n: Int) {
+        // SAFETY: the caller states the block.
+        unsafe {
+            match Layout.array<T>(n) {
+                Some(layout) => free(self as UnsafeMutableRawPointer, layout),
+                None => sys.contract_violated(),
+            }
+        }
+    }
+}
+
+/// An address that may only be read through, as a `T`.
+pub struct UnsafePointer<T: ?Copyable> {
+    handle: USize
+}
+
+/// An address that may be written through, as a `T`.
+pub struct UnsafeMutablePointer<T: ?Copyable> {
+    handle: USize
+}
+
+/// The address of bytes of no type, to read.
+pub struct UnsafeRawPointer {
+    handle: USize
+}
+
+/// The address of bytes of no type, to write.
+pub struct UnsafeMutableRawPointer {
+    handle: USize
+}
+
+extend<T: ?Copyable> UnsafePointer<T> {
+    pub fn address(self) -> USize {
+        self as USize
+    }
+
+    /// The pointer to `address`.
+    ///
+    /// # Safety
+    /// `address` is not 0, and what is read through the pointer is there.
+    pub unsafe fn from_address(address: USize) -> UnsafePointer<T> {
+        // SAFETY: the caller states the address.
+        unsafe {
+            address as UnsafePointer<T>
+        }
+    }
+
+    /// An aligned address of no allocation.
+    pub fn dangling() -> UnsafePointer<T> {
+        // SAFETY: an alignment is never 0.
+        unsafe {
+            alignment<T>() as UnsafePointer<T>
+        }
+    }
+
+    pub fn cast<U: ?Copyable>(self) -> UnsafePointer<U> {
+        self as UnsafePointer<U>
+    }
+
+    pub fn raw(self) -> UnsafeRawPointer {
+        self as UnsafeRawPointer
+    }
+
+    pub fn is_aligned(self) -> Bool {
+        self.address() % alignment<T>() == 0
+    }
+
+    /// The value, read at any address.
+    ///
+    /// # Safety
+    /// `self` points at a `T`.
+    pub unsafe fn read_unaligned(self) -> T {
+        // SAFETY: the caller states a `T` is there.
+        unsafe {
+            load_unaligned(self.raw())
+        }
+    }
+
+    /// Moves the value out and leaves the place uninitialized.
+    ///
+    /// # Safety
+    /// `self` points at a `T`.
+    pub unsafe fn take(self) -> T {
+        // SAFETY: the caller states a `T` is there.
+        unsafe {
+            load(self.raw())
+        }
+    }
+
+    /// The pointer `n` elements further.
+    ///
+    /// # Safety
+    /// The result is in the allocation of `self` or one past its end.
+    pub unsafe fn add(self, n: Int) -> UnsafePointer<T> {
+        // SAFETY: the caller states the range.
+        unsafe {
+            typed<T>(offset(self.raw(), n * (size<T>() as Int))) as UnsafePointer<T>
+        }
+    }
+
+    /// The pointer `n` elements back.
+    ///
+    /// # Safety
+    /// The result is in the allocation of `self`.
+    pub unsafe fn sub(self, n: Int) -> UnsafePointer<T> {
+        // SAFETY: the caller states the range.
+        unsafe {
+            self.add(-n)
+        }
+    }
+
+    /// The elements from `self` to `to`.
+    ///
+    /// # Safety
+    /// Both point into one allocation.
+    pub unsafe fn distance(self, to: UnsafePointer<T>) -> Int {
+        let each = size<T>() as Int
+        if each == 0 {
+            return 0
+        }
+        // SAFETY: the caller states one allocation.
+        unsafe {
+            distance_bytes(self.raw(), to.raw()) / each
+        }
+    }
+}
+
+extend<T> UnsafePointer<T> {
+    /// A copy of the value.
+    ///
+    /// # Safety
+    /// `self` points at a `T` and is aligned.
+    pub unsafe fn read(self) -> T {
+        // SAFETY: the caller states a `T` is there.
+        unsafe {
+            load(self.raw())
+        }
+    }
+}
+
+extend<T: ?Copyable> UnsafeMutablePointer<T> {
+    pub fn address(self) -> USize {
+        self as USize
+    }
+
+    /// The pointer to `address`.
+    ///
+    /// # Safety
+    /// `address` is not 0, and what is used through the pointer is there.
+    pub unsafe fn from_address(address: USize) -> UnsafeMutablePointer<T> {
+        // SAFETY: the caller states the address.
+        unsafe {
+            address as UnsafeMutablePointer<T>
+        }
+    }
+
+    /// An aligned address of no allocation.
+    pub fn dangling() -> UnsafeMutablePointer<T> {
+        // SAFETY: an alignment is never 0.
+        unsafe {
+            alignment<T>() as UnsafeMutablePointer<T>
+        }
+    }
+
+    pub fn cast<U: ?Copyable>(self) -> UnsafeMutablePointer<U> {
+        self as UnsafeMutablePointer<U>
+    }
+
+    pub fn raw(self) -> UnsafeMutableRawPointer {
+        self as UnsafeMutableRawPointer
+    }
+
+    pub fn is_aligned(self) -> Bool {
+        self.address() % alignment<T>() == 0
+    }
+
+    /// The value, read at any address.
+    ///
+    /// # Safety
+    /// `self` points at a `T`.
+    pub unsafe fn read_unaligned(self) -> T {
+        // SAFETY: the caller states a `T` is there.
+        unsafe {
+            load_unaligned(self as UnsafeRawPointer)
+        }
+    }
+
+    /// Moves the value out and leaves the place uninitialized.
+    ///
+    /// # Safety
+    /// `self` points at a `T`.
+    pub unsafe fn take(self) -> T {
+        // SAFETY: the caller states a `T` is there.
+        unsafe {
+            load(self as UnsafeRawPointer)
+        }
+    }
+
+    /// Stores `value` over the one there, which drops.
+    ///
+    /// # Safety
+    /// `self` points at a `T` and is aligned.
+    pub unsafe fn write(self, move value: T) {
+        // SAFETY: the caller states a `T` is there.
+        unsafe {
+            let old: T = load(self as UnsafeRawPointer)
+            store(self.raw(), value)
+            drop(old)
+        }
+    }
+
+    /// Stores `value` in an uninitialized place.
+    ///
+    /// # Safety
+    /// `self` points at room for a `T` and is aligned.
+    pub unsafe fn initialize(self, move value: T) {
+        // SAFETY: the caller states the room.
+        unsafe {
+            store(self.raw(), value)
+        }
+    }
+
+    /// Drops the value and leaves the place uninitialized.
+    ///
+    /// # Safety
+    /// `self` points at a `T` and is aligned.
+    pub unsafe fn deinitialize(self) {
+        // SAFETY: the caller states a `T` is there.
+        unsafe {
+            drop(self.take())
+        }
+    }
+
+    /// `initialize` at any address.
+    ///
+    /// # Safety
+    /// `self` points at room for a `T`.
+    pub unsafe fn write_unaligned(self, move value: T) {
+        // SAFETY: the caller states the room.
+        unsafe {
+            store_unaligned(self.raw(), value)
+        }
+    }
+
+    /// The pointer `n` elements further.
+    ///
+    /// # Safety
+    /// The result is in the allocation of `self` or one past its end.
+    pub unsafe fn add(self, n: Int) -> UnsafeMutablePointer<T> {
+        // SAFETY: the caller states the range.
+        unsafe {
+            typed<T>(offset(self as UnsafeRawPointer, n * (size<T>() as Int)))
+        }
+    }
+
+    /// The pointer `n` elements back.
+    ///
+    /// # Safety
+    /// The result is in the allocation of `self`.
+    pub unsafe fn sub(self, n: Int) -> UnsafeMutablePointer<T> {
+        // SAFETY: the caller states the range.
+        unsafe {
+            self.add(-n)
+        }
+    }
+
+    /// The elements from `self` to `to`.
+    ///
+    /// # Safety
+    /// Both point into one allocation.
+    pub unsafe fn distance(self, to: UnsafeMutablePointer<T>) -> Int {
+        // SAFETY: the caller states one allocation.
+        unsafe {
+            (self as UnsafePointer<T>).distance(to as UnsafePointer<T>)
+        }
+    }
+
+    /// Moves `count` elements into uninitialized places.
+    ///
+    /// # Safety
+    /// Both ranges hold `count` elements and are aligned.
+    pub unsafe fn move_from(self, src: UnsafeMutablePointer<T>, count: Int) {
+        // SAFETY: the caller states both ranges.
+        unsafe {
+            copy_bytes(self.raw(), src as UnsafeRawPointer, count * (size<T>() as Int))
+        }
+    }
+}
+
+extend<T> UnsafeMutablePointer<T> {
+    /// A copy of the value.
+    ///
+    /// # Safety
+    /// `self` points at a `T` and is aligned.
+    pub unsafe fn read(self) -> T {
+        // SAFETY: the caller states a `T` is there.
+        unsafe {
+            load(self as UnsafeRawPointer)
+        }
+    }
+
+    /// Copies `count` elements over initialized ones.
+    ///
+    /// # Safety
+    /// Both ranges hold `count` elements and are aligned.
+    pub unsafe fn copy_from(self, src: UnsafePointer<T>, count: Int) {
+        // SAFETY: the caller states both ranges.
+        unsafe {
+            copy_bytes(self.raw(), src.raw(), count * (size<T>() as Int))
+        }
+    }
+
+    /// Copies `count` elements into uninitialized places.
+    ///
+    /// # Safety
+    /// `src` holds `count` elements, `self` has room, and they do not overlap.
+    pub unsafe fn initialize_from(self, src: UnsafePointer<T>, count: Int) {
+        // SAFETY: the caller states both ranges.
+        unsafe {
+            var at = 0
+            while at < count {
+                self.add(at).initialize(src.add(at).read())
+                at += 1
+            }
+        }
+    }
+
+    /// Stores `value` in `count` elements.
+    ///
+    /// # Safety
+    /// `self` points at `count` elements and is aligned.
+    pub unsafe fn fill(self, value: T, count: Int) {
+        // SAFETY: the caller states the range.
+        unsafe {
+            var at = 0
+            while at < count {
+                self.add(at).write(value)
+                at += 1
+            }
+        }
+    }
+}
+
+extend UnsafeRawPointer {
+    pub fn address(self) -> USize {
+        self as USize
+    }
+
+    /// The address at or after this one that is a multiple of `align`.
+    pub fn align_up(self, align: USize) -> UnsafeRawPointer {
+        let past = self.address() % align
+        if past == 0 {
+            return self
+        }
+        // SAFETY: an address above another is never 0.
+        unsafe {
+            (self.address() + (align - past)) as UnsafeRawPointer
+        }
+    }
+
+    /// The bytes at `at` as a `T`, at any alignment.
+    ///
+    /// # Safety
+    /// Those bytes are a valid `T`.
+    pub unsafe fn read<T>(self, at: Int) -> T {
+        // SAFETY: the caller states the bytes.
+        unsafe {
+            load_unaligned(offset(self, at))
+        }
+    }
+
+    /// The pointer as one to a `T`.
+    ///
+    /// # Safety
+    /// The address is aligned for `T`, and what is read is a `T`.
+    pub unsafe fn bind_memory<T: ?Copyable>(self) -> UnsafePointer<T> {
+        typed<T>(self) as UnsafePointer<T>
+    }
+
+    /// The pointer `bytes` further.
+    ///
+    /// # Safety
+    /// The result is in the allocation of `self` or one past its end.
+    pub unsafe fn add(self, bytes: Int) -> UnsafeRawPointer {
+        // SAFETY: the caller states the range.
+        unsafe {
+            offset(self, bytes)
+        }
+    }
+}
+
+extend UnsafeMutableRawPointer {
+    pub fn address(self) -> USize {
+        self as USize
+    }
+
+    /// The address at or after this one that is a multiple of `align`.
+    pub fn align_up(self, align: USize) -> UnsafeMutableRawPointer {
+        // SAFETY: the permission to write is that of `self`.
+        unsafe {
+            (self as UnsafeRawPointer).align_up(align) as UnsafeMutableRawPointer
+        }
+    }
+
+    /// The bytes at `at` as a `T`, at any alignment.
+    ///
+    /// # Safety
+    /// Those bytes are a valid `T`.
+    pub unsafe fn read<T>(self, at: Int) -> T {
+        // SAFETY: the caller states the bytes.
+        unsafe {
+            (self as UnsafeRawPointer).read<T>(at)
+        }
+    }
+
+    /// Writes the bytes of `value` at `at`, dropping nothing.
+    ///
+    /// # Safety
+    /// `self` has room for a `T` there.
+    pub unsafe fn write<T: ?Copyable>(self, at: Int, move value: T) {
+        // SAFETY: the caller states the room.
+        unsafe {
+            store_unaligned(self.add(at), value)
+        }
+    }
+
+    /// The pointer as one to a `T`.
+    ///
+    /// # Safety
+    /// The address is aligned for `T`, and what is used is a `T`.
+    pub unsafe fn bind_memory<T: ?Copyable>(self) -> UnsafeMutablePointer<T> {
+        typed<T>(self as UnsafeRawPointer)
+    }
+
+    /// The pointer `bytes` further.
+    ///
+    /// # Safety
+    /// The result is in the allocation of `self` or one past its end.
+    pub unsafe fn add(self, bytes: Int) -> UnsafeMutableRawPointer {
+        // SAFETY: the permission to write is that of `self`.
+        unsafe {
+            offset(self as UnsafeRawPointer, bytes) as UnsafeMutableRawPointer
+        }
+    }
+
+    /// Copies `bytes` bytes; the two ranges may overlap.
+    ///
+    /// # Safety
+    /// Both ranges are `bytes` long.
+    pub unsafe fn copy_from(self, src: UnsafeRawPointer, bytes: Int) {
+        // SAFETY: the caller states both ranges.
+        unsafe {
+            copy_bytes(self, src, bytes)
+        }
+    }
+
+    /// Sets `bytes` bytes to `byte`.
+    ///
+    /// # Safety
+    /// `self` has `bytes` bytes.
+    pub unsafe fn fill(self, byte: UInt8, bytes: Int) {
+        // SAFETY: the caller states the range.
+        unsafe {
+            var at = 0
+            while at < bytes {
+                store(self.add(at), byte)
+                at += 1
+            }
+        }
+    }
+}
+
+/// `len` elements at an address, to read.
+pub struct UnsafeBufferPointer<T: ?Copyable> {
+    start: UnsafePointer<T>
+    count: Int
+}
+
+/// `len` elements at an address, to write.
+pub struct UnsafeMutableBufferPointer<T: ?Copyable> {
+    start: UnsafeMutablePointer<T>
+    count: Int
+}
+
+/// Faults unless `at` is one of `len` elements.
+fn check_index(at: Int, len: Int) {
+    if at < 0 || at >= len {
+        index_fault(at, len)
+        sys.reported_fault()
+    }
+}
+
+/// Faults unless `lo..hi` is a range of `len` elements.
+fn check_range(lo: Int, hi: Int, len: Int) {
+    if hi < 0 || hi > len {
+        index_fault(hi, len)
+        sys.reported_fault()
+    }
+    if lo < 0 || lo > hi {
+        index_fault(lo, hi)
+        sys.reported_fault()
+    }
+}
+
+extend<T: ?Copyable> UnsafeBufferPointer<T> {
+    /// The buffer of the `count` elements at `base`.
+    ///
+    /// # Safety
+    /// `count` elements are there for as long as the buffer is used.
+    pub unsafe fn new(base: UnsafePointer<T>, count: Int) -> UnsafeBufferPointer<T> {
+        UnsafeBufferPointer { start: base, count: count }
+    }
+
+    pub fn len(self) -> Int {
+        self.count
+    }
+
+    pub fn base(self) -> UnsafePointer<T> {
+        self.start
+    }
+
+    pub fn is_empty(self) -> Bool {
+        self.count == 0
+    }
+
+    /// The elements from `lo` to `hi`, both checked against `len`.
+    ///
+    /// # Safety
+    /// The buffer is valid.
+    pub unsafe fn sub_buffer(self, lo: Int, hi: Int) -> UnsafeBufferPointer<T> {
+        check_range(lo, hi, self.count)
+        // SAFETY: the range is inside the buffer.
+        unsafe {
+            UnsafeBufferPointer { start: self.start.add(lo), count: hi - lo }
+        }
+    }
+}
+
+extend<T> UnsafeBufferPointer<T> {
+    /// The element at `at`, checked against `len`.
+    ///
+    /// # Safety
+    /// The buffer is valid.
+    pub unsafe fn get(self, at: Int) -> T {
+        check_index(at, self.count)
+        // SAFETY: the index is inside the buffer.
+        unsafe {
+            self.start.add(at).read()
+        }
+    }
+
+    /// The element at `at`.
+    ///
+    /// # Safety
+    /// The buffer is valid and `at` is inside it.
+    pub unsafe fn get_unchecked(self, at: Int) -> T {
+        // SAFETY: the caller states the index.
+        unsafe {
+            self.start.add(at).read()
+        }
+    }
+
+    /// The elements as a slice borrowed from `owner`.
+    ///
+    /// # Safety
+    /// The elements stay there, unchanged, while `owner` is borrowed.
+    @borrows_from(owner)
+    pub unsafe fn as_slice<O>(self, owner: O) -> Slice<T> {
+        // SAFETY: the caller states the elements.
+        unsafe {
+            slice_at(self.start, self.count)
+        }
+    }
+}
+
+extend<T: ?Copyable> UnsafeMutableBufferPointer<T> {
+    /// The buffer of the `count` elements at `base`.
+    ///
+    /// # Safety
+    /// `count` elements are there for as long as the buffer is used.
+    pub unsafe fn new(base: UnsafeMutablePointer<T>, count: Int) -> UnsafeMutableBufferPointer<T> {
+        UnsafeMutableBufferPointer { start: base, count: count }
+    }
+
+    pub fn len(self) -> Int {
+        self.count
+    }
+
+    pub fn base(self) -> UnsafeMutablePointer<T> {
+        self.start
+    }
+
+    pub fn is_empty(self) -> Bool {
+        self.count == 0
+    }
+
+    /// Stores `value` at `at`, checked against `len`.
+    ///
+    /// # Safety
+    /// The buffer is valid.
+    pub unsafe fn set(self, at: Int, move value: T) {
+        check_index(at, self.count)
+        // SAFETY: the index is inside the buffer.
+        unsafe {
+            self.start.add(at).write(value)
+        }
+    }
+
+    /// The elements from `lo` to `hi`, both checked against `len`.
+    ///
+    /// # Safety
+    /// The buffer is valid.
+    pub unsafe fn sub_buffer(self, lo: Int, hi: Int) -> UnsafeMutableBufferPointer<T> {
+        check_range(lo, hi, self.count)
+        // SAFETY: the range is inside the buffer.
+        unsafe {
+            UnsafeMutableBufferPointer { start: self.start.add(lo), count: hi - lo }
+        }
+    }
+}
+
+extend<T> UnsafeMutableBufferPointer<T> {
+    /// The element at `at`, checked against `len`.
+    ///
+    /// # Safety
+    /// The buffer is valid.
+    pub unsafe fn get(self, at: Int) -> T {
+        check_index(at, self.count)
+        // SAFETY: the index is inside the buffer.
+        unsafe {
+            self.start.add(at).read()
+        }
+    }
+
+    /// The element at `at`.
+    ///
+    /// # Safety
+    /// The buffer is valid and `at` is inside it.
+    pub unsafe fn get_unchecked(self, at: Int) -> T {
+        // SAFETY: the caller states the index.
+        unsafe {
+            self.start.add(at).read()
+        }
+    }
+
+    /// The elements as a slice borrowed from `owner`.
+    ///
+    /// # Safety
+    /// The elements stay there, unchanged, while `owner` is borrowed.
+    @borrows_from(owner)
+    pub unsafe fn as_slice<O>(self, owner: O) -> Slice<T> {
+        // SAFETY: the caller states the elements.
+        unsafe {
+            slice_at(self.start as UnsafePointer<T>, self.count)
+        }
+    }
+
+    /// The elements as a slice that writes, borrowed from `owner`.
+    ///
+    /// # Safety
+    /// The elements stay there, used by nothing else, while `owner` is borrowed.
+    @borrows_from(owner)
+    pub unsafe fn as_mut_slice<O>(self, var owner: O) -> MutSlice<T> {
+        // SAFETY: the caller states the elements.
+        unsafe {
+            mut_slice_at(self.start, self.count)
+        }
+    }
+}
+
+extend<T> Slice<T> {
+    pub fn as_ptr(self) -> UnsafePointer<T> {
+        slice_data(self)
+    }
+}
+
+extend<T> MutSlice<T> {
+    pub fn as_ptr(self) -> UnsafePointer<T> {
+        slice_data(self[..])
+    }
+
+    pub fn as_mut_ptr(var self) -> UnsafeMutablePointer<T> {
+        // SAFETY: a `MutSlice` may be written.
+        unsafe {
+            slice_data(self[..]) as UnsafeMutablePointer<T>
+        }
+    }
+}
+
+extend String {
+    pub fn as_ptr(self) -> UnsafePointer<UInt8> {
+        text_data(self)
+    }
+}
+
+extend StrSlice {
+    pub fn as_ptr(self) -> UnsafePointer<UInt8> {
+        text_data(self)
+    }
+}
+
+extend<T: ?Copyable> UnsafePointer<T>: Eq {
+    fn eq(self, other: UnsafePointer<T>) -> Bool {
+        self.address() == other.address()
+    }
+}
+
+extend<T: ?Copyable> UnsafePointer<T>: Ord {
+    fn compare(self, other: UnsafePointer<T>) -> Option<Ordering> {
+        compare_scalars(self.address(), other.address())
+    }
+}
+
+extend<T: ?Copyable> UnsafePointer<T>: TotalOrd {
+    fn cmp(self, other: UnsafePointer<T>) -> Ordering {
+        order_scalars(self.address(), other.address())
+    }
+}
+
+extend<T: ?Copyable> UnsafePointer<T>: Hash {
+    fn hash<H: Hasher>(self, var h: H) {
+        h.write_u64(self.address() as UInt64)
+    }
+}
+
+extend<T: ?Copyable> UnsafePointer<T>: Clone {
+    fn clone(self) -> UnsafePointer<T> {
+        self
+    }
+}
+
+extend<T: ?Copyable> UnsafePointer<T>: Debug {
+    fn fmt(self, var f: Formatter) -> Result<Null, FmtError> {
+        write_address(var f, self.address())
+    }
+}
+
+extend<T: ?Copyable> UnsafeMutablePointer<T>: Eq {
+    fn eq(self, other: UnsafeMutablePointer<T>) -> Bool {
+        self.address() == other.address()
+    }
+}
+
+extend<T: ?Copyable> UnsafeMutablePointer<T>: Ord {
+    fn compare(self, other: UnsafeMutablePointer<T>) -> Option<Ordering> {
+        compare_scalars(self.address(), other.address())
+    }
+}
+
+extend<T: ?Copyable> UnsafeMutablePointer<T>: TotalOrd {
+    fn cmp(self, other: UnsafeMutablePointer<T>) -> Ordering {
+        order_scalars(self.address(), other.address())
+    }
+}
+
+extend<T: ?Copyable> UnsafeMutablePointer<T>: Hash {
+    fn hash<H: Hasher>(self, var h: H) {
+        h.write_u64(self.address() as UInt64)
+    }
+}
+
+extend<T: ?Copyable> UnsafeMutablePointer<T>: Clone {
+    fn clone(self) -> UnsafeMutablePointer<T> {
+        self
+    }
+}
+
+extend<T: ?Copyable> UnsafeMutablePointer<T>: Debug {
+    fn fmt(self, var f: Formatter) -> Result<Null, FmtError> {
+        write_address(var f, self.address())
+    }
+}
+
+extend UnsafeRawPointer: Eq {
+    fn eq(self, other: UnsafeRawPointer) -> Bool {
+        self.address() == other.address()
+    }
+}
+
+extend UnsafeRawPointer: Ord {
+    fn compare(self, other: UnsafeRawPointer) -> Option<Ordering> {
+        compare_scalars(self.address(), other.address())
+    }
+}
+
+extend UnsafeRawPointer: TotalOrd {
+    fn cmp(self, other: UnsafeRawPointer) -> Ordering {
+        order_scalars(self.address(), other.address())
+    }
+}
+
+extend UnsafeRawPointer: Hash {
+    fn hash<H: Hasher>(self, var h: H) {
+        h.write_u64(self.address() as UInt64)
+    }
+}
+
+extend UnsafeRawPointer: Clone {
+    fn clone(self) -> UnsafeRawPointer {
+        self
+    }
+}
+
+extend UnsafeRawPointer: Debug {
+    fn fmt(self, var f: Formatter) -> Result<Null, FmtError> {
+        write_address(var f, self.address())
+    }
+}
+
+extend UnsafeMutableRawPointer: Eq {
+    fn eq(self, other: UnsafeMutableRawPointer) -> Bool {
+        self.address() == other.address()
+    }
+}
+
+extend UnsafeMutableRawPointer: Ord {
+    fn compare(self, other: UnsafeMutableRawPointer) -> Option<Ordering> {
+        compare_scalars(self.address(), other.address())
+    }
+}
+
+extend UnsafeMutableRawPointer: TotalOrd {
+    fn cmp(self, other: UnsafeMutableRawPointer) -> Ordering {
+        order_scalars(self.address(), other.address())
+    }
+}
+
+extend UnsafeMutableRawPointer: Hash {
+    fn hash<H: Hasher>(self, var h: H) {
+        h.write_u64(self.address() as UInt64)
+    }
+}
+
+extend UnsafeMutableRawPointer: Clone {
+    fn clone(self) -> UnsafeMutableRawPointer {
+        self
+    }
+}
+
+extend UnsafeMutableRawPointer: Debug {
+    fn fmt(self, var f: Formatter) -> Result<Null, FmtError> {
+        write_address(var f, self.address())
+    }
+}
+
+/// "0x" and the address in lower case hexadecimal.
+fn write_address(var f: Formatter, address: USize) -> Result<Null, FmtError> {
+    f.write("0x")?
+    hex(var f, address as UInt64)
+}
+
+fn hex(var f: Formatter, value: UInt64) -> Result<Null, FmtError> {
+    if value >= 16 {
+        hex(var f, value / 16)?
+    }
+    let digit = (value % 16) as UInt8
+    let code = if digit < 10 { 48 + digit } else { 87 + digit }
+    f.write_char(code as Char)
+}
+
+/// The address of the value of a `var` argument.
+fn place<T: ?Copyable>(var value: T) -> UnsafeMutableRawPointer {
+    // The compiler writes this body.
+    sys.contract_violated()
+}
+
+/// Exchanges the values of `a` and `b`.
+pub fn swap<T: ?Copyable>(var a: T, var b: T) {
+    let first = place<T>(var a)
+    let second = place<T>(var b)
+    // SAFETY: each value is read once and written once, to the other place.
+    unsafe {
+        let x: T = load(first as UnsafeRawPointer)
+        let y: T = load(second as UnsafeRawPointer)
+        store(first, y)
+        store(second, x)
+    }
+}
+
+/// Reads the byte at `at` once.
+unsafe fn volatile_load8(at: UnsafeRawPointer) -> UInt8 {
+    // The compiler writes this body.
+    sys.contract_violated()
+}
+
+unsafe fn volatile_load16(at: UnsafeRawPointer) -> UInt16 {
+    // The compiler writes this body.
+    sys.contract_violated()
+}
+
+unsafe fn volatile_load32(at: UnsafeRawPointer) -> UInt32 {
+    // The compiler writes this body.
+    sys.contract_violated()
+}
+
+unsafe fn volatile_load64(at: UnsafeRawPointer) -> UInt64 {
+    // The compiler writes this body.
+    sys.contract_violated()
+}
+
+/// Writes the byte at `at` once.
+unsafe fn volatile_store8(at: UnsafeMutableRawPointer, value: UInt8) {
+    // The compiler writes this body.
+    sys.contract_violated()
+}
+
+unsafe fn volatile_store16(at: UnsafeMutableRawPointer, value: UInt16) {
+    // The compiler writes this body.
+    sys.contract_violated()
+}
+
+unsafe fn volatile_store32(at: UnsafeMutableRawPointer, value: UInt32) {
+    // The compiler writes this body.
+    sys.contract_violated()
+}
+
+unsafe fn volatile_store64(at: UnsafeMutableRawPointer, value: UInt64) {
+    // The compiler writes this body.
+    sys.contract_violated()
+}
+
+/// A volatile read of a `T`, in one access when its size is that of an integer.
+unsafe fn volatile_read<T: ?Copyable>(at: UnsafeRawPointer) -> T {
+    let width = size<T>()
+    // SAFETY: the caller states a `T` is at `at`; each read is of its size.
+    unsafe {
+        if width == 1 {
+            transmute<UInt8, T>(volatile_load8(at))
+        } else if width == 2 {
+            transmute<UInt16, T>(volatile_load16(at))
+        } else if width == 4 {
+            transmute<UInt32, T>(volatile_load32(at))
+        } else if width == 8 {
+            transmute<UInt64, T>(volatile_load64(at))
+        } else {
+            var value: T = uninit<T>()
+            let to = place<T>(var value)
+            var i = 0
+            while i < width as Int {
+                store(to.add(i), volatile_load8(offset(at, i)))
+                i += 1
+            }
+            value
+        }
+    }
+}
+
+/// `volatile_read` for a write.
+unsafe fn volatile_write<T: ?Copyable>(at: UnsafeMutableRawPointer, move value: T) {
+    let width = size<T>()
+    // SAFETY: the caller states a `T` fits at `at`; each write is of its size.
+    unsafe {
+        if width == 1 {
+            volatile_store8(at, transmute<T, UInt8>(value))
+        } else if width == 2 {
+            volatile_store16(at, transmute<T, UInt16>(value))
+        } else if width == 4 {
+            volatile_store32(at, transmute<T, UInt32>(value))
+        } else if width == 8 {
+            volatile_store64(at, transmute<T, UInt64>(value))
+        } else {
+            var held = value
+            let from = place<T>(var held) as UnsafeRawPointer
+            var i = 0
+            while i < width as Int {
+                volatile_store8(at.add(i), load(offset(from, i)))
+                i += 1
+            }
+        }
+    }
+}
+
+extend<T: ?Copyable> UnsafePointer<T> {
+    /// Reads the value in an access that is neither removed nor merged.
+    ///
+    /// # Safety
+    /// The pointer is valid for reads of a `T` and aligned for it.
+    pub unsafe fn read_volatile(self) -> T {
+        // SAFETY: the caller states the pointer holds a `T`.
+        unsafe {
+            volatile_read<T>(self as UnsafeRawPointer)
+        }
+    }
+
+    /// Hints that the value is read soon.
+    pub fn prefetch(self) {}
+}
+
+extend<T: ?Copyable> UnsafeMutablePointer<T> {
+    /// Reads the value in an access that is neither removed nor merged.
+    ///
+    /// # Safety
+    /// The pointer is valid for reads of a `T` and aligned for it.
+    pub unsafe fn read_volatile(self) -> T {
+        // SAFETY: the caller states the pointer holds a `T`.
+        unsafe {
+            volatile_read<T>(self as UnsafeRawPointer)
+        }
+    }
+
+    /// Writes `value` in an access that is neither removed nor merged.
+    ///
+    /// # Safety
+    /// The pointer is valid for writes of a `T` and aligned for it.
+    pub unsafe fn write_volatile(self, move value: T) {
+        // SAFETY: the caller states a `T` fits at the pointer.
+        unsafe {
+            volatile_write<T>(self as UnsafeMutableRawPointer, value)
+        }
+    }
+
+    /// Hints that the value is read soon.
+    pub fn prefetch(self) {}
+
+    /// Hints that the value is written soon.
+    pub fn prefetch_write(self) {}
+}
+
+extend<T> Slice<T> {
+    /// Hints that the element at `offset`, if there is one, is read soon.
+    pub fn prefetch(self, offset: Int) {}
+}
+
+extend<T> MutSlice<T> {
+    /// Hints that the element at `offset`, if there is one, is written soon.
+    pub fn prefetch_write(self, offset: Int) {}
+
+    /// The elements before `at` and those from it.
+    pub fn split_at_mut(var self, at: Int) -> (MutSlice<T>, MutSlice<T>) {
+        if at < 0 || at > self.len() {
+            index_fault(at, self.len())
+        }
+        let rest = self.len() - at
+        let start = writable(slice_data(self[..]))
+        // SAFETY: the two ranges are disjoint and inside the borrowed slice.
+        unsafe {
+            let second = start.add(at)
+            (mut_slice_at(start, at), mut_slice_at(second, rest))
+        }
+    }
+
+    /// The elements in order, `size` at a time; the last chunk may be shorter.
+    pub fn chunks_mut(var self, size: Int) -> ChunksMut<T> {
+        if size <= 0 {
+            index_fault(size, self.len())
+        }
+        ChunksMut { items: self, size: size, at: 0 }
+    }
+
+    /// Exchanges the elements at `i` and `j`.
+    pub fn swap(var self, i: Int, j: Int) {
+        let first = self[i]
+        self[i] = self[j]
+        self[j] = first
+    }
+
+    /// Reverses the order of the elements.
+    pub fn reverse(var self) {
+        var low = 0
+        var high = self.len() - 1
+        while low < high {
+            self.swap(low, high)
+            low += 1
+            high -= 1
+        }
+    }
+
+    /// Moves the element at `mid` to the start, and those before it to the end.
+    pub fn rotate(var self, mid: Int) {
+        let len = self.len()
+        if mid < 0 || mid > len {
+            index_fault(mid, len)
+        }
+        var low = 0
+        var high = mid - 1
+        while low < high {
+            self.swap(low, high)
+            low += 1
+            high -= 1
+        }
+        low = mid
+        high = len - 1
+        while low < high {
+            self.swap(low, high)
+            low += 1
+            high -= 1
+        }
+        self.reverse()
+    }
+
+    /// Writes `value` to every element.
+    pub fn fill(var self, value: T) {
+        var i = 0
+        while i < self.len() {
+            self[i] = value
+            i += 1
+        }
+    }
+
+    /// Copies `source`, which has the length of this slice.
+    pub fn copy_from_slice(var self, source: Slice<T>) {
+        if source.len() != self.len() {
+            index_fault(source.len(), self.len())
+        }
+        var i = 0
+        while i < source.len() {
+            self[i] = source[i]
+            i += 1
+        }
+    }
+}
+
+/// The chunks of a slice, in order.
+@borrow
+pub struct ChunksMut<T> {
+    items: MutSlice<T>
+    size: Int
+    at: Int
+}
+
+extend<T> ChunksMut<T>: Iter {
+    type Item = MutSlice<T>
+
+    fn next(var self) -> MutSlice<T>? {
+        let left = self.items.len() - self.at
+        if left <= 0 {
+            return null
+        }
+        let count = if left < self.size { left } else { self.size }
+        let data = writable(slice_data(self.items[..]))
+        let from = self.at
+        self.at += count
+        // SAFETY: each chunk is inside the borrowed slice and is given once.
+        unsafe {
+            let start = data.add(from)
+            Some(mut_slice_at(start, count))
+        }
+    }
+}
+
+/// Writes zeroes over `buf` in writes that are never removed.
+pub fn zeroize_bytes(var buf: MutSlice<UInt8>) {
+    let count = buf.len()
+    let start = writable(slice_data(buf[..]))
+    var i = 0
+    while i < count {
+        // SAFETY: the byte is inside the borrowed slice.
+        unsafe {
+            volatile_store8(start.add(i) as UnsafeMutableRawPointer, 0)
+        }
+        i += 1
+    }
+}
+
+/// Writes zeroes over every byte of `v`, padding included.
+pub fn zeroize<T: FromBytes>(var v: T) {
+    let start = place<T>(var v)
+    var i = 0
+    while i < size<T>() as Int {
+        // SAFETY: the byte is inside the value, and any bytes are a `T`.
+        unsafe {
+            volatile_store8(start.add(i), 0)
+        }
+        i += 1
+    }
+}
+
+/// A value on a cache line of its own.
+pub struct CacheAligned<T> {
+    pub value: T
+}
+
+/// The room for one `T`, which may not be written.
+pub struct MaybeUninit<T: ?Copyable> {
+    value: T
+}
+
+extend<T: ?Copyable> MaybeUninit<T> {
+    /// A slot that nothing is written to.
+    pub fn uninit() -> MaybeUninit<T> {
+        // SAFETY: a slot states nothing about its bytes.
+        unsafe {
+            uninit<MaybeUninit<T>>()
+        }
+    }
+
+    /// Slots that nothing is written to.
+    pub fn array<const N: USize>() -> [MaybeUninit<T>; N] {
+        // SAFETY: a slot states nothing about its bytes.
+        unsafe {
+            uninit<[MaybeUninit<T>; N]>()
+        }
+    }
+
+    /// A slot that holds `value`.
+    pub fn new(move value: T) -> MaybeUninit<T> {
+        MaybeUninit { value: value }
+    }
+
+    /// Puts `value` in the slot; a value already there is not dropped.
+    pub fn write(var self, move value: T) {
+        self = MaybeUninit.new(value)
+    }
+
+    /// The value in the slot.
+    ///
+    /// # Safety
+    /// The slot was written, and its value is taken once.
+    pub unsafe fn assume_init(move self) -> T {
+        // SAFETY: the caller states the slot holds a `T`.
+        unsafe {
+            transmute<MaybeUninit<T>, T>(self)
+        }
+    }
+}
+
+/// Storage of a caller that is filled from the start, which it tracks.
+///
+/// Dropping it drops the elements written.
+@borrow
+@move_only
+pub struct InitBuf<T: ?Copyable> {
+    slots: MutSlice<MaybeUninit<T>>
+    count: Int
+}
+
+extend<T: ?Copyable> InitBuf<T>: Drop {
+    fn drop(var self) {
+        var i = 0
+        while i < self.count {
+            // SAFETY: the slots below `count` were written and are left.
+            unsafe {
+                drop<T>(self.slots[i].assume_init())
+            }
+            i += 1
+        }
+    }
+}
+
+extend<T: ?Copyable> InitBuf<T> {
+    pub fn from_uninit(var raw: MutSlice<MaybeUninit<T>>) -> InitBuf<T> {
+        InitBuf { slots: raw, count: 0 }
+    }
+
+    pub fn len(self) -> Int {
+        self.count
+    }
+
+    pub fn capacity(self) -> Int {
+        self.slots.len()
+    }
+
+    pub fn remaining(self) -> Int {
+        self.slots.len() - self.count
+    }
+
+    pub fn is_full(self) -> Bool {
+        self.count == self.slots.len()
+    }
+
+    /// Writes `value` to the next slot, or gives it back when there is none.
+    pub fn push(var self, move value: T) -> Result<Null, T> {
+        if self.count >= self.slots.len() {
+            return Err(value)
+        }
+        self.slots[self.count] = MaybeUninit.new(value)
+        self.count += 1
+        Ok(null)
+    }
+
+    /// Writes `make(0)`, `make(1)` and so on to at most `count` slots.
+    pub fn write_with(var self, count: Int, var make: fn(Int) -> T) -> Int {
+        var written = 0
+        while written < count && self.count < self.slots.len() {
+            self.slots[self.count] = MaybeUninit.new(make(written))
+            self.count += 1
+            written += 1
+        }
+        written
+    }
+
+    /// The slots that are not written.
+    pub fn unfilled_mut(var self) -> MutSlice<MaybeUninit<T>> {
+        self.slots[self.count..]
+    }
+
+    /// Counts the next `n` slots as written.
+    ///
+    /// # Safety
+    /// The next `n` slots were written.
+    pub unsafe fn advance(var self, n: Int) {
+        if n < 0 || n > self.slots.len() - self.count {
+            index_fault(n, self.slots.len() - self.count)
+        }
+        self.count += n
+    }
+}
+
+extend<T> InitBuf<T> {
+    /// Copies from `source` while there is room, and gives how many were copied.
+    pub fn extend_from_slice(var self, source: Slice<T>) -> Int {
+        var copied = 0
+        while copied < source.len() && self.count < self.slots.len() {
+            self.slots[self.count] = MaybeUninit.new(source[copied])
+            self.count += 1
+            copied += 1
+        }
+        copied
+    }
+
+    pub fn fill_remaining(var self, value: T) {
+        while self.count < self.slots.len() {
+            self.slots[self.count] = MaybeUninit.new(value)
+            self.count += 1
+        }
+    }
+
+    /// The elements written.
+    pub fn as_init(self) -> Slice<T> {
+        let data = typed<T>(slice_data(self.slots[..]) as UnsafeRawPointer)
+        // SAFETY: a slot is one `T`, and those below `count` were written.
+        unsafe {
+            slice_at(data as UnsafePointer<T>, self.count)
+        }
+    }
+
+    /// The elements written, to be changed.
+    pub fn as_init_mut(var self) -> MutSlice<T> {
+        let data = typed<T>(slice_data(self.slots[..]) as UnsafeRawPointer)
+        // SAFETY: a slot is one `T`, and those below `count` were written.
+        unsafe {
+            mut_slice_at(data, self.count)
+        }
+    }
+
+    /// The elements written, which are left in the storage.
+    pub fn into_init(move self) -> MutSlice<T> {
+        let data = typed<T>(slice_data(self.slots[..]) as UnsafeRawPointer)
+        // SAFETY: a slot is one `T`, and those below `count` were written.
+        unsafe {
+            mut_slice_at(data, self.count)
+        }
+    }
+}
+
+/// A fixed number of elements of plain data in memory of their own.
+@move_only
+pub struct Buffer<T: Pod> {
+    start: UnsafeMutablePointer<T>
+    count: Int
+}
+
+extend<T: Pod> Buffer<T> {
+    /// `n` elements, every byte of them zero.
+    pub fn new(n: Int) -> Buffer<T> {
+        let layout = match Layout.array<T>(n) {
+            Some(layout) => layout,
+            None => out_of_memory(),
+        }
+        // SAFETY: the block is owned by the buffer and freed with its layout.
+        unsafe {
+            let at = alloc_zeroed(layout)
+            Buffer { start: typed<T>(at as UnsafeRawPointer), count: n }
+        }
+    }
+
+    pub fn len(self) -> Int {
+        self.count
+    }
+
+    pub fn is_empty(self) -> Bool {
+        self.count == 0
+    }
+
+    pub fn as_slice(self) -> Slice<T> {
+        // SAFETY: the buffer holds `count` values while it is borrowed.
+        unsafe {
+            slice_at(self.start as UnsafePointer<T>, self.count)
+        }
+    }
+
+    pub fn as_mut_slice(var self) -> MutSlice<T> {
+        // SAFETY: the buffer holds `count` values while it is borrowed.
+        unsafe {
+            mut_slice_at(self.start, self.count)
+        }
+    }
+
+    /// The address and length, to give to foreign code.
+    pub fn as_buf_ptr(self) -> UnsafeBufferPointer<T> {
+        // SAFETY: the buffer owns `count` elements at `start`.
+        unsafe {
+            UnsafeBufferPointer.new(self.start as UnsafePointer<T>, self.count)
+        }
+    }
+}
+
+extend<T: Pod> Buffer<T>: Index<Int> {
+    type Output = T
+
+    fn index(self, i: Int) -> T {
+        self.as_slice()[i]
+    }
+}
+
+extend<T: Pod> Buffer<T>: IndexMut<Int> {
+    fn set(var self, i: Int, v: T) {
+        var items = self.as_mut_slice()
+        items[i] = v
+    }
+}
+
+extend<T: Pod> Buffer<T>: Clone {
+    fn clone(self) -> Buffer<T> {
+        var copy: Buffer<T> = Buffer.new(self.count)
+        var items = copy.as_mut_slice()
+        items.copy_from_slice(self.as_slice())
+        copy
+    }
+}
+
+extend<T: Pod> Buffer<T>: Drop {
+    fn drop(var self) {
+        // SAFETY: the block was made with this layout and nothing borrows it.
+        unsafe {
+            if let Some(layout) = Layout.array<T>(self.count) {
+                free(self.start as UnsafeMutableRawPointer, layout)
+            }
+        }
+    }
+}
+
+/// A place in device memory, read and written once for each call.
+@move_only
+pub struct Volatile<T: Pod> {
+    handle: UnsafeMutablePointer<T>
+}
+
+extend<T: Pod> Volatile<T> {
+    /// The place at `address`.
+    ///
+    /// # Safety
+    /// The address is not 0, is aligned for `T`, names memory that stays
+    /// valid while the handle is used, and nothing else reaches it.
+    pub unsafe fn at(address: USize) -> Volatile<T> {
+        // SAFETY: the caller states what the address names.
+        unsafe {
+            Volatile { handle: address as UnsafeMutablePointer<T> }
+        }
+    }
+
+    pub fn read(self) -> T {
+        // SAFETY: the maker of the handle stated the address holds a `T`.
+        unsafe {
+            self.handle.read_volatile()
+        }
+    }
+
+    pub fn write(var self, value: T) {
+        // SAFETY: the maker of the handle stated the address holds a `T`.
+        unsafe {
+            self.handle.write_volatile(value)
+        }
+    }
+
+    /// One read and one write; not atomic.
+    pub fn update(var self, var change: fn(T) -> T) {
+        self.write(change(self.read()))
+    }
+}
+
+/// The same address, to write through.
+fn writable<T: ?Copyable>(at: UnsafePointer<T>) -> UnsafeMutablePointer<T> {
+    // SAFETY: the two pointers are one address each.
+    unsafe {
+        transmute<UnsafePointer<T>, UnsafeMutablePointer<T>>(at)
+    }
+}
+
+/// How far `at` is past the last multiple of `align`, a power of two.
+fn misalignment(at: UnsafeRawPointer, align: USize) -> USize {
+    // The compiler writes this body.
+    sys.contract_violated()
+}
+
+/// States that `bytes` bytes at `at` hold nothing, which only compile time
+/// code tracks.
+fn forget_bytes(at: UnsafeMutableRawPointer, bytes: USize) {
     // The compiler writes this body.
     sys.contract_violated()
 }

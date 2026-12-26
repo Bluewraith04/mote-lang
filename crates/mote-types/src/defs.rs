@@ -29,6 +29,28 @@ impl Vis {
     }
 }
 
+/// The structs of `std.mem` that are one address each.
+const POINTERS: [(&str, Pointer); 4] = [
+    ("UnsafePointer", Pointer::new(false, false)),
+    ("UnsafeMutablePointer", Pointer::new(false, true)),
+    ("UnsafeRawPointer", Pointer::new(true, false)),
+    ("UnsafeMutableRawPointer", Pointer::new(true, true)),
+];
+
+/// What a thin pointer of `std.mem` allows.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Pointer {
+    /// It addresses bytes of no type.
+    pub raw: bool,
+    pub writes: bool,
+}
+
+impl Pointer {
+    const fn new(raw: bool, writes: bool) -> Pointer {
+        Pointer { raw, writes }
+    }
+}
+
 /// The functions of `std` that the compiler provides itself.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Builtin {
@@ -46,6 +68,8 @@ pub enum Builtin {
     ContractViolated,
     /// Faults after the caller wrote what went wrong to standard error.
     ReportedFault,
+    /// `std.sys.page_size`.
+    PageSize,
 }
 
 impl Builtin {
@@ -58,6 +82,7 @@ impl Builtin {
             Builtin::BrokenPipe => "std.sys.broken_pipe",
             Builtin::ContractViolated => "std.sys.contract_violated",
             Builtin::ReportedFault => "std.sys.reported_fault",
+            Builtin::PageSize => "std.sys.page_size",
         }
     }
 
@@ -71,13 +96,17 @@ impl Builtin {
                 ("bytes", Ty::Int(IntTy::U32)),
                 ("count", Ty::INT),
             ],
-            Builtin::BrokenPipe | Builtin::ContractViolated | Builtin::ReportedFault => &[],
+            Builtin::PageSize
+            | Builtin::BrokenPipe
+            | Builtin::ContractViolated
+            | Builtin::ReportedFault => &[],
         }
     }
 
     pub fn ret(self) -> Ty {
         match self {
             Builtin::Write | Builtin::ByteLength | Builtin::WritePacked => Ty::INT,
+            Builtin::PageSize => Ty::Int(IntTy::USize),
             Builtin::Exit
             | Builtin::BrokenPipe
             | Builtin::ContractViolated
@@ -314,6 +343,11 @@ impl DefMap {
 
     /// Whether something declared at `vis` in `from` is visible in `at`.
     pub fn visible(&self, vis: Vis, from: usize, at: usize) -> bool {
+        // What `@derive` writes is as private as the module of the type.
+        let from = match self.modules[from].parent {
+            Some(parent) if from >= self.generated_from => parent,
+            _ => from,
+        };
         vis > Vis::Private
             || std::iter::successors(Some(at), |&m| self.modules[m].parent).any(|m| m == from)
     }
@@ -340,8 +374,8 @@ impl DefMap {
     }
 
     /// The type whose layout a value of `ty` has: a slice is a length and an
-    /// address, as a `StrSlice` is, and a `MutRef` is one address, as a
-    /// `String` is.
+    /// address, as a `StrSlice` is, and a reference or a pointer is one
+    /// address, as a `String` is.
     pub fn represented(&self, ty: Ty) -> Ty {
         let Ty::Adt(def, _) = ty else {
             return ty;
@@ -349,11 +383,22 @@ impl DefMap {
         let def = Some(def);
         if def == self.std_item("list", "Slice") || def == self.std_item("list", "MutSlice") {
             Ty::StrSlice
-        } else if def == self.std_item("list", "MutRef") {
+        } else if def == self.std_item("list", "MutRef")
+            || def == self.std_item("list", "Ref")
+            || def.and_then(|d| self.pointer(d)).is_some()
+        {
             Ty::String
         } else {
             ty
         }
+    }
+
+    /// What `def` allows, if it is one of the four thin pointers of `std.mem`.
+    pub fn pointer(&self, def: DefId) -> Option<Pointer> {
+        POINTERS
+            .iter()
+            .find(|(name, _)| self.std_item("mem", name) == Some(def))
+            .map(|&(_, pointer)| pointer)
     }
 
     /// The element of a `Slice` or a `MutSlice`.
@@ -492,6 +537,7 @@ impl DefMap {
                     let builtin = match name.as_str() {
                         "write" => Builtin::Write,
                         "exit" => Builtin::Exit,
+                        "page_size" => Builtin::PageSize,
                         "byte_length" if !of_std => Builtin::ByteLength,
                         "write_packed" if !of_std => Builtin::WritePacked,
                         "broken_pipe" if !of_std => Builtin::BrokenPipe,

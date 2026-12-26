@@ -1,0 +1,33 @@
+TITLE
+    call to an unsafe function outside an unsafe block
+
+RULE
+    An `unsafe fn`, or a value of an `unsafe fn` type, is called inside an
+    `unsafe` block.
+
+WHY
+    The caller of an unsafe function upholds a contract that the compiler
+    cannot check.
+
+WRONG
+        unsafe fn trusted() {}
+
+        fn main() {
+            trusted()
+        }
+
+RIGHT
+        unsafe fn trusted() {}
+
+        fn main() {
+            // SAFETY: `trusted` asks for nothing.
+            unsafe {
+                trusted()
+            }
+        }
+
+FIXES
+    1. Wrap the call in `unsafe { }` and say why its contract holds.
+
+SEE ALSO
+    E4200

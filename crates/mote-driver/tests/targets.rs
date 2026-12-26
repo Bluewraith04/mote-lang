@@ -10,7 +10,8 @@ use support::{
 };
 
 /// Programs that start and end.
-const PROGRAMS: [&str; 41] = [
+const PROGRAMS: [&str; 42] = [
+    "unsafe_memory",
     "slices",
     "fault_slice",
     "fault_boundary",
@@ -79,6 +80,14 @@ fn slices_give_the_same_on_the_jit_the_executable_and_wasm() {
         "{}",
         jit.stderr
     );
+    assert_eq!(jit, native);
+    assert_eq!(jit, wasm);
+}
+
+#[test]
+fn raw_memory_gives_the_same_on_the_jit_the_executable_and_wasm() {
+    let (jit, native, wasm) = on_all("unsafe_memory");
+    assert_eq!(jit.stdout, "first\nsecond\nunsafe ok\n", "{}", jit.stderr);
     assert_eq!(jit, native);
     assert_eq!(jit, wasm);
 }

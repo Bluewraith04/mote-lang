@@ -11,7 +11,7 @@ use mote_base::{Code, Diag, Target, TargetSpec};
 use mote_db::{Cx, Participant, query};
 use mote_types::sig::{AdtSig, name_span};
 use mote_types::ty::{DefId, FloatTy, IntTy};
-use mote_types::{Ty, TyList, adt_instance, def_map};
+use mote_types::{DefMap, Ty, TyList, adt_instance, def_map};
 
 pub use layout::{Abi, Fields, Layout, Niche, Scalar, ScalarKind, Variant, Variants};
 
@@ -209,6 +209,26 @@ fn adt(cx: &Cx<'_>, def: DefId, args: TyList, target: Target) -> Option<Layout> 
     layout.map_err(|at| too_large(cx, def, &adt, at, spec)).ok()
 }
 
+/// What two structs of `std.mem` change in the layout of their one field.
+fn of_std(map: &DefMap, def: DefId, mut layout: Layout) -> Layout {
+    if map.std_item("mem", "MaybeUninit") == Some(def) {
+        // The bytes may be anything, so none of them marks a variant.
+        layout.niche = None;
+    } else if map.std_item("mem", "CacheAligned") == Some(def) {
+        let size = layout.size.next_multiple_of(CACHE_LINE.max(layout.align));
+        if size > layout.size {
+            layout.padding.push(layout.size..size);
+        }
+        layout.size = size;
+        layout.align = layout.align.max(CACHE_LINE);
+        layout.abi = Abi::Aggregate;
+    }
+    layout
+}
+
+/// The bytes of a cache line.
+const CACHE_LINE: u64 = 64;
+
 /// A layout that needs itself has none; whatever asked for it reports the cycle.
 fn layout_of_itself(_: &Cx<'_>, _: (Ty, Target), _: &[Participant]) -> Option<Arc<Layout>> {
     None
@@ -224,7 +244,8 @@ query! {
     {
         let (ty, target) = key;
         let layout = match def_map(cx, ()).represented(ty) {
-            Ty::Adt(def, args) => adt(cx, def, args, target),
+            Ty::Adt(def, args) => adt(cx, def, args, target)
+                .map(|layout| of_std(&def_map(cx, ()), def, layout)),
             ty => Some(primitive(ty, target.spec())),
         };
         layout.map(Arc::new)

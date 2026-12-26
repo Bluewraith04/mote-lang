@@ -143,6 +143,14 @@ fn a_generic_function_that_never_stops_instantiating_stops_the_run() {
 }
 
 #[test]
+fn a_use_of_raw_memory_that_the_layout_refuses_stops_the_run() {
+    refused("error_reinterpret", "E4206");
+    refused("error_volatile", "E4207");
+    refused("error_padding", "E4205");
+    refused("error_padded_marker", "E4205");
+}
+
+#[test]
 fn a_main_with_type_parameters_stops_the_run() {
     refused("error_generic_main", "E5101");
 }

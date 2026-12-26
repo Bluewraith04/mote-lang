@@ -1,0 +1,5 @@
+import std.mem
+
+fn main() {
+    let _ = mem.bitcast<UInt32, UInt64>(1)
+}

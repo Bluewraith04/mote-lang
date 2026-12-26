@@ -1,0 +1,16 @@
+import std.mem.InitBuf
+import std.mem.MaybeUninit
+
+@move_only
+struct Token {}
+
+extend Token: Drop {
+    fn drop(var self) {}
+}
+
+fn fill(var storage: MutSlice<MaybeUninit<Token>>) {
+    var buf: InitBuf<Token> = InitBuf.from_uninit(var storage)
+    let _ = buf.into_init() //~ E4209
+}
+
+fn main() {}

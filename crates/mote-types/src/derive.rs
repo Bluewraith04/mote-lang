@@ -28,7 +28,7 @@ use crate::ty::{DefId, DefKind, Ty, TyList};
 use crate::when::{self, attr_name};
 
 /// The traits that have a generator, with the module of `std` declaring them.
-pub(crate) const DERIVABLE: [(&str, &str); 8] = [
+pub(crate) const DERIVABLE: [(&str, &str); 14] = [
     ("Eq", "cmp"),
     ("Ord", "cmp"),
     ("TotalOrd", "cmp"),
@@ -37,19 +37,17 @@ pub(crate) const DERIVABLE: [(&str, &str); 8] = [
     ("Default", "clone"),
     ("Debug", "fmt"),
     ("Display", "fmt"),
+    ("FromBytes", "mem"),
+    ("IntoBytes", "mem"),
+    ("TryFromBytes", "mem"),
+    ("Unaligned", "mem"),
+    ("Pod", "mem"),
+    ("Flags", "mem"),
 ];
 
 /// The derivable traits of the language that this compiler has no generator
 /// for.
-pub(crate) const WITHOUT_GENERATOR: [&str; 7] = [
-    "Pod",
-    "FromBytes",
-    "IntoBytes",
-    "TryFromBytes",
-    "Unaligned",
-    "Flags",
-    "Arbitrary",
-];
+pub(crate) const WITHOUT_GENERATOR: [&str; 1] = ["Arbitrary"];
 
 /// One trait that `@derive` gives a struct or enum.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -580,6 +578,13 @@ pub(crate) fn check_fields(cx: &Cx<'_>) {
         let Some(&(_, module)) = DERIVABLE.iter().find(|(n, _)| *n == derived.trait_name) else {
             continue;
         };
+        // The fields of a layout marker are checked with its blocks.
+        if map
+            .std_item(module, derived.trait_name)
+            .is_some_and(|t| crate::markers::Marker::of(&map, t).is_some())
+        {
+            continue;
+        }
         let Some(trait_) = map.std_item(module, derived.trait_name) else {
             continue;
         };

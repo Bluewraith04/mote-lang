@@ -25,6 +25,10 @@ use crate::runtime::FaultSite;
 pub(crate) struct Imports {
     pub sys_write: FuncId,
     pub sys_exit: FuncId,
+    pub page_map: FuncId,
+    pub page_unmap: FuncId,
+    pub page_decommit: FuncId,
+    pub page_commit: FuncId,
     pub fault: FuncId,
     pub int128_divrem: FuncId,
 }
@@ -91,6 +95,12 @@ pub(crate) fn intrinsic_symbol(intrinsic: Intrinsic) -> &'static str {
     match intrinsic {
         Intrinsic::SysWrite => "mote_sys_write",
         Intrinsic::SysExit => "mote_sys_exit",
+        Intrinsic::PageMap => "mote_page_map",
+        Intrinsic::PageUnmap => "mote_page_unmap",
+        Intrinsic::PageDecommit => "mote_page_decommit",
+        Intrinsic::PageCommit => "mote_page_commit",
+        Intrinsic::PtrDistance => mote_base::ice!("`ptr_distance` has no runtime function"),
+        _ => mote_base::ice!("a volatile access has no runtime function"),
     }
 }
 
@@ -126,6 +136,8 @@ struct Translator<'a, 'b, M: Module> {
     slots: Vec<Option<ir::StackSlot>>,
     refs: BTreeMap<FuncId, ir::FuncRef>,
 }
+/// The alignment of the stack, which a slot cannot ask for more than.
+const STACK_ALIGN: u64 = 16;
 
 impl<M: Module> Translator<'_, '_, M> {
     fn run(mut self) {
@@ -220,8 +232,12 @@ impl<M: Module> Translator<'_, '_, M> {
             return s;
         }
         let info = self.f.slots[slot.index()];
-        let align_shift = info.align.max(1).trailing_zeros() as u8;
-        let size = u32::try_from(info.size).unwrap_or_else(|_| ice!("a slot is too large"));
+        // A slot is as aligned as the stack; a larger alignment is found inside
+        // a slot with room for it.
+        let align = info.align.clamp(1, STACK_ALIGN);
+        let align_shift = align.trailing_zeros() as u8;
+        let size = info.size + info.align.saturating_sub(STACK_ALIGN);
+        let size = u32::try_from(size).unwrap_or_else(|_| ice!("a slot is too large"));
         let s = self.b.create_sized_stack_slot(StackSlotData::new(
             StackSlotKind::ExplicitSlot,
             size,
@@ -348,8 +364,14 @@ impl<M: Module> Translator<'_, '_, M> {
                 self.b.ins().store(flags, value, ptr, 0);
             }
             Op::Slot(slot) => {
+                let align = self.f.slots[slot.index()].align;
                 let slot = self.slot(*slot);
-                let v = self.b.ins().stack_addr(self.pointer, slot, 0);
+                let mut v = self.b.ins().stack_addr(self.pointer, slot, 0);
+                if align > STACK_ALIGN {
+                    let mask = -(align as i64);
+                    let up = self.b.ins().iadd_imm_s(v, (align - 1) as i64);
+                    v = self.b.ins().band_imm_s(up, mask);
+                }
                 self.set(results[0], v);
             }
             Op::PtrAdd { ptr, offset, .. } => {
@@ -382,12 +404,65 @@ impl<M: Module> Translator<'_, '_, M> {
                     MemFlagsData::new().with_notrap(),
                 );
             }
+            Op::Call {
+                callee: Callee::Intrinsic(Intrinsic::MarkUninit),
+                ..
+            } => {}
+            Op::Call {
+                callee: Callee::Intrinsic(Intrinsic::Misalignment),
+                args,
+            } => {
+                let (at, align) = (self.value(args[0]), self.value(args[1]));
+                let mut at = at;
+                if self.pointer != types::I64 {
+                    at = self.b.ins().uextend(types::I64, at);
+                }
+                let mask = self.b.ins().iadd_imm_s(align, -1);
+                let past = self.b.ins().band(at, mask);
+                self.set(results[0], past);
+            }
+            Op::Call {
+                callee: Callee::Intrinsic(Intrinsic::PtrDistance),
+                args,
+            } => {
+                let (from, to) = (self.value(args[0]), self.value(args[1]));
+                let mut bytes = self.b.ins().isub(to, from);
+                if self.pointer != types::I64 {
+                    bytes = self.b.ins().sextend(types::I64, bytes);
+                }
+                self.set(results[0], bytes);
+            }
+            Op::Call {
+                callee: Callee::Intrinsic(access),
+                args,
+            } if access.volatile().is_some() => {
+                let at = self.value(args[0]);
+                let flags = MemFlagsData::new().with_notrap();
+                match access.volatile() {
+                    Some((ty, false)) => {
+                        let ty = clif_type(ty, self.pointer);
+                        let value = self.b.ins().atomic_load(ty, flags, at);
+                        self.set(results[0], value);
+                    }
+                    _ => {
+                        let value = self.value(args[1]);
+                        self.b.ins().atomic_store(flags, value, at);
+                    }
+                }
+            }
             Op::Call { callee, args } => {
                 let args: Vec<Value> = args.iter().map(|&a| self.value(a)).collect();
                 let target = match callee {
                     Callee::Direct(callee) => Some(self.env.functions[&callee.name]),
                     Callee::Intrinsic(Intrinsic::SysWrite) => Some(self.env.imports.sys_write),
                     Callee::Intrinsic(Intrinsic::SysExit) => Some(self.env.imports.sys_exit),
+                    Callee::Intrinsic(Intrinsic::PageMap) => Some(self.env.imports.page_map),
+                    Callee::Intrinsic(Intrinsic::PageUnmap) => Some(self.env.imports.page_unmap),
+                    Callee::Intrinsic(Intrinsic::PageDecommit) => {
+                        Some(self.env.imports.page_decommit)
+                    }
+                    Callee::Intrinsic(Intrinsic::PageCommit) => Some(self.env.imports.page_commit),
+                    Callee::Intrinsic(_) => mote_base::ice!("an intrinsic written in place"),
                     Callee::Indirect(_) => None,
                 };
                 let call = match target {

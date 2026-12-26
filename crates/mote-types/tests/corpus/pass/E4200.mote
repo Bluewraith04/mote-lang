@@ -1,0 +1,12 @@
+import std.mem.UnsafePointer
+
+fn read(p: UnsafePointer<Int>) -> Int {
+    // SAFETY: the caller gives a pointer to an Int.
+    unsafe {
+        p.read()
+    }
+}
+
+fn main() {
+    let _ = read
+}

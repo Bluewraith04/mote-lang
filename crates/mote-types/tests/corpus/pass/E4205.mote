@@ -1,0 +1,26 @@
+import std.mem.Pod
+import std.mem.TryFromBytes
+
+struct Named {
+    on: Bool
+}
+
+unsafe extend Named: TryFromBytes {}
+
+@derive(Pod)
+struct Pair {
+    a: UInt32
+    b: [UInt16; 2]
+}
+
+struct Wrapped<T> {
+    value: T
+}
+
+unsafe extend<T: Pod> Wrapped<T>: Pod {}
+
+fn pod<T: Pod>(value: T) {}
+
+fn main() {
+    pod(Wrapped { value: Pair { a: 1, b: [2, 3] } })
+}

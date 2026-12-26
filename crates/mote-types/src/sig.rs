@@ -40,6 +40,8 @@ pub struct FnSig {
     pub ret: Ty,
     /// The parameters named by `@borrows_from`, counting the receiver first.
     pub borrows_from: Option<Vec<u32>>,
+    /// Whether it is declared `unsafe fn`.
+    pub is_unsafe: bool,
 }
 
 impl FnSig {
@@ -326,7 +328,8 @@ fn private_in_public(map: &DefMap, level: Vis, ty: Ty, span: Span, diags: &mut V
     let Some(data) = map.def(def) else {
         return;
     };
-    if data.vis < level {
+    // `(A, B)` and `[T; N]` are written without their names.
+    if data.vis < level && !map.is_tuple(def) && map.array_def() != Some(def) {
         diags.push(error(
             Code::E1035,
             span,
@@ -404,6 +407,7 @@ fn constant_signature(
         params: Vec::new(),
         ret,
         borrows_from: None,
+        is_unsafe: false,
     })
 }
 
@@ -528,6 +532,7 @@ fn function(scope: &mut TypeScope<'_, '_>, data: &DefData, f: &ast::FnItem) -> F
         params,
         ret,
         borrows_from,
+        is_unsafe: f.unsafe_token().is_some(),
     }
 }
 

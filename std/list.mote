@@ -120,6 +120,25 @@ extend<T> MutSlice<T>: Index<Int> {
     }
 }
 
+/// The place of one value, to be read.
+@borrow
+pub struct Ref<T: ?Copyable> {
+    handle: USize
+}
+
+/// A `Ref` or a `MutRef`: a place that is read.
+pub trait Referring {
+    type Item
+}
+
+extend<T> Ref<T>: Referring {
+    type Item = T
+}
+
+extend<T> MutRef<T>: Referring {
+    type Item = T
+}
+
 /// The place of one element, to be read and written.
 @borrow
 @move_only
@@ -182,7 +201,7 @@ extend<T> Slice<T>: IntoIter {
 }
 
 /// Writes that `index` is outside `length` elements, before the fault.
-fn index_fault(index: Int, length: Int) {
+pub(pkg) fn index_fault(index: Int, length: Int) {
     var out = stderr()
     let _ = out.write("fault: index out of bounds: index ")
     let _ = Display.fmt(index, var out)

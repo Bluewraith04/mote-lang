@@ -1,0 +1,10 @@
+import std.mem.IntoBytes
+
+struct Gap {
+    a: UInt8
+    b: UInt32
+}
+
+unsafe extend Gap: IntoBytes {}
+
+fn main() {}

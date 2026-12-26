@@ -1,0 +1,85 @@
+//! The calls to the operating system for memory.
+
+import pkg.mem.UnsafeMutableRawPointer
+import pkg.sys
+
+/// `size` bytes of new zeroed pages, aligned to `align`, or `null`.
+///
+/// # Safety
+/// `size` is not 0 and `align` is at most the size of a page.
+pub(pkg) unsafe fn map(size: USize, align: USize) -> UnsafeMutableRawPointer? {
+    // SAFETY: the caller states the size and the alignment, which pages have.
+    unsafe {
+        let at = page_map(size)
+        if is_null(at) {
+            null
+        } else {
+            at
+        }
+    }
+}
+
+/// Gives back what `map` gave.
+///
+/// # Safety
+/// `at` is what `map` gave for `size` bytes and is not used again.
+pub(pkg) unsafe fn unmap(at: UnsafeMutableRawPointer, size: USize) {
+    // SAFETY: the caller states the mapping.
+    unsafe {
+        page_unmap(at, size)
+    }
+}
+
+/// Frees the memory of pages and keeps their addresses.
+///
+/// # Safety
+/// `size` bytes at `at` are pages of a mapping whose contents are not used.
+pub(pkg) unsafe fn decommit(at: UnsafeMutableRawPointer, size: USize) {
+    // SAFETY: the caller states the pages.
+    unsafe {
+        page_decommit(at, size)
+    }
+}
+
+/// Makes decommitted pages usable; `false` when there is no memory.
+///
+/// # Safety
+/// `size` bytes at `at` are pages of a mapping.
+pub(pkg) unsafe fn commit(at: UnsafeMutableRawPointer, size: USize) -> Bool {
+    // SAFETY: the caller states the pages.
+    unsafe {
+        page_commit(at, size)
+    }
+}
+
+/// The bytes of a page.
+pub(pkg) fn page_size() -> USize {
+    // The compiler writes this body.
+    sys.contract_violated()
+}
+
+/// New zeroed pages, or the address 0.
+unsafe fn page_map(size: USize) -> UnsafeMutableRawPointer {
+    // The compiler writes this body.
+    sys.contract_violated()
+}
+
+fn is_null(at: UnsafeMutableRawPointer) -> Bool {
+    // The compiler writes this body.
+    sys.contract_violated()
+}
+
+unsafe fn page_unmap(at: UnsafeMutableRawPointer, size: USize) {
+    // The compiler writes this body.
+    sys.contract_violated()
+}
+
+unsafe fn page_decommit(at: UnsafeMutableRawPointer, size: USize) {
+    // The compiler writes this body.
+    sys.contract_violated()
+}
+
+unsafe fn page_commit(at: UnsafeMutableRawPointer, size: USize) -> Bool {
+    // The compiler writes this body.
+    sys.contract_violated()
+}

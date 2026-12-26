@@ -1,0 +1,8 @@
+import std.mem.UnsafeRawPointer
+
+fn main() {
+    // SAFETY: nothing is read.
+    unsafe {
+        let _ = 0 as UnsafeRawPointer //~ E4204
+    }
+}

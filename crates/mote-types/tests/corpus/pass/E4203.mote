@@ -1,0 +1,7 @@
+unsafe trait Plain {}
+
+struct Id(Int)
+
+unsafe extend Id: Plain {}
+
+fn main() {}

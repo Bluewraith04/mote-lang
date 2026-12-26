@@ -8,9 +8,10 @@ use super::index::Lifted;
 use super::slice::Seq;
 use super::{Checker, Site};
 use crate::body::{BinaryOp, ExprId, ExprKind, Literal, UnaryOp};
+use crate::defs::Pointer;
 use crate::infer::VarKind;
 use crate::lang::Lang;
-use crate::ty::{DefKind, Ty};
+use crate::ty::{DefKind, IntTy, Ty};
 
 /// The kind of value an operator looks at.
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -419,6 +420,9 @@ impl Checker<'_, '_> {
                 }
                 _ => self.place(base),
             },
+            ExprKind::Deref(reference) if self.is_read_reference(self.ty_of(reference)) => {
+                Place::ReadOnly
+            }
             // A `MutRef` names a place that may change.
             ExprKind::Deref(reference) => {
                 self.place(reference);
@@ -546,16 +550,88 @@ impl Checker<'_, '_> {
         self.push(Ty::Null, span, ExprKind::Assign { op, place, value })
     }
 
+    /// What `ty` allows, if it is a thin pointer.
+    fn pointer_of(&self, ty: Ty) -> Option<Pointer> {
+        match self.table.resolve(ty) {
+            Ty::Adt(def, _) => self.map.pointer(def),
+            _ => None,
+        }
+    }
+
+    /// Checks a cast to or from a thin pointer, and says whether it is one.
+    fn pointer_cast(&mut self, operand: ExprId, source: Ty, target: Ty, span: Span) -> bool {
+        let address = Ty::Int(IntTy::USize);
+        let allowed = match (self.pointer_of(source), self.pointer_of(target)) {
+            (Some(_), None) => self.table.resolve(target) == address,
+            (None, Some(_)) if self.table.resolve(source) == address => {
+                self.unsafe_operation(Code::E4200, span, "making a pointer from an address");
+                if matches!(
+                    self.body.expr(operand).kind,
+                    ExprKind::Literal(Literal::Int(0))
+                ) {
+                    self.report(
+                        Code::E4204,
+                        span,
+                        "a pointer is never null",
+                        "No pointer holds the address 0.",
+                        "use `Option` of the pointer type and `null`",
+                    );
+                }
+                true
+            }
+            (Some(from), Some(to)) if !from.raw || to.raw => {
+                if to.writes && !from.writes {
+                    self.unsafe_operation(
+                        Code::E4200,
+                        span,
+                        "a cast that adds permission to write",
+                    );
+                }
+                true
+            }
+            _ => false,
+        };
+        if !allowed {
+            let (a, b) = (self.name_of_ty(source), self.name_of_ty(target));
+            self.report(
+                Code::E2006,
+                span,
+                format!("cannot cast `{a}` to `{b}`"),
+                "A pointer converts to another pointer and to and from `USize`. Typed pointers \
+                 come from bytes by `bind_memory`.",
+                "cast through `USize` or call `bind_memory`",
+            );
+        }
+        allowed
+    }
+
     pub(super) fn cast(&mut self, cast: &ast::CastExpr, span: Span) -> ExprId {
         let (Some(operand), Some(written)) = (cast.expr(), cast.ty()) else {
             return self.poison(span);
         };
-        let operand = self.expr(&operand, None);
         let target = self.lower_type(&written);
         let target = self.table.zonk(target);
+        // A literal cast to a pointer is an address.
+        let expected = self.pointer_of(target).map(|_| Ty::Int(IntTy::USize));
+        let operand = self.expr(&operand, expected);
         let source = self.ty_of(operand);
+        if let Some(address) = expected
+            && matches!(self.table.resolve(source), Ty::Var(_))
+        {
+            self.table.unify(address, source);
+        }
         let source = self.table.zonk(source);
         let (from, to) = (self.class(source), self.class(target));
+        if source != target
+            && from != Class::Unknown
+            && to != Class::Unknown
+            && (self.pointer_of(source).is_some() || self.pointer_of(target).is_some())
+        {
+            if !self.pointer_cast(operand, source, target, span) {
+                return self.poison(span);
+            }
+            return self.push(target, span, ExprKind::Cast(operand));
+        }
         let allowed = source == target
             || from == Class::Unknown
             || to == Class::Unknown

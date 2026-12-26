@@ -1,0 +1,40 @@
+TITLE
+    layout marker on a type that does not meet its rule
+
+RULE
+    A type has a layout marker only when its bytes are what the marker says:
+    every field has the marker, the type is copied, and a type whose bytes are
+    read has no padding.
+
+WHY
+    A marker lets safe code read bytes as values and values as bytes.
+
+WRONG
+        import std.mem.FromBytes
+
+        struct Flag {
+            on: Bool
+        }
+
+        unsafe extend Flag: FromBytes {}
+
+        fn main() {}
+
+RIGHT
+        import std.mem.TryFromBytes
+
+        struct Flag {
+            on: Bool
+        }
+
+        unsafe extend Flag: TryFromBytes {}
+
+        fn main() {}
+
+FIXES
+    1. Change the field, or give its type the marker.
+    2. Order the fields, or add some, so that there is no padding.
+    3. Leave the block empty: the compiler writes what is in it.
+
+SEE ALSO
+    E4206

@@ -18,7 +18,7 @@ use mote_ir::lower::{START, lower_start};
 use mote_ir::mono::{MonoSet, mono_set, note_instantiations};
 use mote_ir::ownership::InsertOwnership;
 use mote_ir::pass::run_pipeline;
-use mote_ir::queries::{ir_of_instance, owned_ir};
+use mote_ir::queries::{LayoutMarkers, ir_of_instance, owned_ir};
 use mote_ir::text::{parse_module, print_module};
 use mote_ir::{Loc, Module};
 use mote_legalize::legalize;
@@ -342,14 +342,18 @@ fn lower(cx: &Cx<'_>, s: &Settings<'_>) -> (Rendered, Option<Module>) {
     }
     let map = def_map(cx, ());
     let instances = mono_set(cx, ());
-    let roots: Vec<Root> = std::iter::once(Root::new::<MonoSet>(()))
-        .chain(
-            instances
-                .0
-                .iter()
-                .map(|&instance| Root::new::<LegalizedIr>((instance, s.target))),
-        )
-        .collect();
+    let roots: Vec<Root> = [
+        Root::new::<MonoSet>(()),
+        Root::new::<LayoutMarkers>(s.target),
+    ]
+    .into_iter()
+    .chain(
+        instances
+            .0
+            .iter()
+            .map(|&instance| Root::new::<LegalizedIr>((instance, s.target))),
+    )
+    .collect();
     let mut lowered = cx.all_diagnostics(&roots, s.lint_levels(), s.deny_warnings);
     note_instantiations(cx, &mut lowered);
     let report = merge(checked, lowered);

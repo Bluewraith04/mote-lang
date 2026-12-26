@@ -14,6 +14,7 @@ use crate::defs::DefMap;
 use crate::generics::generics_of;
 use crate::infer::{InferTable, VarKind};
 use crate::lang::Lang;
+use crate::markers::Marker;
 use crate::traits::{Predicate, assoc_info, conformance, head, impls_of, predicates_of};
 use crate::ty::ConstType;
 use crate::ty::{DefId, Ty, TyList};
@@ -217,6 +218,12 @@ impl<'a, 'db> Solver<'a, 'db> {
     /// A trait the compiler gives to a scalar type.
     fn built_in(&mut self, table: &mut InferTable, goal: &Predicate) -> Option<Source> {
         let map = crate::defs::def_map(self.cx, ());
+        if let Some(marker) = Marker::of(&map, goal.trait_) {
+            let of = table.resolve(goal.self_ty());
+            return self
+                .implied(table, &map, marker, of)
+                .then_some(Source::BuiltIn(of));
+        }
         let lang = map.lang_of(goal.trait_)?;
         let of = table.resolve(goal.self_ty());
         if matches!(lang, Lang::Call | Lang::CallMut | Lang::CallOnce) {
@@ -241,6 +248,27 @@ impl<'a, 'db> Solver<'a, 'db> {
             }
         }
         Some(Source::BuiltIn(of))
+    }
+
+    /// Whether another marker gives `marker` to `of`: `Pod` is `FromBytes`
+    /// with `IntoBytes`, and `FromBytes` gives `TryFromBytes`.
+    fn implied(&mut self, table: &mut InferTable, map: &DefMap, marker: Marker, of: Ty) -> bool {
+        let mut proved = |marker: Marker| {
+            marker
+                .goal(map, of)
+                .and_then(|goal| self.prove(table, &goal).ok())
+        };
+        match marker {
+            Marker::Pod => {
+                proved(Marker::FromBytes).is_some() && proved(Marker::IntoBytes).is_some()
+            }
+            // A block that gives `Pod` gives both.
+            Marker::FromBytes | Marker::IntoBytes => {
+                matches!(proved(Marker::Pod), Some(Source::Conformance(..)))
+            }
+            Marker::TryFromBytes => proved(Marker::FromBytes).is_some(),
+            Marker::Unaligned => false,
+        }
     }
 
     /// The bounds in scope that could be the goal, each once.

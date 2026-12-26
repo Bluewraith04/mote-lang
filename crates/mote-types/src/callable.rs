@@ -17,20 +17,24 @@ pub const MAX_PARAMS: usize = 32;
 const MUTATES: u64 = 1 << 32;
 const INDEX_AT: u32 = 33;
 
-/// The conventions of the parameters of a function type, two bits each.
+/// The bit of a shape that makes a function type `unsafe`.
+pub const UNSAFE: u64 = 1 << 63;
+
+/// The conventions of the parameters of a function type, a base 3 digit each,
+/// which leaves the top bit for [`UNSAFE`].
 pub fn shape(conventions: impl IntoIterator<Item = Convention>) -> u64 {
     conventions
         .into_iter()
         .take(MAX_PARAMS)
-        .enumerate()
-        .fold(0, |shape, (at, convention)| {
-            shape | (convention as u64) << (2 * at)
+        .zip(std::iter::successors(Some(1u64), |place| Some(place * 3)))
+        .fold(0, |shape, (convention, place)| {
+            shape + convention as u64 * place
         })
 }
 
 /// The convention of the parameter at `at`.
 pub fn convention(shape: u64, at: usize) -> Convention {
-    match (shape >> (2 * at)) & 3 {
+    match (shape & !UNSAFE) / 3u64.pow(at as u32) % 3 {
         1 => Convention::Var,
         2 => Convention::Move,
         _ => Convention::Read,
@@ -38,12 +42,14 @@ pub fn convention(shape: u64, at: usize) -> Convention {
 }
 
 /// Whether a function of shape `given` meets a bound of shape `wanted`. One
-/// that only reads a parameter also serves where the parameter is moved in.
+/// that only reads a parameter also serves where the parameter is moved in,
+/// and an `unsafe` one serves only an `unsafe` bound.
 pub fn accepts(wanted: u64, given: u64) -> bool {
-    (0..MAX_PARAMS).all(|at| {
-        let (wanted, given) = (convention(wanted, at), convention(given, at));
-        wanted == given || (wanted == Convention::Move && given == Convention::Read)
-    })
+    (given & UNSAFE == 0 || wanted & UNSAFE != 0)
+        && (0..MAX_PARAMS).all(|at| {
+            let (wanted, given) = (convention(wanted, at), convention(given, at));
+            wanted == given || (wanted == Convention::Move && given == Convention::Read)
+        })
 }
 
 /// The type `fn(params) -> ret`.

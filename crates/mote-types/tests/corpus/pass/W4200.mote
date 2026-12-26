@@ -1,0 +1,8 @@
+unsafe fn trusted() {}
+
+fn main() {
+    // SAFETY: `trusted` asks for nothing.
+    unsafe {
+        trusted()
+    }
+}
