@@ -544,6 +544,8 @@ fn borrows_from(
         .filter_map(ast::Attr::cast)
         .find(|a| crate::when::attr_name(a) == "borrows_from")?;
     let mut found = Vec::new();
+    // A list with an unknown name narrows nothing.
+    let mut known = true;
     for arg in attr.args() {
         let name = arg.syntax().text().to_string();
         let name = name.trim();
@@ -553,6 +555,7 @@ fn borrows_from(
         } else if let Some(at) = params.iter().position(|p| p.name.as_str() == name) {
             found.push(first + at as u32);
         } else {
+            known = false;
             scope.diags.push(error(
                 Code::E4050,
                 node_span(scope.file, arg.syntax()),
@@ -562,7 +565,7 @@ fn borrows_from(
             ));
         }
     }
-    Some(found)
+    known.then_some(found)
 }
 
 fn convention(var: bool, moved: bool) -> Convention {

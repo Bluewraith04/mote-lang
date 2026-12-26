@@ -693,7 +693,15 @@ impl Checker<'_, '_> {
             pat
         });
         self.walking = walking;
-        if let Some(token) = var
+        // A `var` of one name is part of the pattern.
+        let written = var.clone().or_else(|| {
+            expr.pat()?.syntax().descendants().find_map(|node| {
+                node.children_with_tokens()
+                    .filter_map(SyntaxElement::into_token)
+                    .find(|t| t.kind() == SyntaxKind::KW_VAR)
+            })
+        });
+        if let Some(token) = written
             && aliased == self.aliased
             && !matches!(item, Ty::Error | Ty::Never)
         {
