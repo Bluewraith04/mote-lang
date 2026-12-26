@@ -65,7 +65,7 @@ impl Flow<'_> {
         let data = self.body.local(local);
         self.diags.push(
             error(
-                Code::E2040,
+                Code::E4014,
                 self.body.expr(at).span,
                 format!("`{}` may have no value here", data.name),
                 "A binding is assigned on every path before it is read.",
@@ -131,6 +131,15 @@ impl Flow<'_> {
             ExprKind::Len(base) => self.expr(*base),
             ExprKind::Comptime { value, .. } => self.expr(*value),
             ExprKind::Const(_) | ExprKind::Intrinsic { .. } => {}
+            ExprKind::With { bindings, body } => {
+                for binding in bindings {
+                    self.expr(binding.init);
+                }
+                self.expr(*body);
+                for binding in bindings {
+                    self.expr(binding.close);
+                }
+            }
             ExprKind::Closure { index } => self.closure(id, *index),
             ExprKind::CallValue { callee, args, .. } => {
                 self.expr(*callee);

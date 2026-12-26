@@ -1,6 +1,6 @@
 //! Fixed arrays, `[T; N]`.
 
-struct Array<T, const N: USize>
+struct Array<T: ?Copyable, const N: USize>
 
 /// The elements of an array, in order.
 pub struct ArrayIter<T, const N: USize> {

@@ -1,0 +1,36 @@
+TITLE
+    `var` binding never written through (unused-var-borrow)
+
+RULE
+    A `var` binding of `match var`, `if var` or `while var` is written through.
+    A name that starts with `_` is exempt.
+
+WHY
+    `var` says that the matched value changes here.
+
+WRONG
+        fn main() {
+            var value = Some(1)
+            match var value {
+                Some(var inner) => {
+                    let seen = inner
+                }
+                None => {}
+            }
+        }
+
+RIGHT
+        fn main() {
+            var value = Some(1)
+            match var value {
+                Some(var inner) => inner += 1,
+                None => {}
+            }
+        }
+
+FIXES
+    1. Remove `var`.
+    2. Change the value through the binding.
+
+SEE ALSO
+    E4002

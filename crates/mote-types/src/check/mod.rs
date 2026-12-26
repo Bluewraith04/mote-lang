@@ -37,7 +37,7 @@ use crate::report::{error, node_span, warning};
 use crate::sig::{Convention, FnSig, item_signature};
 use crate::traits::{Predicate, elaborate, predicates_of};
 use crate::ty::{DefId, Ty, TyList};
-use crate::{callable, escape, exhaustive, flow};
+use crate::{borrow, callable, escape, exhaustive, flow};
 
 /// The deepest type arguments a message writes out.
 const NAMED_DEPTH: u32 = 6;
@@ -534,6 +534,7 @@ impl Checker<'_, '_> {
             ty,
             mutable,
             deferred: false,
+            scoped: false,
             span,
         });
         self.body.locals.len() as u32 - 1
@@ -795,6 +796,8 @@ impl Checker<'_, '_> {
         if clean && (self.instance.is_some() || !body.dependent) {
             flow::check(&body, &mut self.diags);
             escape::check(self.cx, self.map, &self.lent, &body, &mut self.diags);
+            let params = &self.generics.params;
+            borrow::check(self.cx, self.map, self.def, params, &body, &mut self.diags);
         }
         body.params.shrink_to_fit();
         self.used.sort_unstable();

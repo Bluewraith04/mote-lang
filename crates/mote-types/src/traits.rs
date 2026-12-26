@@ -14,7 +14,7 @@ use crate::defs::{DefData, DefMap, Entity, PathError, def_map};
 use crate::generics::{generics_of, item_around};
 use crate::lang::Lang;
 use crate::lower::TypeScope;
-use crate::report::{error, node_span, unsupported};
+use crate::report::{error, first_token, node_span, unsupported};
 use crate::sig::{declaration, emit_all};
 use crate::ty::{DefId, DefKind, Ty, TyList};
 
@@ -133,6 +133,27 @@ pub(crate) fn written_bounds(file: FileId, node: &SyntaxNode) -> WrittenBounds {
         }
     }
     (bounds, callables)
+}
+
+/// The parameters that `node` bounds by `?Copyable`.
+pub(crate) fn moved_parameters(file: FileId, node: &SyntaxNode) -> Vec<Symbol> {
+    let (bounds, _) = written_bounds(file, node);
+    let moved = |(subject, bound): (Subject, ast::Bound)| {
+        let asks = first_token(bound.syntax()).is_some_and(|t| t.text() == "?");
+        let name = bound.ty()?.segments().last();
+        let name = name.and_then(|s| segment_name(file, &s))?;
+        if !asks || name.as_str() != "Copyable" {
+            return None;
+        }
+        match subject {
+            Subject::Param(name) => Some(name),
+            Subject::Written(ast::Type::PathType(path)) => {
+                path.segments().last().and_then(|s| segment_name(file, &s))
+            }
+            Subject::Written(_) => None,
+        }
+    };
+    bounds.into_iter().filter_map(moved).collect()
 }
 
 /// The nodes whose bounds are in scope in a definition: the block or trait

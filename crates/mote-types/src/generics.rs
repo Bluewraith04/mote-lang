@@ -24,6 +24,8 @@ pub struct GenericParam {
     pub default: Option<Written>,
     /// The type of a const parameter.
     pub constant: Option<Ty>,
+    /// Declared `?Copyable`, so its values are moved.
+    pub maybe_copy: bool,
 }
 
 /// A default of a type parameter.
@@ -72,6 +74,7 @@ impl StableHash for Generics {
             param.name.stable_hash(hasher);
             param.default.stable_hash(hasher);
             param.constant.stable_hash(hasher);
+            hasher.write_u32(u32::from(param.maybe_copy));
         }
         hasher.write_u64(self.inherited as u64);
         hasher.write_u64(self.outer as u64);
@@ -173,6 +176,7 @@ impl<'db> Site<'_, 'db> {
                 name,
                 default,
                 constant: None,
+                maybe_copy: false,
             });
         }
     }
@@ -220,6 +224,7 @@ impl<'db> Site<'_, 'db> {
             name,
             default,
             constant: Some(ty),
+            maybe_copy: false,
         });
     }
 
@@ -512,6 +517,8 @@ fn self_param() -> GenericParam {
         name: mote_base::intern("Self"),
         default: None,
         constant: None,
+        // A body that a trait provides may run at a type that is moved.
+        maybe_copy: true,
     }
 }
 
@@ -628,6 +635,12 @@ fn compute(cx: &Cx<'_>, def: DefId) -> Generics {
             }
         }
         DefKind::Module | DefKind::AssocType | DefKind::Const | DefKind::Closure => {}
+    }
+    for (_, node) in crate::traits::scopes_of(cx, &map, def) {
+        for name in crate::traits::moved_parameters(file, &node) {
+            let declared = params.iter_mut().filter(|p| p.name == name);
+            declared.for_each(|p| p.maybe_copy = true);
+        }
     }
     if matches!(data.kind, DefKind::Struct | DefKind::Enum) {
         let args: Vec<Ty> = (0..params.len() as u32).map(Ty::Param).collect();

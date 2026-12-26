@@ -1,5 +1,5 @@
 TITLE
-    use of a possibly unassigned variable
+    use of possibly uninitialized place
 
 RULE
     A binding is assigned on every path before it is read.

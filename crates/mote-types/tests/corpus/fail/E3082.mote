@@ -1,0 +1,9 @@
+struct File {
+    id: Int
+}
+
+extend File: Drop { //~ E3082
+    fn drop(var self) {}
+}
+
+fn main() {}

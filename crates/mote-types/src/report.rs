@@ -164,3 +164,14 @@ pub(crate) fn attribute(file: FileId, attr: &Attr) -> Diag {
         )
     }
 }
+
+/// E3010: a moved type where the parameter `param` is copied.
+pub(crate) fn refusal(param: mote_base::Symbol, moved: &str, span: Span) -> Diag {
+    error(
+        Code::E3010,
+        span,
+        format!("`{moved}` is moved, and `{param}` takes a type that is copied"),
+        "A type parameter is `Copyable` unless it is bounded by `?Copyable`.",
+        "bound the parameter by `?Copyable` or use a type that is copied",
+    )
+}

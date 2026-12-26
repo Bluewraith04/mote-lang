@@ -37,7 +37,7 @@ fn codes(files: &[(String, String)]) -> Vec<String> {
 
 /// The codes this crate reports have the prefixes of names, types and traits.
 fn is_ours(code: &str) -> bool {
-    ["E1", "E2", "E3", "W1", "W2", "W3", "E8775"]
+    ["E1", "E2", "E3", "E4", "W1", "W2", "W3", "E8775"]
         .iter()
         .any(|prefix| code.starts_with(prefix))
 }

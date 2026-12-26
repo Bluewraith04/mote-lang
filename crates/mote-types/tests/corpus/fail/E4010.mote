@@ -1,0 +1,30 @@
+@move_only
+struct File {
+    id: Int
+}
+
+fn close(move file: File) {}
+
+fn twice() {
+    let file = File { id: 1 }
+    close(move file)
+    let id = file.id //~ E4010
+}
+
+fn one_path(flag: Bool) {
+    let file = File { id: 1 }
+    if flag {
+        close(move file)
+    }
+    let other = file //~ E4010
+}
+
+fn marked() {
+    let count = 1
+    consume(move count)
+    let seen = count //~ E4010
+}
+
+fn consume(move count: Int) {}
+
+fn main() {}

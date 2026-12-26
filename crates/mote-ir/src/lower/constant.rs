@@ -277,6 +277,7 @@ impl Lowerer<'_, '_> {
                 id,
                 cont: next,
                 exit,
+                mark: self.mark(),
             });
             if self.lower_expr(copy).is_ok() {
                 self.b.br(next, &[]);

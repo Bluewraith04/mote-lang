@@ -1,0 +1,43 @@
+TITLE
+    "with" binding does not implement Close
+
+RULE
+    What `with` binds implements `Close`.
+
+WHY
+    `with` calls `close` where its block is left.
+
+WRONG
+        struct Door {
+            id: Int
+        }
+
+        fn main() {
+            let door = Door { id: 1 }
+            with held = door {
+                let id = held.id
+            }
+        }
+
+RIGHT
+        struct Door {
+            id: Int
+        }
+
+        extend Door: Close {
+            fn close(var self) {}
+        }
+
+        fn main() {
+            let door = Door { id: 1 }
+            with held = door {
+                let id = held.id
+            }
+        }
+
+FIXES
+    1. Implement `Close` for the type.
+    2. Bind the value with `let`.
+
+SEE ALSO
+    E4011

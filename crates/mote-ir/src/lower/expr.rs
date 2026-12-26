@@ -8,6 +8,7 @@ use mote_types::body::{
 };
 use mote_types::{Ty, adt_instance};
 
+use super::drop::Mark;
 use super::ops::Class;
 use super::{Diverged, LoopCtx, Lowered, Lowerer, Storage, Val};
 use crate::interp::string_object;
@@ -39,6 +40,7 @@ impl Lowerer<'_, '_> {
             self.b.emit(Op::Unreachable, &[], None);
             return Err(Diverged);
         }
+        self.made(id, value);
         Ok(value)
     }
 
@@ -153,16 +155,20 @@ impl Lowerer<'_, '_> {
                 body,
             } => self.for_expr(*loop_id, *pat, *start, *end, *inclusive, *body),
             ExprKind::Break { target, value } => {
-                let value = match value {
-                    Some(value) => self.lower_expr(*value)?,
+                let value = match *value {
+                    Some(given) => {
+                        let value = self.lower_expr(given)?;
+                        self.take(given);
+                        value
+                    }
                     None => None,
                 };
-                let Some(exit) = self
+                let Some((exit, mark)) = self
                     .loops
                     .iter()
                     .rev()
                     .find(|l| l.id == *target)
-                    .map(|l| l.exit)
+                    .map(|l| (l.exit, l.mark))
                 else {
                     mote_base::ice!("a break outside its loop");
                 };
@@ -171,19 +177,23 @@ impl Lowerer<'_, '_> {
                 } else {
                     value.into_iter().collect()
                 };
+                self.drop_temps(mark.temps);
+                self.clean_scopes(mark.scopes);
                 self.b.br(exit, &args);
                 Err(Diverged)
             }
             ExprKind::Continue { target } => {
-                let Some(cont) = self
+                let Some((cont, mark)) = self
                     .loops
                     .iter()
                     .rev()
                     .find(|l| l.id == *target)
-                    .map(|l| l.cont)
+                    .map(|l| (l.cont, l.mark))
                 else {
                     mote_base::ice!("a continue outside its loop");
                 };
+                self.drop_temps(mark.temps);
+                self.clean_scopes(mark.scopes);
                 self.b.br(cont, &[]);
                 Err(Diverged)
             }
@@ -206,11 +216,18 @@ impl Lowerer<'_, '_> {
                 self.b.br(block, &[]);
                 Err(Diverged)
             }
+            ExprKind::With { bindings, body } => self.with_expr(bindings, *body),
             ExprKind::Return(value) => {
                 let value = match value {
-                    Some(value) => self.lower_expr(*value)?,
+                    Some(returned) => {
+                        let value = self.lower_expr(*returned)?;
+                        self.take(*returned);
+                        value
+                    }
                     None => None,
                 };
+                self.drop_temps(0);
+                self.clean_scopes(0);
                 self.b.emit(Op::Ret(value.into_iter().collect()), &[], None);
                 Err(Diverged)
             }
@@ -372,10 +389,15 @@ impl Lowerer<'_, '_> {
             let base_value = self.lower_expr(base)?;
             for (index, slot) in values.iter_mut().enumerate() {
                 if slot.is_none() {
+                    // The rest of the base drops with its statement.
+                    self.skip_part(base, vec![index as u32]);
                     let field_ty = sig.variants[variant as usize].fields[index].ty;
                     *slot = Some(self.field_of(base_value, 0, index as u32, field_ty));
                 }
             }
+        }
+        for &(_, expr) in fields {
+            self.take(expr);
         }
         // A literal without a base takes the defaults of the fields it omits.
         for (index, slot) in values.iter_mut().enumerate() {
@@ -537,6 +559,7 @@ impl Lowerer<'_, '_> {
                 lhs,
                 rhs,
             } => {
+                let mark = self.mark();
                 let ty = self.ty_of(*lhs);
                 let a = self.lower_expr(*lhs)?;
                 let b = self.lower_expr(*rhs)?;
@@ -544,14 +567,19 @@ impl Lowerer<'_, '_> {
                     mote_base::ice!("a comparison of values without bytes");
                 };
                 let cond = self.compare(*op, a, b, ty);
+                self.drop_temps(mark.temps);
+                self.end_temps(mark.temps);
                 self.b.cond_br(cond, yes, no);
             }
             _ => {
+                let mark = self.mark();
                 let Some(value) = self.lower_expr(id)? else {
                     mote_base::ice!("a condition without a value");
                 };
                 let zero = self.b.iconst(Type::I8, 0);
                 let cond = self.b.icmp(IntPred::Ne, value, zero);
+                self.drop_temps(mark.temps);
+                self.end_temps(mark.temps);
                 self.b.cond_br(cond, yes, no);
             }
         }
@@ -568,7 +596,7 @@ impl Lowerer<'_, '_> {
         }
     }
 
-    fn read_local(&mut self, local: LocalId) -> Val {
+    pub(super) fn read_local(&mut self, local: LocalId) -> Val {
         let ty = self.body.typed.local(local).ty;
         match self.locals[local as usize] {
             Storage::Zst => None,
@@ -663,7 +691,7 @@ impl Lowerer<'_, '_> {
         }
     }
 
-    fn write_place(&mut self, place: &Place, value: Val) {
+    pub(super) fn write_place(&mut self, place: &Place, value: Val) {
         match place {
             Place::Zst => {}
             Place::Mem { addr, ty } => {
@@ -743,8 +771,13 @@ impl Lowerer<'_, '_> {
         let place_ty = self.ty_of(place);
         let target = self.lower_place(place)?;
         let Some(op) = op else {
-            let value = self.lower_expr(value)?;
-            self.write_place(&target, value);
+            let stored = self.lower_expr(value)?;
+            self.take(value);
+            if self.droppable(place_ty) {
+                self.replace_dropping(place, &target, stored);
+            } else {
+                self.write_place(&target, stored);
+            }
             return Ok(());
         };
         let current = self.read_place(&target);
@@ -757,10 +790,45 @@ impl Lowerer<'_, '_> {
         Ok(())
     }
 
+    /// Stores the new value, then drops the one that was there.
+    fn replace_dropping(&mut self, place: ExprId, target: &Place, value: Val) {
+        let ty = self.ty_of(place);
+        let old = match target {
+            Place::Mem { addr, .. } => self.load_from(*addr, ty).map(|old| {
+                let slot = self.new_slot(ty);
+                self.store_to(slot, ty, old);
+                slot
+            }),
+            _ => None,
+        };
+        self.write_place(target, value);
+        let part = self.moved_part_of(place);
+        match &part {
+            Some((local, path)) => {
+                self.drop_part(old, ty, Some(*local), &mut path.clone(), &[]);
+                self.set_flag(*local, path, true);
+            }
+            None => self.drop_at(old, ty, None, &[]),
+        }
+    }
+
     // Control flow ----------------------------------------------------------
 
     fn block(&mut self, stmts: &[Stmt], tail: Option<ExprId>) -> Lowered {
+        let mark = self.mark();
+        self.open_scope();
+        let result = self.statements(stmts, tail);
+        if result.is_ok() {
+            self.close_scope();
+        }
+        self.end_scopes(mark);
+        self.end_temps(mark.temps);
+        result
+    }
+
+    fn statements(&mut self, stmts: &[Stmt], tail: Option<ExprId>) -> Lowered {
         for stmt in stmts {
+            let mark = self.mark();
             match stmt {
                 Stmt::Expr(expr) => {
                     self.lower_expr(*expr)?;
@@ -771,11 +839,18 @@ impl Lowerer<'_, '_> {
                     otherwise,
                 } => self.let_stmt(*pat, *init, *otherwise)?,
             }
+            self.drop_temps(mark.temps);
+            self.end_temps(mark.temps);
         }
-        match tail {
-            Some(tail) => self.lower_expr(tail),
-            None => Ok(None),
-        }
+        let Some(tail) = tail else {
+            return Ok(None);
+        };
+        let mark = self.mark();
+        let value = self.lower_expr(tail)?;
+        self.take(tail);
+        self.drop_temps(mark.temps);
+        self.end_temps(mark.temps);
+        Ok(value)
     }
 
     fn let_stmt(
@@ -784,7 +859,14 @@ impl Lowerer<'_, '_> {
         init: Option<ExprId>,
         otherwise: Option<ExprId>,
     ) -> Result<(), Diverged> {
+        let plain = match self.body.typed.pat(pat).kind {
+            mote_types::body::PatKind::Binding { local, sub: None } => Some(local),
+            _ => None,
+        };
         let Some(init) = init else {
+            if let Some(local) = plain {
+                self.own(local, false);
+            }
             return Ok(());
         };
         let value = self.lower_expr(init)?;
@@ -811,16 +893,28 @@ impl Lowerer<'_, '_> {
                 self.b.switch_to(matched);
             }
         }
+        if let Some(local) = plain {
+            self.take(init);
+            self.own(local, true);
+        } else {
+            self.own_bindings(pat, Some((init, value)));
+        }
         Ok(())
     }
 
     /// Goes on in the current block when every condition holds and to `fail`
-    /// when one does not.
-    fn conditions(&mut self, conditions: &[Condition], fail: BlockId) -> Result<(), Diverged> {
+    /// when one does not. `mark` says where the scopes stood before them.
+    fn conditions(
+        &mut self,
+        conditions: &[Condition],
+        fail: BlockId,
+        mark: Mark,
+    ) -> Result<(), Diverged> {
         for condition in conditions {
             match condition {
                 Condition::Test(expr) => {
                     let next = self.b.create_block();
+                    let fail = self.leaving(mark, fail);
                     self.branch(*expr, next, fail)?;
                     self.b.seal(next);
                     self.b.switch_to(next);
@@ -830,8 +924,10 @@ impl Lowerer<'_, '_> {
                     value,
                     in_place,
                 } => {
-                    let (value, at) = self.scrutinee(*value, *in_place)?;
-                    self.test_at(*pat, value, at, fail);
+                    let (held, at) = self.scrutinee(*value, *in_place)?;
+                    let fail = self.leaving(mark, fail);
+                    self.test_at(*pat, held, at, fail);
+                    self.own_bindings(*pat, Some((*value, held)));
                 }
             }
         }
@@ -867,6 +963,22 @@ impl Lowerer<'_, '_> {
         Ok(param)
     }
 
+    /// The value of a branch, after the scopes and temporaries since `mark`
+    /// are cleaned.
+    fn branch_value(&mut self, id: ExprId, mark: Mark) -> Lowered {
+        let value = self.lower_expr(id)?;
+        self.take(id);
+        self.clean_from(mark);
+        Ok(value)
+    }
+
+    fn clean_from(&mut self, mark: Mark) {
+        while self.mark().scopes > mark.scopes {
+            self.close_scope();
+        }
+        self.drop_temps(mark.temps);
+    }
+
     fn if_expr(
         &mut self,
         id: ExprId,
@@ -876,25 +988,32 @@ impl Lowerer<'_, '_> {
     ) -> Lowered {
         if let Some(positive) = self.typed().typed.mode_test(conditions) {
             let taken = positive == self.refs.is_some();
-            return match if taken { Some(then) } else { otherwise } {
-                Some(branch) => self.lower_expr(branch),
-                None => Ok(None),
+            let Some(branch) = (if taken { Some(then) } else { otherwise }) else {
+                return Ok(None);
             };
+            let value = self.lower_expr(branch)?;
+            self.take(branch);
+            return Ok(value);
         }
         let ty = self.ty_of(id);
         let (join, param) = self.join_block(ty);
         let else_block = self.b.create_block();
-        if self.conditions(conditions, else_block).is_ok() {
-            let value = self.lower_expr(then);
+        let mark = self.mark();
+        self.open_scope();
+        if self.conditions(conditions, else_block, mark).is_ok() {
+            let value = self.branch_value(then, mark);
             self.jump_to_join(join, value);
         }
+        self.end_scopes(mark);
+        self.end_temps(mark.temps);
         self.b.seal(else_block);
         if self.b.has_preds(else_block) {
             self.b.switch_to(else_block);
             let value = match otherwise {
-                Some(otherwise) => self.lower_expr(otherwise),
+                Some(otherwise) => self.branch_value(otherwise, mark),
                 None => Ok(None),
             };
+            self.end_temps(mark.temps);
             self.jump_to_join(join, value);
         }
         self.finish_join(join, param)
@@ -921,8 +1040,10 @@ impl Lowerer<'_, '_> {
         arms: &[mote_types::body::Arm],
     ) -> Lowered {
         let ty = self.ty_of(id);
+        let outer = self.mark();
         let (value, at) = self.scrutinee(scrutinee, in_place)?;
         let (join, param) = self.join_block(ty);
+        let mark = self.mark();
         for arm in arms {
             let next = self.b.create_block();
             self.test_at(arm.pat, value, at, next);
@@ -936,7 +1057,19 @@ impl Lowerer<'_, '_> {
                 }
             }
             if live {
-                let result = self.lower_expr(arm.body);
+                // Each arm takes of the matched value what it binds.
+                let held = self.save_temps(outer.temps);
+                self.open_scope();
+                self.own_bindings(arm.pat, Some((scrutinee, value)));
+                let result = self.lower_expr(arm.body).inspect(|_| {
+                    self.take(arm.body);
+                    while self.mark().scopes > mark.scopes {
+                        self.close_scope();
+                    }
+                    self.drop_temps(outer.temps);
+                });
+                self.end_scopes(mark);
+                self.restore_temps(outer.temps, held);
                 self.jump_to_join(join, result);
             }
             self.b.seal(next);
@@ -944,10 +1077,12 @@ impl Lowerer<'_, '_> {
             if !self.b.has_preds(next) {
                 // No pattern after this one can be reached.
                 self.b.emit(Op::Unreachable, &[], None);
+                self.end_temps(outer.temps);
                 return self.finish_join(join, param);
             }
         }
         self.b.emit(Op::Unreachable, &[], None);
+        self.end_temps(outer.temps);
         self.finish_join(join, param)
     }
 
@@ -957,15 +1092,19 @@ impl Lowerer<'_, '_> {
         let (exit, param) = self.join_block(ty);
         self.b.br(header, &[]);
         self.b.switch_to(header);
+        let mark = self.mark();
         self.loops.push(LoopCtx {
             id: loop_id,
             cont: header,
             exit,
+            mark,
         });
         let result = self.lower_expr(body);
         if result.is_ok() {
+            self.drop_temps(mark.temps);
             self.b.br(header, &[]);
         }
+        self.end_temps(mark.temps);
         self.loops.pop();
         self.b.seal(header);
         self.finish_join(exit, param)
@@ -976,17 +1115,23 @@ impl Lowerer<'_, '_> {
         let exit = self.b.create_block();
         self.b.br(header, &[]);
         self.b.switch_to(header);
-        if self.conditions(conditions, exit).is_ok() {
+        let mark = self.mark();
+        self.open_scope();
+        if self.conditions(conditions, exit, mark).is_ok() {
             self.loops.push(LoopCtx {
                 id: loop_id,
                 cont: header,
                 exit,
+                mark,
             });
             if self.lower_expr(body).is_ok() {
+                self.clean_from(mark);
                 self.b.br(header, &[]);
             }
             self.loops.pop();
         }
+        self.end_scopes(mark);
+        self.end_temps(mark.temps);
         self.b.seal(header);
         self.finish_join(exit, None)
     }
@@ -1000,25 +1145,42 @@ impl Lowerer<'_, '_> {
         some: PatId,
         body: ExprId,
     ) -> Lowered {
+        let outer = self.mark();
+        self.open_scope();
         let walked = self.lower_expr(init)?;
+        self.take(init);
         self.write_local(iter, walked);
+        self.own(iter, true);
         let header = self.b.create_block();
         let exit = self.b.create_block();
         self.b.br(header, &[]);
         self.b.switch_to(header);
+        let mark = self.mark();
         let value = self.lower_expr(next)?;
-        self.test_pat(some, value, exit);
+        let fail = self.leaving(mark, exit);
+        self.test_pat(some, value, fail);
+        self.open_scope();
+        self.own_bindings(some, Some((next, value)));
         self.loops.push(LoopCtx {
             id: loop_id,
             cont: header,
             exit,
+            mark,
         });
         if self.lower_expr(body).is_ok() {
+            self.clean_from(mark);
             self.b.br(header, &[]);
         }
         self.loops.pop();
+        self.end_scopes(mark);
+        self.end_temps(mark.temps);
         self.b.seal(header);
-        self.finish_join(exit, None)
+        let done = self.finish_join(exit, None);
+        if done.is_ok() {
+            self.close_scope();
+        }
+        self.end_scopes(outer);
+        done
     }
 
     fn for_expr(
@@ -1060,6 +1222,7 @@ impl Lowerer<'_, '_> {
             id: loop_id,
             cont: step,
             exit,
+            mark: self.mark(),
         });
         if self.lower_expr(body).is_ok() {
             self.b.br(step, &[]);

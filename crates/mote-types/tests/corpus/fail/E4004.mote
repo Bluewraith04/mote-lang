@@ -1,0 +1,7 @@
+fn main() {
+    let read = {
+        let base = 1
+        (|| base + 1) //~ E4004
+    }
+    let seen = read()
+}

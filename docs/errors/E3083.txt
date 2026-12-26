@@ -1,0 +1,47 @@
+TITLE
+    explicit call of drop
+
+RULE
+    `drop` is called where a value's owner lets go of it, and nowhere else.
+
+WHY
+    A call by hand would leave the value to be dropped again.
+
+WRONG
+        @move_only
+        struct File {
+            id: Int
+        }
+
+        extend File: Drop {
+            fn drop(var self) {}
+        }
+
+        fn main() {
+            var file = File { id: 1 }
+            file.drop()
+        }
+
+RIGHT
+        import std.mem
+
+        @move_only
+        struct File {
+            id: Int
+        }
+
+        extend File: Drop {
+            fn drop(var self) {}
+        }
+
+        fn main() {
+            let file = File { id: 1 }
+            mem.drop(move file)
+        }
+
+FIXES
+    1. Drop the value early with `mem.drop(move value)`.
+    2. Remove the call.
+
+SEE ALSO
+    E3082

@@ -1,0 +1,41 @@
+fn joined(flag: Bool) {
+    var base = 1
+    let read = || base + 1
+    if flag {
+        base = 2 //~ E4003
+    }
+    let seen = read()
+}
+
+fn looped() {
+    var base = 1
+    let read = || base + 1
+    var turn = 0
+    while turn < 2 {
+        let seen = read()
+        base += 1 //~ E4003
+        turn += 1
+    }
+}
+
+fn change(var at: Int) {
+    at += 1
+}
+
+fn borrowed() {
+    var base = 1
+    let read = || base + 1
+    change(var base) //~ E4003
+    let seen = read()
+}
+
+fn consume(move at: Int) {}
+
+fn moved() {
+    let base = 1
+    let read = || base + 1
+    consume(move base) //~ E4003
+    let seen = read()
+}
+
+fn main() {}

@@ -1,0 +1,30 @@
+TITLE
+    place modified or moved while borrowed
+
+RULE
+    A borrowed place stays as it is up to the borrow's last use.
+
+WHY
+    The borrow would see the place change under it.
+
+WRONG
+        fn main() {
+            var base = 1
+            let read = || base + 1
+            base = 2
+            let seen = read()
+        }
+
+RIGHT
+        fn main() {
+            var base = 1
+            let read = || base + 1
+            let seen = read()
+            base = 2
+        }
+
+FIXES
+    1. Change the place after the last use of the borrow.
+
+SEE ALSO
+    E4002

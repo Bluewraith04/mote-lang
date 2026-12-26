@@ -1,0 +1,49 @@
+TITLE
+    value moved in a previous loop iteration
+
+RULE
+    A loop that moves a value gives it a new one before the next turn.
+
+WHY
+    The next turn would move a value that is gone.
+
+WRONG
+        @move_only
+        struct File {
+            id: Int
+        }
+
+        fn close(move file: File) {}
+
+        fn main() {
+            let file = File { id: 1 }
+            var turn = 0
+            while turn < 2 {
+                close(move file)
+                turn += 1
+            }
+        }
+
+RIGHT
+        @move_only
+        struct File {
+            id: Int
+        }
+
+        fn close(move file: File) {}
+
+        fn main() {
+            var turn = 0
+            while turn < 2 {
+                let file = File { id: turn }
+                close(move file)
+                turn += 1
+            }
+        }
+
+FIXES
+    1. Declare the value inside the loop.
+    2. Move it after the loop.
+
+SEE ALSO
+    E4010

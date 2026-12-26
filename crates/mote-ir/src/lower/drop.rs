@@ -1,0 +1,948 @@
+//! Drops and `close` calls. A local drops where its scope is left, and a value
+//! that nothing has taken drops at the end of its statement.
+
+use mote_base::{FxHashMap, FxHashSet, intern};
+use mote_db::Cx;
+use mote_types::body::{ExprId, ExprKind, LocalId, PatId, PatKind, TypedBody, WithBinding};
+use mote_types::borrow::Ownership;
+use mote_types::copy::{implements_drop, needs_drop};
+use mote_types::lang::Lang;
+use mote_types::sig::SigKind;
+use mote_types::traits::{Predicate, implementation};
+use mote_types::ty::IntTy;
+use mote_types::{DefMap, Ty, TyList, adt_instance, item_signature, normalize_concrete, resolve};
+
+use super::{Lowered, Lowerer, Ref, Storage, Val, concrete, instance_name};
+use crate::ir::{BinOp, BlockId, Callee, CalleeRef, IntPred, Op, Type, ValueId};
+use crate::mono::Instance;
+
+/// The fields that lead to a part of a value.
+type Path = Vec<u32>;
+
+/// What runs when a scope is left.
+#[derive(Clone)]
+enum Cleanup {
+    Local(LocalId),
+    /// A part of a matched value that no binding took, and the flag that says
+    /// whether it is there.
+    Part(ValueId, Ty, Option<ValueId>),
+    /// The `close` call of a `with` binding.
+    Close(ExprId),
+}
+
+/// An owned value that nothing has taken.
+#[derive(Clone)]
+pub(super) struct Temp {
+    expr: ExprId,
+    slot: Option<ValueId>,
+    ty: Ty,
+    /// The parts that something else took.
+    skip: Vec<Path>,
+}
+
+#[derive(Default)]
+pub(crate) struct Drops {
+    facts: Ownership,
+    scopes: Vec<Vec<Cleanup>>,
+    temps: Vec<Temp>,
+    /// Whether a local, or the part of it at a path, still has its value.
+    flags: FxHashMap<(LocalId, Path), ValueId>,
+    /// The parts that are moved somewhere, of each local.
+    parts: FxHashMap<LocalId, Vec<Path>>,
+    /// Which alternative of an `|` pattern matched.
+    matched: FxHashMap<PatId, ValueId>,
+}
+
+/// Where the scopes and temporaries stand, to come back to.
+#[derive(Clone, Copy)]
+pub(crate) struct Mark {
+    pub(crate) scopes: usize,
+    pub(crate) temps: usize,
+}
+
+/// The `drop` method that `ty` has of its own.
+fn drop_method(cx: &Cx<'_>, map: &DefMap, ty: Ty) -> Option<Instance> {
+    if !implements_drop(cx, map, ty) {
+        return None;
+    }
+    let drop = map.lang_item(Lang::Drop)?;
+    let (block, args) = resolve(cx, &Predicate::new(drop, &[ty]))?;
+    let method = implementation(map, block, intern("drop"))?;
+    Some((method, TyList::new(&args)))
+}
+
+/// The types of the values that a value of `ty` holds.
+fn held(cx: &Cx<'_>, map: &DefMap, ty: Ty) -> Vec<Ty> {
+    let Ty::Adt(def, args) = ty else {
+        return Vec::new();
+    };
+    if map.array_def() == Some(def) {
+        return args.as_slice().first().copied().into_iter().collect();
+    }
+    let Some(sig) = adt_instance(cx, (def, args)) else {
+        return Vec::new();
+    };
+    let fields = sig.variants.iter().flat_map(|v| &v.fields);
+    fields.map(|f| normalize_concrete(cx, f.ty)).collect()
+}
+
+/// The `drop` methods that dropping a value of `ty` calls.
+pub(crate) fn drop_methods(
+    cx: &Cx<'_>,
+    map: &DefMap,
+    ty: Ty,
+    seen: &mut FxHashSet<Ty>,
+    found: &mut Vec<Instance>,
+) {
+    if !seen.insert(ty) || !needs_drop(cx, map, ty) {
+        return;
+    }
+    found.extend(drop_method(cx, map, ty));
+    for inner in held(cx, map, ty) {
+        mote_base::stack_guard(|| drop_methods(cx, map, inner, seen, found));
+    }
+}
+
+/// Whether the body has anything to run where a scope is left.
+fn cleans(cx: &Cx<'_>, map: &DefMap, body: &TypedBody) -> bool {
+    let mut seen = FxHashSet::default();
+    let types = body.exprs.iter().map(|e| e.ty);
+    let types = types.chain(body.locals.iter().map(|l| l.ty));
+    let mut types = types.filter(|&ty| seen.insert(ty));
+    types.any(|ty| needs_drop(cx, map, ty))
+        || body
+            .exprs
+            .iter()
+            .any(|e| matches!(e.kind, ExprKind::With { .. }))
+}
+
+/// The local and fields of a place that is moved out of.
+fn moved_part(body: &TypedBody, expr: ExprId) -> Option<(LocalId, Path)> {
+    match body.expr(expr).kind {
+        ExprKind::Local(local) => Some((local, Vec::new())),
+        ExprKind::Field { base, field } => {
+            let (local, mut path) = moved_part(body, base)?;
+            path.push(field);
+            Some((local, path))
+        }
+        _ => None,
+    }
+}
+
+impl Lowerer<'_, '_> {
+    /// Finds what the body drops and moves, if it drops anything.
+    pub(super) fn prepare_drops(&mut self) {
+        let typed = self.typed();
+        if !cleans(self.cx, &self.map, &typed.typed) {
+            return;
+        }
+        let def = self.body_instance.0;
+        let mut ignored = Vec::new();
+        let params = &mote_types::generics_of(self.cx, def).params;
+        let facts =
+            mote_types::borrow::check(self.cx, &self.map, def, params, &typed.typed, &mut ignored);
+        let mut parts: FxHashMap<LocalId, Vec<Path>> = FxHashMap::default();
+        #[allow(clippy::disallowed_methods)] // sorted below
+        let mut moved: Vec<ExprId> = facts.moves.iter().copied().collect();
+        moved.sort_unstable();
+        let moved = moved
+            .into_iter()
+            .filter_map(|e| moved_part(&typed.typed, e));
+        let taken = typed.typed.exprs.iter().filter_map(|e| match &e.kind {
+            ExprKind::Match {
+                scrutinee, arms, ..
+            } if arms.iter().any(|a| facts.taking.contains(&a.pat)) => {
+                moved_part(&typed.typed, *scrutinee)
+            }
+            _ => None,
+        });
+        for (local, path) in moved.chain(taken) {
+            let found = parts.entry(local).or_default();
+            if !path.is_empty() && !found.contains(&path) {
+                found.push(path);
+            }
+        }
+        self.drops = Some(Box::new(Drops {
+            facts,
+            scopes: vec![Vec::new()],
+            parts,
+            matched: FxHashMap::default(),
+            ..Drops::default()
+        }));
+    }
+
+    pub(crate) fn droppable(&mut self, ty: Ty) -> bool {
+        self.drops.is_some() && needs_drop(self.cx, &self.map, ty)
+    }
+
+    pub(super) fn mark(&self) -> Mark {
+        match &self.drops {
+            Some(drops) => Mark {
+                scopes: drops.scopes.len(),
+                temps: drops.temps.len(),
+            },
+            None => Mark {
+                scopes: 0,
+                temps: 0,
+            },
+        }
+    }
+
+    pub(super) fn open_scope(&mut self) {
+        if let Some(drops) = &mut self.drops {
+            drops.scopes.push(Vec::new());
+        }
+    }
+
+    /// Leaves the innermost scope, running its cleanup if control gets here.
+    pub(super) fn close_scope(&mut self) {
+        let depth = self.mark().scopes;
+        if depth == 0 {
+            return;
+        }
+        self.clean_scopes(depth - 1);
+        if let Some(drops) = &mut self.drops {
+            drops.scopes.pop();
+        }
+    }
+
+    /// Runs the cleanup of the scopes from `depth` on, the innermost first.
+    pub(super) fn clean_scopes(&mut self, depth: usize) {
+        let Some(drops) = &self.drops else {
+            return;
+        };
+        let due: Vec<Cleanup> = drops.scopes[depth..]
+            .iter()
+            .rev()
+            .flat_map(|s| s.iter().rev().cloned())
+            .collect();
+        for cleanup in due {
+            if self.b.current().is_none() {
+                return;
+            }
+            match cleanup {
+                Cleanup::Local(local) => self.drop_local(local),
+                Cleanup::Part(address, ty, flag) => {
+                    let done = flag.map(|flag| self.only_if(flag, Type::I8, 0, IntPred::Ne));
+                    self.drop_at(Some(address), ty, None, &[]);
+                    self.join(done);
+                }
+                Cleanup::Close(call) => {
+                    // A call of a `close` that returns cannot diverge.
+                    let _ = self.lower_expr(call);
+                }
+            }
+        }
+    }
+
+    /// Runs the drops of the temporaries from `from` on, the last first.
+    pub(super) fn drop_temps(&mut self, from: usize) {
+        let Some(drops) = &self.drops else {
+            return;
+        };
+        let due: Vec<(Option<ValueId>, Ty, Vec<Path>)> = drops.temps[from..]
+            .iter()
+            .rev()
+            .map(|t| (t.slot, t.ty, t.skip.clone()))
+            .collect();
+        for (slot, ty, skip) in due {
+            if self.b.current().is_none() {
+                return;
+            }
+            self.drop_at(slot, ty, None, &skip);
+        }
+    }
+
+    /// Forgets the temporaries from `from` on.
+    pub(super) fn end_temps(&mut self, from: usize) {
+        if let Some(drops) = &mut self.drops {
+            drops.temps.truncate(from);
+        }
+    }
+
+    /// Records the value of `id` as owned by nothing yet.
+    pub(super) fn made(&mut self, id: ExprId, value: Val) {
+        if self.drops.is_none() || self.in_default {
+            return;
+        }
+        let ty = self.ty_of(id);
+        if !self.droppable(ty) {
+            return;
+        }
+        let typed = self.typed();
+        let moved = self
+            .drops
+            .as_ref()
+            .is_some_and(|d| d.facts.moves.contains(&id));
+        let fresh = match typed.typed.expr(id).kind {
+            ExprKind::Construct { .. }
+            | ExprKind::Call { .. }
+            | ExprKind::CallValue { .. }
+            | ExprKind::Array { .. }
+            | ExprKind::Repeat { .. }
+            | ExprKind::Block { .. }
+            | ExprKind::If { .. }
+            | ExprKind::Match { .. }
+            | ExprKind::Loop { .. }
+            | ExprKind::With { .. }
+            | ExprKind::Const(_) => true,
+            ExprKind::Comptime { .. } => self.refs.is_none(),
+            _ => false,
+        };
+        if !fresh && !moved {
+            return;
+        }
+        if moved {
+            match moved_part(&typed.typed, id) {
+                Some((local, path)) => self.set_flag(local, &path, false),
+                // A field of a temporary leaves the rest of it behind.
+                None => self.take_field(id),
+            }
+        }
+        let slot = value.map(|value| {
+            let slot = self.new_slot(ty);
+            self.store_to(slot, ty, value);
+            slot
+        });
+        if let Some(drops) = &mut self.drops {
+            drops.temps.push(Temp {
+                expr: id,
+                slot,
+                ty,
+                skip: Vec::new(),
+            });
+        }
+    }
+
+    fn take_field(&mut self, id: ExprId) {
+        let mut at = id;
+        let mut path = Vec::new();
+        let typed = self.typed();
+        while let ExprKind::Field { base, field } = typed.typed.expr(at).kind {
+            path.insert(0, field);
+            at = base;
+        }
+        if let Some(drops) = &mut self.drops
+            && let Some(temp) = drops.temps.iter_mut().rev().find(|t| t.expr == at)
+        {
+            temp.skip.push(path);
+        }
+    }
+
+    /// The value of `id` has an owner now.
+    pub(super) fn take(&mut self, id: ExprId) {
+        if let Some(drops) = &mut self.drops
+            && let Some(at) = drops.temps.iter().rposition(|t| t.expr == id)
+        {
+            drops.temps.remove(at);
+        }
+    }
+
+    /// Where the temporary value of `id` is kept.
+    pub(super) fn temp_slot(&self, id: ExprId) -> Option<ValueId> {
+        let drops = self.drops.as_ref()?;
+        drops.temps.iter().rev().find(|t| t.expr == id)?.slot
+    }
+
+    fn flag(&mut self, local: LocalId, path: &[u32]) -> Option<ValueId> {
+        self.drops
+            .as_ref()?
+            .flags
+            .get(&(local, path.to_vec()))
+            .copied()
+    }
+
+    fn store_flag(&mut self, slot: ValueId, set: bool) {
+        let value = self.b.iconst(Type::I8, u128::from(set));
+        self.b.emit(
+            Op::Store {
+                value,
+                ptr: slot,
+                align: 1,
+            },
+            &[],
+            None,
+        );
+    }
+
+    /// Sets the flags of the part at `path` and of the parts inside it.
+    pub(super) fn set_flag(&mut self, local: LocalId, path: &[u32], set: bool) {
+        let Some(drops) = &self.drops else {
+            return;
+        };
+        #[allow(clippy::disallowed_methods)] // sorted below
+        let mut found: Vec<(Path, ValueId)> = drops
+            .flags
+            .iter()
+            .filter(|((l, p), _)| {
+                *l == local && (if set { p.starts_with(path) } else { p == path })
+            })
+            .map(|((_, p), &slot)| (p.clone(), slot))
+            .collect();
+        found.sort_unstable();
+        for (_, slot) in found {
+            self.store_flag(slot, set);
+        }
+    }
+
+    /// Gives a local that now has its value, or none yet, to the innermost
+    /// scope, which drops it.
+    pub(super) fn own(&mut self, local: LocalId, has_value: bool) {
+        let ty = self.body.typed.local(local).ty;
+        if !self.droppable(ty) {
+            return;
+        }
+        let Some(drops) = &self.drops else {
+            return;
+        };
+        let mut paths = vec![Path::new()];
+        paths.extend(drops.parts.get(&local).into_iter().flatten().cloned());
+        for path in paths {
+            let known = self.flag(local, &path);
+            let slot = known.unwrap_or_else(|| self.new_slot(Ty::Bool));
+            self.store_flag(slot, has_value);
+            if let Some(drops) = &mut self.drops {
+                drops.flags.insert((local, path), slot);
+            }
+        }
+        if let Some(scope) = self.drops.as_mut().and_then(|d| d.scopes.last_mut()) {
+            scope.push(Cleanup::Local(local));
+        }
+    }
+
+    /// Runs `call` where the innermost scope is left.
+    pub(super) fn close_later(&mut self, call: ExprId) {
+        if let Some(scope) = self.drops.as_mut().and_then(|d| d.scopes.last_mut()) {
+            scope.push(Cleanup::Close(call));
+        }
+    }
+
+    fn drop_local(&mut self, local: LocalId) {
+        let ty = self.body.typed.local(local).ty;
+        let address = self.local_slot(local);
+        self.drop_at(address, ty, Some(local), &[]);
+    }
+
+    /// Drops the value of type `ty` at `address`. `local` says whose flags
+    /// guard it, and `skip` which parts it no longer has.
+    pub(super) fn drop_at(
+        &mut self,
+        address: Option<ValueId>,
+        ty: Ty,
+        local: Option<LocalId>,
+        skip: &[Path],
+    ) {
+        self.drop_part(address, ty, local, &mut Vec::new(), skip);
+    }
+
+    /// [`Self::drop_at`] of the part of an owner at `path`.
+    pub(super) fn drop_part(
+        &mut self,
+        address: Option<ValueId>,
+        ty: Ty,
+        local: Option<LocalId>,
+        path: &mut Path,
+        skip: &[Path],
+    ) {
+        if !needs_drop(self.cx, &self.map, ty) || skip.contains(path) {
+            return;
+        }
+        let guard = local.and_then(|local| self.flag(local, path));
+        let done = guard.map(|slot| self.only_if(slot, Type::I8, 0, IntPred::Ne));
+        self.call_drop(address, ty);
+        self.drop_held(address, ty, local, path, skip);
+        self.join(done);
+    }
+
+    /// Goes on only where the number in `slot` compares to `value` as `pred`
+    /// says, and gives the block where that ends.
+    fn only_if(&mut self, slot: ValueId, ty: Type, value: u128, pred: IntPred) -> BlockId {
+        let held = self.b.emit1(
+            Op::Load {
+                ptr: slot,
+                align: 1,
+            },
+            ty,
+            None,
+        );
+        let value = self.b.iconst(ty, value);
+        let cond = self.b.icmp(pred, held, value);
+        let run = self.b.create_block();
+        let done = self.b.create_block();
+        self.b.cond_br(cond, run, done);
+        self.b.seal(run);
+        self.b.switch_to(run);
+        done
+    }
+
+    /// Comes back from [`Self::only_if`].
+    fn join(&mut self, done: Option<BlockId>) {
+        if let Some(done) = done {
+            self.b.br(done, &[]);
+            self.b.seal(done);
+            self.b.switch_to(done);
+        }
+    }
+
+    fn call_drop(&mut self, address: Option<ValueId>, ty: Ty) {
+        let Some((method, args)) = drop_method(self.cx, &self.map, ty) else {
+            return;
+        };
+        let signature = item_signature(self.cx, method);
+        let SigKind::Fn(sig) = &signature.kind else {
+            return;
+        };
+        let sig = concrete(self.cx, sig.substitute(args.as_slice()));
+        let ir_sig = self.ir_signature(&sig);
+        let map = self.map.clone();
+        let name = instance_name(self.cx, &map, method, args);
+        self.refer(name.clone(), Ref::Function((method, args)));
+        let address = address.unwrap_or_else(|| self.b.emit1(Op::Null, Type::Ptr, None));
+        let callee = Callee::Direct(CalleeRef {
+            name,
+            sig: ir_sig.clone(),
+            suspends: false,
+        });
+        self.b.emit(
+            Op::Call {
+                callee,
+                args: vec![address],
+            },
+            &ir_sig.rets,
+            None,
+        );
+    }
+
+    fn drop_held(
+        &mut self,
+        address: Option<ValueId>,
+        ty: Ty,
+        local: Option<LocalId>,
+        path: &mut Path,
+        skip: &[Path],
+    ) {
+        if let Some((element, length)) = self.types.array(ty) {
+            self.drop_elements(address, element, length);
+            return;
+        }
+        let Ty::Adt(def, args) = ty else {
+            return;
+        };
+        let Some(sig) = adt_instance(self.cx, (def, args)) else {
+            return;
+        };
+        let types: Vec<Vec<Ty>> = sig
+            .variants
+            .iter()
+            .map(|v| {
+                let fields = v.fields.iter();
+                fields.map(|f| normalize_concrete(self.cx, f.ty)).collect()
+            })
+            .collect();
+        if !sig.is_enum {
+            for (field, &inner) in types.first().into_iter().flatten().enumerate() {
+                let at = self.part_address(address, ty, 0, field as u32);
+                path.push(field as u32);
+                mote_base::stack_guard(|| self.drop_part(at, inner, local, path, skip));
+                path.pop();
+            }
+            return;
+        }
+        let Some(address) = address else {
+            return;
+        };
+        let done = self.b.create_block();
+        for (variant, fields) in types.iter().enumerate() {
+            if !fields.iter().any(|&t| needs_drop(self.cx, &self.map, t)) {
+                continue;
+            }
+            let Some(value) = self.load_from(address, ty) else {
+                break;
+            };
+            let tag = self.b.emit1(Op::TagOf(value), Type::I32, None);
+            let want = self.b.iconst(Type::I32, variant as u128);
+            let cond = self.b.icmp(IntPred::Eq, tag, want);
+            let run = self.b.create_block();
+            let next = self.b.create_block();
+            self.b.cond_br(cond, run, next);
+            self.b.seal(run);
+            self.b.switch_to(run);
+            for (field, &inner) in fields.iter().enumerate() {
+                let at = self.part_address(Some(address), ty, variant as u32, field as u32);
+                mote_base::stack_guard(|| self.drop_at(at, inner, None, &[]));
+            }
+            self.b.br(done, &[]);
+            self.b.seal(next);
+            self.b.switch_to(next);
+        }
+        self.b.br(done, &[]);
+        self.b.seal(done);
+        self.b.switch_to(done);
+    }
+
+    /// The elements drop in index order.
+    fn drop_elements(&mut self, address: Option<ValueId>, element: Ty, length: u64) {
+        if length == 0 {
+            return;
+        }
+        let counter = self.b.declare_var(Type::I64);
+        let zero = self.b.iconst(Type::I64, 0);
+        self.b.def_var(counter, zero);
+        let header = self.b.create_block();
+        let exit = self.b.create_block();
+        self.b.br(header, &[]);
+        self.b.switch_to(header);
+        let at = self.b.use_var(counter);
+        let inner = address.map(|address| self.element_address(address, element, at));
+        self.drop_at(inner, element, None, &[]);
+        let at = self.b.use_var(counter);
+        let one = self.b.iconst(Type::I64, 1);
+        let next = self
+            .b
+            .emit1(Op::Binary(BinOp::Add, at, one), Type::I64, None);
+        self.b.def_var(counter, next);
+        let end = self.b.iconst(Type::I64, u128::from(length));
+        let more = self.b.icmp(IntPred::Ult, next, end);
+        self.b.cond_br(more, header, exit);
+        self.b.seal(header);
+        self.b.seal(exit);
+        self.b.switch_to(exit);
+    }
+
+    /// The bindings of a pattern that matched `value` own what they name.
+    pub(super) fn own_bindings(&mut self, pat: PatId, value: Option<(ExprId, Val)>) {
+        let Some(drops) = &self.drops else {
+            return;
+        };
+        let typed = self.typed();
+        let mut bound = Vec::new();
+        bindings_of(&typed.typed, pat, &mut bound);
+        bound.retain(|l| !drops.facts.borrowed.contains(l));
+        let takes = bound
+            .iter()
+            .any(|&l| needs_drop(self.cx, &self.map, typed.typed.local(l).ty));
+        if !takes {
+            return;
+        }
+        if let Some((from, value)) = value {
+            match moved_part(&typed.typed, from) {
+                Some((local, path)) => {
+                    if !drops.facts.taking.contains(&pat) {
+                        return;
+                    }
+                    self.set_flag(local, &path, false);
+                }
+                None => self.take(from),
+            }
+            let ty = typed.typed.expr(from).ty;
+            let address = value.map(|value| {
+                let slot = self.new_slot(ty);
+                self.store_to(slot, ty, value);
+                slot
+            });
+            let kept = self.kept();
+            self.leftovers(pat, address, ty, &mut Vec::new());
+            // A scope is left from its end, and the parts of a value are
+            // dropped in the order of its fields.
+            if let Some(scope) = self.drops.as_mut().and_then(|d| d.scopes.last_mut()) {
+                scope[kept..].reverse();
+            }
+        }
+        for local in bound {
+            self.own(local, true);
+        }
+    }
+
+    /// How many cleanups the innermost scope has.
+    fn kept(&self) -> usize {
+        let scope = self.drops.as_ref().and_then(|d| d.scopes.last());
+        scope.map_or(0, Vec::len)
+    }
+
+    /// Keeps for the end of the scope what a taking pattern does not name.
+    fn leftovers(
+        &mut self,
+        pat: PatId,
+        address: Option<ValueId>,
+        ty: Ty,
+        when: &mut Vec<(ValueId, usize)>,
+    ) {
+        if !needs_drop(self.cx, &self.map, ty) {
+            return;
+        }
+        let typed = self.typed();
+        match &typed.typed.pat(pat).kind {
+            PatKind::Binding { .. } => {}
+            PatKind::Variant {
+                variant, fields, ..
+            } => {
+                for (field, &inner) in fields.iter().enumerate() {
+                    let at = self.part_address(address, ty, *variant, field as u32);
+                    let ty = typed.typed.pat(inner).ty;
+                    mote_base::stack_guard(|| self.leftovers(inner, at, ty, when));
+                }
+            }
+            PatKind::Array {
+                prefix,
+                rest,
+                suffix,
+            } => {
+                let Some((element, length)) = self.types.array(ty) else {
+                    return;
+                };
+                let after = length.saturating_sub(suffix.len() as u64);
+                for index in 0..length {
+                    let number = self.b.iconst(Type::I64, u128::from(index));
+                    let at = address.map(|a| self.element_address(a, element, number));
+                    let inner = if index >= after && *rest {
+                        suffix.get((index - after) as usize)
+                    } else {
+                        prefix.get(index as usize)
+                    };
+                    match inner {
+                        Some(&inner) => self.leftovers(inner, at, element, when),
+                        None => self.keep(at, element, when),
+                    }
+                }
+            }
+            PatKind::Or(alternatives) => {
+                let chosen = self.drops.as_ref().and_then(|d| d.matched.get(&pat));
+                let Some(&chosen) = chosen else {
+                    return;
+                };
+                for (index, &alternative) in alternatives.iter().enumerate() {
+                    when.push((chosen, index));
+                    mote_base::stack_guard(|| self.leftovers(alternative, address, ty, when));
+                    when.pop();
+                }
+            }
+            _ => self.keep(address, ty, when),
+        }
+    }
+
+    /// Whether a taking pattern names every part that is dropped.
+    fn leaves_nothing(&self, pat: PatId, ty: Ty) -> bool {
+        if !needs_drop(self.cx, &self.map, ty) {
+            return true;
+        }
+        let typed = self.typed();
+        let named = |pat: &PatId| {
+            mote_base::stack_guard(|| self.leaves_nothing(*pat, typed.typed.pat(*pat).ty))
+        };
+        match &typed.typed.pat(pat).kind {
+            PatKind::Binding { .. } => true,
+            PatKind::Variant { fields, .. } => fields.iter().all(named),
+            PatKind::Or(alternatives) => alternatives.iter().all(named),
+            _ => false,
+        }
+    }
+
+    /// The body of `mem.replace`: the old value goes to the caller, undropped.
+    pub(super) fn replace(&mut self, declared: &[(mote_types::sig::Convention, Ty)]) {
+        let typed = self.typed();
+        let &[dest, value] = typed.typed.params.as_slice() else {
+            mote_base::ice!("`mem.replace` takes two parameters");
+        };
+        let ty = declared[1].1;
+        let old = self.read_local(dest);
+        let new = self.read_local(value);
+        self.write_local(dest, new);
+        // The parameter's value has moved on.
+        self.set_flag(value, &[], false);
+        self.clean_scopes(0);
+        if self.value_type(ty).is_some() {
+            self.b.emit(Op::Ret(old.into_iter().collect()), &[], None);
+        } else {
+            self.b.emit(Op::Ret(Vec::new()), &[], None);
+        }
+    }
+
+    /// The address of a field of the value at `address`.
+    fn part_address(
+        &mut self,
+        address: Option<ValueId>,
+        ty: Ty,
+        variant: u32,
+        field: u32,
+    ) -> Option<ValueId> {
+        self.field_address(ty, address?, variant, field)
+    }
+
+    /// The address of a local that drops.
+    fn local_slot(&mut self, local: LocalId) -> Option<ValueId> {
+        match self.locals[local as usize] {
+            Storage::Slot(address) | Storage::Indirect(address) => Some(address),
+            Storage::Ref(var) => Some(self.b.use_var(var)),
+            Storage::Zst => None,
+            Storage::Var(_) => mote_base::ice!("a local that drops lives in a register"),
+        }
+    }
+
+    /// Records a value that no expression owns, such as a default.
+    pub(super) fn own_temp(&mut self, ty: Ty, value: Val) {
+        if !self.droppable(ty) {
+            return;
+        }
+        let slot = value.map(|value| {
+            let slot = self.new_slot(ty);
+            self.store_to(slot, ty, value);
+            slot
+        });
+        if let Some(drops) = &mut self.drops {
+            drops.temps.push(Temp {
+                expr: ExprId::MAX,
+                slot,
+                ty,
+                skip: Vec::new(),
+            });
+        }
+    }
+
+    /// The temporaries from `from` on, to put back after an arm.
+    pub(super) fn save_temps(&self, from: usize) -> Vec<Temp> {
+        let found = self.drops.as_ref().map(|d| &d.temps[from..]);
+        found.unwrap_or_default().to_vec()
+    }
+
+    pub(super) fn restore_temps(&mut self, from: usize, saved: Vec<Temp>) {
+        if let Some(drops) = &mut self.drops {
+            drops.temps.truncate(from);
+            drops.temps.extend(saved);
+        }
+    }
+
+    /// Forgets the scopes opened since `mark`.
+    pub(super) fn end_scopes(&mut self, mark: Mark) {
+        if let Some(drops) = &mut self.drops {
+            drops.scopes.truncate(mark.scopes);
+        }
+    }
+
+    /// The part at `path` of the temporary `id` went to something else.
+    pub(super) fn skip_part(&mut self, id: ExprId, path: Path) {
+        if let Some(drops) = &mut self.drops
+            && let Some(temp) = drops.temps.iter_mut().rev().find(|t| t.expr == id)
+        {
+            temp.skip.push(path);
+        }
+    }
+
+    /// A block that cleans what was made since `mark` and goes to `to`.
+    pub(super) fn leaving(&mut self, mark: Mark, to: BlockId) -> BlockId {
+        let Some(drops) = &self.drops else {
+            return to;
+        };
+        let nothing = drops.temps.len() == mark.temps
+            && drops.scopes[mark.scopes..].iter().all(Vec::is_empty);
+        let Some(saved) = self.b.current() else {
+            return to;
+        };
+        if nothing {
+            return to;
+        }
+        let block = self.b.create_block();
+        self.b.switch_to(block);
+        self.drop_temps(mark.temps);
+        self.clean_scopes(mark.scopes);
+        self.b.br(to, &[]);
+        self.b.seal(block);
+        self.b.switch_to(saved);
+        block
+    }
+
+    /// The local and fields that a place names, if it has no elements.
+    pub(super) fn moved_part_of(&self, place: ExprId) -> Option<(LocalId, Path)> {
+        moved_part(&self.body.typed, place)
+    }
+
+    /// `with`: each binding is closed and dropped where the block is left.
+    pub(super) fn with_expr(&mut self, bindings: &[WithBinding], body: ExprId) -> Lowered {
+        let mark = self.mark();
+        self.open_scope();
+        for binding in bindings {
+            let value = self.lower_expr(binding.init)?;
+            self.take(binding.init);
+            self.write_local(binding.local, value);
+            self.own(binding.local, true);
+            self.close_later(binding.close);
+        }
+        let result = self.lower_expr(body);
+        let result = result.inspect(|_| {
+            self.take(body);
+            self.close_scope();
+        });
+        self.end_scopes(mark);
+        result
+    }
+
+    fn keep(&mut self, address: Option<ValueId>, ty: Ty, when: &[(ValueId, usize)]) {
+        let address = address.unwrap_or_else(|| self.b.emit1(Op::Null, Type::Ptr, None));
+        let flag = (!when.is_empty()).then(|| {
+            let flag = self.new_slot(Ty::Bool);
+            self.store_flag(flag, false);
+            let ends: Vec<BlockId> = when
+                .iter()
+                .map(|&(chosen, index)| self.only_if(chosen, Type::I32, index as u128, IntPred::Eq))
+                .collect();
+            self.store_flag(flag, true);
+            for &done in ends.iter().rev() {
+                self.join(Some(done));
+            }
+            flag
+        });
+        if let Some(scope) = self.drops.as_mut().and_then(|d| d.scopes.last_mut()) {
+            scope.push(Cleanup::Part(address, ty, flag));
+        }
+    }
+
+    /// Says that alternative `index` of the `|` pattern `pat` matched, where
+    /// taking the value leaves a part that is dropped.
+    pub(super) fn chose(&mut self, pat: PatId, index: usize) {
+        let ty = self.typed().typed.pat(pat).ty;
+        if self.drops.is_none() || self.leaves_nothing(pat, ty) {
+            return;
+        }
+        let known = self
+            .drops
+            .as_ref()
+            .and_then(|d| d.matched.get(&pat).copied());
+        let slot = known.unwrap_or_else(|| self.new_slot(Ty::Int(IntTy::I32)));
+        let value = self.b.iconst(Type::I32, index as u128);
+        let store = Op::Store {
+            value,
+            ptr: slot,
+            align: 4,
+        };
+        self.b.emit(store, &[], None);
+        if let Some(drops) = &mut self.drops {
+            drops.matched.insert(pat, slot);
+        }
+    }
+}
+
+fn bindings_of(body: &TypedBody, pat: PatId, found: &mut Vec<LocalId>) {
+    match &body.pat(pat).kind {
+        PatKind::Binding { local, sub } => {
+            found.push(*local);
+            for &sub in sub.iter() {
+                bindings_of(body, sub, found);
+            }
+        }
+        PatKind::Variant { fields, .. } => {
+            for &field in fields {
+                bindings_of(body, field, found);
+            }
+        }
+        PatKind::Array { prefix, suffix, .. } => {
+            for &element in prefix.iter().chain(suffix) {
+                bindings_of(body, element, found);
+            }
+        }
+        PatKind::Or(alternatives) => {
+            if let Some(&first) = alternatives.first() {
+                bindings_of(body, first, found);
+            }
+        }
+        _ => {}
+    }
+}

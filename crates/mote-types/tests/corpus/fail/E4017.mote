@@ -1,0 +1,15 @@
+@move_only
+struct File {
+    id: Int
+}
+
+fn close(move file: File) {}
+
+fn main() {
+    let file = File { id: 1 }
+    var turn = 0
+    while turn < 2 {
+        close(move file) //~ E4017
+        turn += 1
+    }
+}

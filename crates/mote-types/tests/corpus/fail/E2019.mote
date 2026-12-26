@@ -1,0 +1,4 @@
+@move_only //~ E2019
+fn open() {}
+
+fn main() {}

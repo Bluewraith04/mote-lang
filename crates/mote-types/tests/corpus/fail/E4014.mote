@@ -3,7 +3,7 @@ fn pick(flag: Bool) -> Int {
     if flag {
         n = 1
     }
-    n //~ E2040
+    n //~ E4014
 }
 
 fn main() {}

@@ -249,6 +249,11 @@ impl Lowerer<'_, '_> {
             for (&arg, &(convention, _)) in args.iter().zip(&params) {
                 operands.extend(self.lower_argument(arg, convention)?);
             }
+            for (&arg, &(convention, _)) in args.iter().zip(&params) {
+                if convention == Convention::Move {
+                    self.take(arg);
+                }
+            }
         }
         let results = self.b.emit(
             Op::Call {

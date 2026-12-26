@@ -360,6 +360,16 @@ impl Checker<'_, '_> {
             );
             return self.poison(span);
         }
+        if crate::copy::is_move_only(self.cx, self.map, &self.generics.params, ty) {
+            self.report(
+                Code::E2016,
+                name_span,
+                format!("`{name}` cannot be bound to a value that is moved"),
+                "A bound method value holds a copy of its receiver.",
+                "write a closure that calls the method",
+            );
+            return self.poison(span);
+        }
         let generics = &item.generics;
         let type_args = self.instantiate(generics, generics.inherited, &[], name_span, name);
         if let Some(self_ty) = generics.self_ty {

@@ -1,0 +1,30 @@
+TITLE
+    borrowed value does not live long enough
+
+RULE
+    A borrow ends before the scope of what it borrows does.
+
+WHY
+    After the scope the place holds nothing.
+
+WRONG
+        fn main() {
+            let read = {
+                let base = 1
+                (|| base + 1)
+            }
+            let seen = read()
+        }
+
+RIGHT
+        fn main() {
+            let base = 1
+            let read = || base + 1
+            let seen = read()
+        }
+
+FIXES
+    1. Declare the value further out.
+
+SEE ALSO
+    E4003

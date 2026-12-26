@@ -432,6 +432,7 @@ impl Checker<'_, '_> {
         // A temporary may change: it is a place of its own.
         if convention == Convention::Var
             && let Place::Immutable(local) = self.place(receiver)
+            && !self.bound_by_with(receiver)
         {
             let at = self.body.expr(receiver).span;
             let help = if self.links.iter().any(|link| link.local == local) {
@@ -887,7 +888,7 @@ impl Checker<'_, '_> {
                 let at = self.body.expr(id).span;
                 self.missing_var(at);
             }
-            (Convention::Move, Some(marker)) if !marker.var => {}
+            (Convention::Move, Some(marker)) if !marker.var => self.body.forced.push(id),
             (_, Some(marker)) => self.unexpected_marker(marker),
             (_, None) => {}
         }

@@ -1,0 +1,24 @@
+@move_only
+struct File {
+    id: Int
+}
+
+fn close(move file: File) {}
+
+fn main() {
+    var file = File { id: 1 }
+    var turn = 0
+    while turn < 2 {
+        close(move file)
+        file = File { id: turn }
+        turn += 1
+    }
+    for id in 0..2 {
+        let each = File { id: id }
+        close(move each)
+    }
+    loop {
+        close(move file)
+        break
+    }
+}

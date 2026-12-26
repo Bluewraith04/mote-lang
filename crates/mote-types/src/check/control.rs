@@ -6,11 +6,14 @@ use mote_syntax::ast::{self, AstNode, HasLoopBody};
 use mote_syntax::{SyntaxElement, SyntaxKind};
 
 use super::{BlockImport, Checker, Entry, Join, LoopInfo, LoopKind, Site};
-use crate::body::{Arm, Condition, ExprId, ExprKind, PatId, Stmt};
+use crate::body::{Arm, Callee, Condition, ExprId, ExprKind, PatId, Stmt, WithBinding};
 use crate::collect::{alias_of, name_ref};
 use crate::defs::Entity;
+use crate::lang::Lang;
 use crate::report::{attributes, node_span, token_span};
-use crate::ty::{DefKind, Ty};
+use crate::solve::holds;
+use crate::traits::Predicate;
+use crate::ty::{DefKind, Ty, TyList};
 
 /// Whether no `;` follows the last statement of a block.
 fn ends_in_value(block: &ast::Block) -> bool {
@@ -853,5 +856,86 @@ impl Checker<'_, '_> {
                 Some(entity)
             }
         }
+    }
+}
+
+impl Checker<'_, '_> {
+    pub(super) fn with_expr(
+        &mut self,
+        expr: &ast::WithExpr,
+        span: Span,
+        expected: Option<Ty>,
+    ) -> ExprId {
+        let scope = self.scope.len();
+        let close = self
+            .map
+            .lang_item(Lang::Close)
+            .and_then(|def| self.map.def(def))
+            .and_then(|data| data.methods.first().map(|&(_, method)| method));
+        let written = expr.syntax().children();
+        let mut bindings = Vec::new();
+        for node in written.filter(|n| n.kind() == SyntaxKind::WITH_BINDING) {
+            let name = node.children().find_map(ast::Name::cast);
+            let name = name.and_then(|n| Some((n.ident()?, self.span(n.syntax()))));
+            let value = node.children().find_map(ast::Expr::cast);
+            let (Some((name, at)), Some(value), Some(close)) = (name, value, close) else {
+                continue;
+            };
+            let name = intern(name.text());
+            let init = self.expr(&value, None);
+            let ty = self.ty_of(init);
+            self.select();
+            let ty = self.table.zonk(ty);
+            let closes = self.closes(ty, init);
+            let local = self.local(name, ty, false, at);
+            self.body.locals[local as usize].scoped = true;
+            self.scope.push((name, Entry::Local(local)));
+            if !closes {
+                continue;
+            }
+            let receiver = self.push(ty, at, ExprKind::Local(local));
+            let call = ExprKind::Call {
+                callee: Callee::Function(close, TyList::new(&[ty])),
+                receiver: Some(receiver),
+                args: Vec::new(),
+            };
+            let close = self.push(Ty::Null, at, call);
+            bindings.push(WithBinding { local, init, close });
+        }
+        let body = expr.syntax().children().find_map(ast::Block::cast);
+        let body = body.map(|block| self.block(&block, expected));
+        self.scope.truncate(scope);
+        let Some(body) = body else {
+            return self.poison(span);
+        };
+        let ty = self.ty_of(body);
+        self.push(ty, span, ExprKind::With { bindings, body })
+    }
+
+    /// Whether `id` names the binding of a `with`.
+    pub(super) fn bound_by_with(&self, id: ExprId) -> bool {
+        matches!(self.body.expr(id).kind, ExprKind::Local(local) if self.body.local(local).scoped)
+    }
+}
+
+impl Checker<'_, '_> {
+    /// E3084: whether the value of a `with` binding has a `close`.
+    fn closes(&mut self, ty: Ty, init: ExprId) -> bool {
+        let Some(close) = self.map.lang_item(Lang::Close) else {
+            return false;
+        };
+        if ty == Ty::Error || holds(self.cx, &self.env, &Predicate::new(close, &[ty])) {
+            return ty != Ty::Error;
+        }
+        let span = self.body.expr(init).span;
+        let name = self.name_of_ty(ty);
+        self.report(
+            Code::E3084,
+            span,
+            format!("`{name}` cannot be bound by `with`"),
+            "`with` closes what it binds, so the type implements `Close`.",
+            "implement `Close` for the type or bind it with `let`",
+        );
+        false
     }
 }

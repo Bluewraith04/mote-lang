@@ -102,7 +102,7 @@ E2033 | error | types | immutable place changed, or temporary "var" argument | a
 E2034 | error | types | retired | retired | - | - | - | -
 E2036 | error | types | wrong number of arguments | active | - | - | - | -
 E2037 | error | types | call of a value that is not a function | active | - | - | - | -
-E2040 | error | types | use of a possibly unassigned variable | active | - | - | - | -
+E2040 | error | types | retired | retired | - | - | - | -
 E2041 | error | types | assignment to an immutable binding | active | - | - | - | -
 E2042 | error | types | assignment target is not a place | active | - | - | - | -
 E2043 | error | types | refutable pattern in an irrefutable position | active | - | - | - | -
@@ -540,6 +540,7 @@ W2504 | warning | types | feature test with identical branches | active | - | un
 W3001 | warning | generics | bound can never be satisfied | active | - | - | - | -
 W4001 | warning | memory | write after copy of the same buffer in a loop | active | - | cow-copy-in-loop | perf | warn
 W4002 | warning | memory | retired | retired | - | - | - | -
+W4003 | warning | memory | `var` binding never written through (unused-var-borrow) | active | - | unused-var-borrow | suspicious | warn
 W4200 | warning | memory | unsafe block without SAFETY comment (undocumented-unsafe) | active | - | undocumented-unsafe | pedantic | allow
 W4201 | warning | memory | pub unsafe fn without "# Safety" (missing-safety-doc) | active | - | missing-safety-doc | style | warn
 W4202 | warning | memory | unsafe block with no unsafe operation (unused-unsafe) | active | - | unused-unsafe | suspicious | warn

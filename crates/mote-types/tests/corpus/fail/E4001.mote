@@ -1,0 +1,14 @@
+fn add(var total: Int, amount: Int) {
+    total += amount
+}
+
+fn next(var at: Int) -> Int {
+    at += 1
+    at
+}
+
+fn main() {
+    var total = 1
+    add(var total, total) //~ E4001
+    add(var total, next(var total)) //~ E4001
+}

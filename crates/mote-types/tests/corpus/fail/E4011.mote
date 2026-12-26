@@ -1,0 +1,44 @@
+@move_only
+struct File {
+    id: Int
+}
+
+extend File: Close {
+    fn close(var self) {}
+}
+
+fn close(move file: File) {}
+
+fn read(file: File) {
+    let owned = file //~ E4011
+}
+
+fn element() {
+    let files: [File; 1] = [File { id: 1 }]
+    close(move files[0]) //~ E4011
+}
+
+fn bound(held: File?) {
+    match held {
+        Some(file) => close(move file), //~ E4011
+        None => {}
+    }
+}
+
+fn open() -> File {
+    File { id: 1 }
+}
+
+fn scoped() {
+    with file = open() {
+        close(move file) //~ E4011
+    }
+}
+
+fn captured() {
+    let file = File { id: 1 }
+    let take = || close(move file) //~ E4011
+    take()
+}
+
+fn main() {}

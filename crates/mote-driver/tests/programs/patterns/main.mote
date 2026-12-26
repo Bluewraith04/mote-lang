@@ -138,10 +138,17 @@ fn arrays() {
 }
 
 fn change(var shape: Shape) {
+    let empty = match shape {
+        Shape.Empty => true,
+        _ => false,
+    }
     match var shape {
         Shape.Square(var side) if side > 2 => side *= 10,
         Shape.Square(var side) | Shape.Rect(_, var side) => side += 1,
-        Shape.Empty => shape = Shape.Square(1),
+        Shape.Empty => {}
+    }
+    if empty {
+        shape = Shape.Square(1)
     }
 }
 

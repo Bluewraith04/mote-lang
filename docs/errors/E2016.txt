@@ -1,0 +1,35 @@
+TITLE
+    value of a move-only type cannot be copied
+
+RULE
+    A value of a move-only type is never copied.
+
+WHY
+    It has one owner, which drops it once.
+
+WRONG
+        @move_only
+        struct File {
+            id: Int
+        }
+
+        fn main() {
+            let files: [File; 2] = [File { id: 1 }; 2]
+        }
+
+RIGHT
+        @move_only
+        struct File {
+            id: Int
+        }
+
+        fn main() {
+            let files: [File; 2] = [File { id: 1 }, File { id: 2 }]
+        }
+
+FIXES
+    1. Write each value.
+    2. Move the value in place of copying it.
+
+SEE ALSO
+    E4010

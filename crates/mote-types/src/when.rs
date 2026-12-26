@@ -38,7 +38,7 @@ fn takes(node: SyntaxKind, name: &str) -> bool {
                 | TUPLE_FIELD
                 | VARIANT
         ),
-        "derive" => matches!(node, STRUCT_ITEM | ENUM_ITEM),
+        "derive" | "move_only" => matches!(node, STRUCT_ITEM | ENUM_ITEM),
         "derive_fn" => node == FN_ITEM,
         "default" | "display" => node == VARIANT,
         _ => false,
@@ -65,6 +65,14 @@ pub(crate) fn admit(config: BuildConfig, file: FileId, node: &SyntaxNode) -> (bo
                 "a list of `@meta` cannot hold a list",
                 "The values of `@meta` are literals and lists of literals.",
                 "write one level of list",
+            ));
+        } else if attr_name(&attr) == "move_only" && !takes(node.kind(), "move_only") {
+            diags.push(error(
+                Code::E2019,
+                node_span(file, attr.syntax()),
+                "`@move_only` is not allowed here",
+                "A struct or an enum is declared `@move_only`.",
+                "remove the attribute",
             ));
         } else if !takes(node.kind(), &attr_name(&attr)) {
             diags.push(attribute(file, &attr));

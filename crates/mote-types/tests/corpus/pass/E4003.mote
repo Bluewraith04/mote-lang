@@ -1,0 +1,17 @@
+fn after_last_use(flag: Bool) {
+    var base = 1
+    let read = || base + 1
+    let seen = read()
+    if flag {
+        base = 2
+    }
+}
+
+fn read_twice() {
+    var base = 1
+    let read = || base + 1
+    let direct = base
+    let seen = read()
+}
+
+fn main() {}

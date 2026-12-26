@@ -10,7 +10,7 @@ use support::{
 };
 
 /// Programs that start and end.
-const PROGRAMS: [&str; 37] = [
+const PROGRAMS: [&str; 38] = [
     "comptime",
     "derive",
     "derive_shapes",
@@ -48,6 +48,7 @@ const PROGRAMS: [&str; 37] = [
     "local_items",
     "closures",
     "closure_methods",
+    "drop_order",
 ];
 
 /// Runs `name` on all three back ends.
@@ -120,6 +121,32 @@ fn traits_give_the_same_on_the_jit_the_executable_and_wasm() {
 fn operators_give_the_same_on_the_jit_the_executable_and_wasm() {
     let (jit, native, wasm) = on_all("operators");
     assert_eq!(jit.stdout, "operators ok\n", "{}", jit.stderr);
+    assert_eq!(jit, native);
+    assert_eq!(jit, wasm);
+}
+
+#[test]
+fn drops_run_in_the_same_order_on_the_jit_the_executable_and_wasm() {
+    let (jit, native, wasm) = on_all("drop_order");
+    let expected = "-- scopes, drop 3, end, drop 2, drop 1, \
+        -- moves, eat 5, drop 5, look 4, drop 4, \
+        -- moves, look 4, drop 5, drop 4, \
+        -- temporaries, look 6, drop 6, drop 7, drop 8, end, \
+        -- parameters, drop 11, drop 10, drop 9, \
+        -- assigned, drop 12, end, drop 13, \
+        -- early, drop 15, drop 14, drop 14, \
+        -- loops, turn, drop 16, drop 16, drop 16, \
+        -- aggregates, end, drop 20, drop 21, drop whole, drop 19, drop 17, drop 18, \
+        -- partly, eat 22, drop 22, end, drop 23, \
+        -- matched, look 24, drop 24, after, eat 25, drop 25, end, drop 26, \
+        -- replaced, drop 27, end, drop 28, \
+        -- with, inside, close 2, close 1, \
+        -- either, eat 29, drop 29, eat 30, drop 30, \
+        -- leftovers, eat 31, drop 31, drop 32, drop 33, \
+        eat 34, drop 34, end, drop 35, eat 37, drop 37, end, drop 36, \
+        eat 42, drop 42, drop 41, drop 43, eat 45, drop 45, drop 44, drop 46";
+    let lines: Vec<&str> = jit.stdout.lines().collect();
+    assert_eq!(lines.join(", "), expected, "{}", jit.stderr);
     assert_eq!(jit, native);
     assert_eq!(jit, wasm);
 }

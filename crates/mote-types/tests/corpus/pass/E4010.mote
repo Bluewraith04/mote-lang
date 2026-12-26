@@ -1,0 +1,45 @@
+@move_only
+struct File {
+    id: Int
+}
+
+struct Pair {
+    left: File
+    right: File
+}
+
+fn close(move file: File) {}
+
+fn revived() {
+    var file = File { id: 1 }
+    close(move file)
+    file = File { id: 2 }
+    let id = file.id
+}
+
+fn parts(flag: Bool) {
+    let pair = Pair { left: File { id: 1 }, right: File { id: 2 } }
+    close(move pair.left)
+    let id = pair.right.id
+}
+
+fn returned(flag: Bool) {
+    let file = File { id: 1 }
+    if flag {
+        close(move file)
+        return
+    }
+    let id = file.id
+}
+
+fn matched() {
+    var held = Some(File { id: 1 })
+    match held {
+        Some(file) => close(move file),
+        None => {}
+    }
+    held = None
+    let empty = held.is_none()
+}
+
+fn main() {}

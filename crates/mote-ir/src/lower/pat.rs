@@ -130,13 +130,12 @@ impl Lowerer<'_, '_> {
                 let matched = self.b.create_block();
                 let last = alternatives.len().saturating_sub(1);
                 for (index, &alternative) in alternatives.iter().enumerate() {
-                    if index == last {
-                        mote_base::stack_guard(|| self.test_at(alternative, val, at, fail));
-                        self.b.br(matched, &[]);
-                    } else {
-                        let next = self.b.create_block();
-                        mote_base::stack_guard(|| self.test_at(alternative, val, at, next));
-                        self.b.br(matched, &[]);
+                    let next = (index != last).then(|| self.b.create_block());
+                    let other = next.unwrap_or(fail);
+                    mote_base::stack_guard(|| self.test_at(alternative, val, at, other));
+                    self.chose(pat, index);
+                    self.b.br(matched, &[]);
+                    if let Some(next) = next {
                         self.b.seal(next);
                         self.b.switch_to(next);
                     }
@@ -148,7 +147,13 @@ impl Lowerer<'_, '_> {
     }
 
     /// The address of one field of a value of type `ty` at `at`.
-    fn field_address(&mut self, ty: Ty, at: ValueId, variant: u32, field: u32) -> Option<ValueId> {
+    pub(super) fn field_address(
+        &mut self,
+        ty: Ty,
+        at: ValueId,
+        variant: u32,
+        field: u32,
+    ) -> Option<ValueId> {
         let agg = self.types.agg(&mut self.b.f, ty)?;
         let kind = self.b.f.agg(agg).variants[variant as usize].fields[field as usize].kind;
         if kind == FieldKind::Zst {

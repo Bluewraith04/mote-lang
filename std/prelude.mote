@@ -21,6 +21,8 @@ pub import pkg.iter.IntoIter
 pub import pkg.iter.Iter
 pub import pkg.list.List
 pub import pkg.list.Slice
+pub import pkg.ops.Close
+pub import pkg.ops.Drop
 pub import pkg.option.Option
 pub import pkg.range.Range
 pub import pkg.range.RangeInclusive

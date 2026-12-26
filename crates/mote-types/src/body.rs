@@ -27,6 +27,9 @@ pub struct Local {
     pub mutable: bool,
     /// Declared without a value and assigned in the body.
     pub deferred: bool,
+    /// The binding of a `with`, which may be the receiver of a `var self`
+    /// method.
+    pub scoped: bool,
     pub span: Span,
 }
 
@@ -231,6 +234,11 @@ pub enum ExprKind {
     },
     /// A value known at compile time.
     Const(ConstValue),
+    /// `with`: the body, then each binding is closed, the last first.
+    With {
+        bindings: Vec<WithBinding>,
+        body: ExprId,
+    },
     /// A `comptime for`: one copy of the body per element.
     Unroll {
         id: LoopId,
@@ -249,6 +257,15 @@ pub enum ExprKind {
     },
     /// A closure that captures nothing, as a function value.
     FnValue(ExprId),
+}
+
+/// One binding of a `with`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct WithBinding {
+    pub local: LocalId,
+    pub init: ExprId,
+    /// The call of `Close.close` on the binding.
+    pub close: ExprId,
 }
 
 /// The function of a closure. Its expressions and locals are among those of the
@@ -366,6 +383,8 @@ pub struct TypedBody {
     /// Whether this is the body of a closure, seen as a function. The body it
     /// is written in is the one that reports about it.
     pub closure_view: bool,
+    /// The arguments marked `move`.
+    pub forced: Vec<ExprId>,
 }
 
 impl TypedBody {

@@ -1,11 +1,12 @@
 //! A value that may be absent.
 
 import pkg.fmt.stderr
+import pkg.mem
 import pkg.sys
 
-pub enum Option<T> { Some(T), None }
+pub enum Option<T: ?Copyable> { Some(T), None }
 
-extend<T> Option<T> {
+extend<T: ?Copyable> Option<T> {
     pub fn is_some(self) -> Bool {
         match self {
             Some(_) => true,
@@ -45,7 +46,7 @@ extend<T> Option<T> {
     }
 
     /// What `f` gives for the value, `null` without one.
-    pub fn map<U, F: move fn(move T) -> U>(move self, move f: F) -> U? {
+    pub fn map<U: ?Copyable, F: move fn(move T) -> U>(move self, move f: F) -> U? {
         match self {
             Some(value) => Some(f(value)),
             None => None,
@@ -53,7 +54,7 @@ extend<T> Option<T> {
     }
 
     /// What `f` gives for the value, or `other` without one.
-    pub fn map_or<U, F: move fn(move T) -> U>(move self, move other: U, move f: F) -> U {
+    pub fn map_or<U: ?Copyable, F: move fn(move T) -> U>(move self, move other: U, move f: F) -> U {
         match self {
             Some(value) => f(value),
             None => other,
@@ -61,7 +62,7 @@ extend<T> Option<T> {
     }
 
     /// What `f` gives for the value, or what `other` gives without one.
-    pub fn map_or_else<U, D: move fn() -> U, F: move fn(move T) -> U>(
+    pub fn map_or_else<U: ?Copyable, D: move fn() -> U, F: move fn(move T) -> U>(
         move self,
         move other: D,
         move f: F,
@@ -73,7 +74,7 @@ extend<T> Option<T> {
     }
 
     /// The optional `f` gives for the value, `null` without one.
-    pub fn and_then<U, F: move fn(move T) -> U?>(move self, move f: F) -> U? {
+    pub fn and_then<U: ?Copyable, F: move fn(move T) -> U?>(move self, move f: F) -> U? {
         match self {
             Some(value) => f(value),
             None => None,
@@ -103,7 +104,7 @@ extend<T> Option<T> {
     }
 
     /// `Ok` of the value, or `Err` of what `err` gives without one.
-    pub fn ok_or_else<E, F: move fn() -> E>(move self, move err: F) -> Result<T, E> {
+    pub fn ok_or_else<E: ?Copyable, F: move fn() -> E>(move self, move err: F) -> Result<T, E> {
         match self {
             Some(value) => Result.Ok(value),
             None => Result.Err(err()),
@@ -138,7 +139,7 @@ extend<T> Option<T> {
     }
 
     /// `Ok` of the value, or `Err` of `error` without one.
-    pub fn ok_or<E>(move self, move error: E) -> Result<T, E> {
+    pub fn ok_or<E: ?Copyable>(move self, move error: E) -> Result<T, E> {
         match self {
             Some(value) => Result.Ok(value),
             None => Result.Err(error),
@@ -147,16 +148,12 @@ extend<T> Option<T> {
 
     /// Takes the value out and leaves `null`.
     pub fn take(var self) -> T? {
-        let value = self
-        self = null
-        value
+        mem.replace(var self, null)
     }
 
     /// Puts `value` in and gives what was there.
     pub fn replace(var self, move value: T) -> T? {
-        let old = self
-        self = Some(value)
-        old
+        mem.replace(var self, Some(value))
     }
 }
 
@@ -243,7 +240,7 @@ extend<T: Hash> Option<T>: Hash {
     }
 }
 
-extend<T> Option<T>: Default {
+extend<T: ?Copyable> Option<T>: Default {
     fn default() -> T? {
         null
     }

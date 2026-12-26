@@ -208,9 +208,9 @@ fn main() {
     println!("cargo::rerun-if-changed=build.rs");
     let mut out = String::from("//! Tuples.\n");
     for arity in 1..=LONGEST {
-        let params = list(arity, |i| format!("A{i}"));
         let fields = list(arity, |i| format!("pub A{i}"));
-        writeln!(out, "\nstruct Tuple{arity}<{params}>({fields})").unwrap();
+        let moved = list(arity, |i| format!("A{i}: ?Copyable"));
+        writeln!(out, "\nstruct Tuple{arity}<{moved}>({fields})").unwrap();
     }
     for arity in 2..=CONFORMING {
         let equal = (0..arity)
