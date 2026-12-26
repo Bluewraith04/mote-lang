@@ -726,18 +726,16 @@ impl TypeScope<'_, '_> {
                 .segments()
                 .last()
                 .and_then(|s| segment_name(self.file, &s));
-            self.diags
-                .push(if name.is_some_and(|n| n.as_str() == "Copyable") {
-                    unsupported(span, "move-only types")
-                } else {
-                    error(
-                        Code::E3006,
-                        span,
-                        "unknown `?` bound",
-                        "`?Copyable` is the only bound that starts with `?`.",
-                        "remove the `?`",
-                    )
-                });
+            // The parameter itself says that it may be moved.
+            if name.is_none_or(|n| n.as_str() != "Copyable") {
+                self.diags.push(error(
+                    Code::E3006,
+                    span,
+                    "unknown `?` bound",
+                    "`?Copyable` is the only bound that starts with `?`.",
+                    "remove the `?`",
+                ));
+            }
             return;
         }
         list.extend(self.trait_ref(subject, &path));

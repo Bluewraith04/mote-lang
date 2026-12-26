@@ -1,0 +1,17 @@
+//! Moving values in and out of places.
+
+import pkg.sys
+
+/// Stores `value` in `dest` and gives what was there.
+pub fn replace<T: ?Copyable>(var dest: T, move value: T) -> T {
+    // The compiler writes this body.
+    sys.contract_violated()
+}
+
+/// Gives what is in `dest` and leaves the default in its place.
+pub fn take<T: ?Copyable + Default>(var dest: T) -> T {
+    replace(var dest, T.default())
+}
+
+/// Drops `value`.
+pub fn drop<T: ?Copyable>(move value: T) {}

@@ -1,0 +1,38 @@
+TITLE
+    Drop on a Copyable struct or enum
+
+RULE
+    Only a `@move_only` struct or enum implements `Drop`.
+
+WHY
+    Each copy of a value would be dropped.
+
+WRONG
+        struct File {
+            id: Int
+        }
+
+        extend File: Drop {
+            fn drop(var self) {}
+        }
+
+        fn main() {}
+
+RIGHT
+        @move_only
+        struct File {
+            id: Int
+        }
+
+        extend File: Drop {
+            fn drop(var self) {}
+        }
+
+        fn main() {}
+
+FIXES
+    1. Declare the type `@move_only`.
+    2. Remove the `Drop` block.
+
+SEE ALSO
+    E3083

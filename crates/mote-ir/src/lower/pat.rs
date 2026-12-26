@@ -148,7 +148,13 @@ impl Lowerer<'_, '_> {
     }
 
     /// The address of one field of a value of type `ty` at `at`.
-    fn field_address(&mut self, ty: Ty, at: ValueId, variant: u32, field: u32) -> Option<ValueId> {
+    pub(super) fn field_address(
+        &mut self,
+        ty: Ty,
+        at: ValueId,
+        variant: u32,
+        field: u32,
+    ) -> Option<ValueId> {
         let agg = self.types.agg(&mut self.b.f, ty)?;
         let kind = self.b.f.agg(agg).variants[variant as usize].fields[field as usize].kind;
         if kind == FieldKind::Zst {

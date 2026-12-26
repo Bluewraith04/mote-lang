@@ -157,3 +157,14 @@ pub trait ShlAssign<Rhs = Int> {
 pub trait ShrAssign<Rhs = Int> {
     fn shr_assign(var self, rhs: Rhs)
 }
+
+/// What runs when the owner of a value gives it up. Only a `@move_only` type
+/// has it.
+pub trait Drop {
+    fn drop(var self)
+}
+
+/// What a `with` block calls when control leaves it.
+pub trait Close {
+    fn close(var self)
+}

@@ -1,0 +1,41 @@
+TITLE
+    cannot move out of borrowed, element, or shared place
+
+RULE
+    A value is moved by its owner. A `read` or `var` parameter, an element of
+    an array, a binding that names part of a value, a `with` binding and a
+    captured variable do not own what they name.
+
+WHY
+    The owner would be left holding a value that is gone.
+
+WRONG
+        @move_only
+        struct File {
+            id: Int
+        }
+
+        fn keep(file: File) {
+            let owned = file
+        }
+
+        fn main() {}
+
+RIGHT
+        @move_only
+        struct File {
+            id: Int
+        }
+
+        fn keep(move file: File) {
+            let owned = file
+        }
+
+        fn main() {}
+
+FIXES
+    1. Take the parameter with `move`.
+    2. Exchange the value with `mem.replace`.
+
+SEE ALSO
+    E4010, E4012

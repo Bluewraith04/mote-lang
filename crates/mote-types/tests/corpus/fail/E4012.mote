@@ -1,0 +1,18 @@
+@move_only
+struct File {
+    id: Int
+}
+
+@move_only
+struct Log {
+    file: File
+}
+
+extend Log: Drop {
+    fn drop(var self) {}
+}
+
+fn main() {
+    let log = Log { file: File { id: 1 } }
+    let file = log.file //~ E4012
+}

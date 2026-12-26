@@ -1,0 +1,36 @@
+TITLE
+    var place overlaps another argument of the same call
+
+RULE
+    A place passed as `var` is used once in its call. A `var self` receiver may
+    be read while the other arguments are evaluated.
+
+WHY
+    The callee may change it while it still reads the other argument.
+
+WRONG
+        fn add(var total: Int, amount: Int) {
+            total += amount
+        }
+
+        fn main() {
+            var total = 1
+            add(var total, total)
+        }
+
+RIGHT
+        fn add(var total: Int, amount: Int) {
+            total += amount
+        }
+
+        fn main() {
+            var total = 1
+            let amount = total
+            add(var total, amount)
+        }
+
+FIXES
+    1. Copy the value into a variable before the call.
+
+SEE ALSO
+    E4002, E4003

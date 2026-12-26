@@ -1,0 +1,15 @@
+import std.mem
+
+@move_only
+struct File {
+    id: Int
+}
+
+extend File: Drop {
+    fn drop(var self) {}
+}
+
+fn main() {
+    let file = File { id: 1 }
+    mem.drop(move file)
+}

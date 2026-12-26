@@ -17,7 +17,12 @@ impl Lowerer<'_, '_> {
     }
 
     /// The address `index` elements of `element` after `base`.
-    fn element_address(&mut self, base: ValueId, element: Ty, index: ValueId) -> ValueId {
+    pub(super) fn element_address(
+        &mut self,
+        base: ValueId,
+        element: Ty,
+        index: ValueId,
+    ) -> ValueId {
         let stride = self.types.layout(element).size;
         let stride = self.b.iconst(Type::I64, u128::from(stride));
         let offset = self
@@ -94,6 +99,9 @@ impl Lowerer<'_, '_> {
                 };
                 self.store_to(addr, element, value);
             }
+        }
+        for &element in elements {
+            self.take(element);
         }
         Ok(slot.and_then(|slot| self.load_from(slot, ty)))
     }

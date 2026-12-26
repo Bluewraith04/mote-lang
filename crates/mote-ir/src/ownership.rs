@@ -5,8 +5,8 @@ use crate::pass::{Pass, PassInfo};
 
 /// Moves a function from L0 to L1.
 ///
-/// Every value of the language is plain data or an immortal string literal,
-/// so no value needs a release or a drop; the pass changes only the level.
+/// Lowering writes the `drop` and `close` calls, and no value is reference
+/// counted; the pass changes only the level.
 pub struct InsertOwnership;
 
 impl Pass for InsertOwnership {

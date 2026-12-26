@@ -1,0 +1,27 @@
+import std.mem
+
+@move_only
+struct File {
+    id: Int
+}
+
+fn close(move file: File) {}
+
+fn owned(move file: File) {
+    let other = file
+}
+
+fn element() {
+    var files: [File; 1] = [File { id: 1 }]
+    let taken = mem.replace(var files[0], File { id: 2 })
+    close(move taken)
+}
+
+fn bound(held: File?) -> Int {
+    match held {
+        Some(file) => file.id,
+        None => 0,
+    }
+}
+
+fn main() {}

@@ -1,0 +1,9 @@
+@move_only
+struct File {
+    id: Int
+}
+
+fn main() {
+    let files: [File; 2] = [File { id: 1 }, File { id: 2 }]
+    let ids: [Int; 2] = [0; 2]
+}

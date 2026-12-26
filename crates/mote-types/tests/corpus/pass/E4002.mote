@@ -1,0 +1,17 @@
+fn closure() {
+    var count = 0
+    var bump = || { count += 1 }
+    bump()
+    let seen = count
+}
+
+fn matched() {
+    var value = Some(1)
+    match var value {
+        Some(var inner) => inner += 1,
+        None => {}
+    }
+    let seen = value
+}
+
+fn main() {}

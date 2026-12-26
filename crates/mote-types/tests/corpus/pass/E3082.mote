@@ -1,0 +1,10 @@
+@move_only
+struct File {
+    id: Int
+}
+
+extend File: Drop {
+    fn drop(var self) {}
+}
+
+fn main() {}

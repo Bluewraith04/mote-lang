@@ -6,12 +6,13 @@ use mote_db::Cx;
 use mote_syntax::ast::{self, AstNode, HasBody};
 
 use crate::constcode::{has_no_value, no_value};
+use crate::copy::{declared_move_only, is_move_only, refused_arguments};
 use crate::defs::{DefData, DefMap, Entity};
 use crate::generics::{default_at, generics_of, mentions};
 use crate::infer::{InferTable, VarKind};
 use crate::lang::Lang;
 use crate::lower::TypeScope;
-use crate::report::{error, node_span, unsupported, warning};
+use crate::report::{error, node_span, refusal, unsupported, warning};
 use crate::sig::{FnSig, declaration, emit_all, item_signature, name_span};
 use crate::solve::{Solver, holds};
 use crate::traits::{
@@ -303,6 +304,31 @@ fn members(cx: &Cx<'_>, map: &DefMap, block: &DefData, diags: &mut Vec<Diag>) {
         }
     }
 
+    if map.lang_of(header.trait_) == Some(Lang::Drop)
+        && !matches!(header.self_ty(), Ty::Adt(def, _) if declared_move_only(cx, def))
+    {
+        diags.push(error(
+            Code::E3082,
+            span,
+            "`Drop` is on a type that is copied",
+            "Only a `@move_only` struct or enum has `Drop`; a copy would drop twice.",
+            "add `@move_only` to the type",
+        ));
+    }
+    if header
+        .types
+        .iter()
+        .any(|&(_, ty)| is_move_only(cx, map, &generics.params, ty))
+    {
+        diags.push(error(
+            Code::E3010,
+            span,
+            "an associated type is a type that is moved",
+            "The type a conformance gives an associated type is copied.",
+            "name a type that is copied",
+        ));
+    }
+
     let mut missing = Vec::new();
     for &(name, required) in &trait_.methods {
         if implementation(map, block.def, name).is_none() && !has_body(cx, map, required) {
@@ -425,7 +451,7 @@ fn requirements(
 }
 
 /// A type as a message names it inside the item `def`.
-fn shown(map: &DefMap, cx: &Cx<'_>, def: DefId, ty: Ty) -> String {
+pub(crate) fn shown(map: &DefMap, cx: &Cx<'_>, def: DefId, ty: Ty) -> String {
     let name_of = |def: DefId| map.def(def).map_or("?", |d| d.name.as_str());
     match ty {
         Ty::Param(at) => generics_of(cx, def)
@@ -581,6 +607,14 @@ impl WellFormed<'_, '_> {
         let Some(list) = ty.arguments() else {
             return;
         };
+        if let Ty::Adt(def, args) = ty {
+            let params = &generics_of(self.cx, self.def).params;
+            if let Some((param, moved)) = refused_arguments(self.cx, self.map, params, def, args) {
+                let moved = shown(self.map, self.cx, self.def, moved);
+                diags.push(refusal(param, &moved, span));
+                return;
+            }
+        }
         for &inner in list.as_slice() {
             mote_base::stack_guard(|| self.check(inner, span, diags));
         }

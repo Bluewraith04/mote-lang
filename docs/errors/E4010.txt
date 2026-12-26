@@ -1,0 +1,45 @@
+TITLE
+    use of moved value
+
+RULE
+    A moved place is not used until it is given a new value. A value of a
+    move-only type is moved where it is taken by value, and `move` moves any
+    value.
+
+WHY
+    The value has a new owner, which may have dropped it.
+
+WRONG
+        @move_only
+        struct File {
+            id: Int
+        }
+
+        fn close(move file: File) {}
+
+        fn main() {
+            let file = File { id: 1 }
+            close(move file)
+            let id = file.id
+        }
+
+RIGHT
+        @move_only
+        struct File {
+            id: Int
+        }
+
+        fn close(move file: File) {}
+
+        fn main() {
+            let file = File { id: 1 }
+            let id = file.id
+            close(move file)
+        }
+
+FIXES
+    1. Use the value before the move.
+    2. Give a `var` a new value.
+
+SEE ALSO
+    E4017, E4011

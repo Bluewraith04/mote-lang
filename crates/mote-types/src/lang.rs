@@ -4,7 +4,7 @@ use crate::body::{BinaryOp, UnaryOp};
 use crate::ty::Ty;
 
 /// The files of `std`, by path.
-pub const SOURCES: [(&str, &str); 23] = [
+pub const SOURCES: [(&str, &str); 24] = [
     ("<std>/mod.mote", include_str!("../../../std/mod.mote")),
     ("<std>/array.mote", include_str!("../../../std/array.mote")),
     ("<std>/clone.mote", include_str!("../../../std/clone.mote")),
@@ -18,6 +18,7 @@ pub const SOURCES: [(&str, &str); 23] = [
     ("<std>/hash.mote", include_str!("../../../std/hash.mote")),
     ("<std>/iter.mote", include_str!("../../../std/iter.mote")),
     ("<std>/list.mote", include_str!("../../../std/list.mote")),
+    ("<std>/mem.mote", include_str!("../../../std/mem.mote")),
     (
         "<std>/location.mote",
         include_str!("../../../std/location.mote"),
@@ -75,6 +76,8 @@ pub enum Lang {
     IntoIter,
     Index,
     IndexMut,
+    Drop,
+    Close,
     /// The callable traits, which function types and closures have.
     Call,
     CallMut,
@@ -103,7 +106,7 @@ const OPERATORS: [(BinaryOp, &str, &str); 10] = [
     (BinaryOp::ShiftRight, "Shr", "shr"),
 ];
 
-const NAMED: [(Lang, &str, &str); 16] = [
+const NAMED: [(Lang, &str, &str); 18] = [
     (Lang::Call, "ops", "Call"),
     (Lang::CallMut, "ops", "CallMut"),
     (Lang::CallOnce, "ops", "CallOnce"),
@@ -120,6 +123,8 @@ const NAMED: [(Lang, &str, &str); 16] = [
     (Lang::BitNot, "ops", "BitNot"),
     (Lang::Index, "ops", "Index"),
     (Lang::IndexMut, "ops", "IndexMut"),
+    (Lang::Drop, "ops", "Drop"),
+    (Lang::Close, "ops", "Close"),
 ];
 
 impl Lang {
@@ -188,7 +193,13 @@ impl Lang {
             Lang::TotalOrd => int || matches!(of, Ty::Bool | Ty::Char),
             Lang::Clone | Lang::Default => scalar,
             // `From<T>` of `T` is a block of `std`.
-            Lang::From | Lang::Iter | Lang::IntoIter | Lang::Index | Lang::IndexMut => false,
+            Lang::From
+            | Lang::Iter
+            | Lang::IntoIter
+            | Lang::Index
+            | Lang::IndexMut
+            | Lang::Drop
+            | Lang::Close => false,
             // No scalar is called.
             Lang::Call | Lang::CallMut | Lang::CallOnce => false,
             Lang::Neg => matches!(of, Ty::Float(_)) || matches!(of, Ty::Int(i) if i.signed()),

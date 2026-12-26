@@ -1,0 +1,11 @@
+fn bump(var at: Int) {
+    at += 1
+}
+
+fn main() {
+    var value = Some(1)
+    match var value {
+        Some(var inner) if inner > 0 => bump(var inner),
+        _ => {}
+    }
+}

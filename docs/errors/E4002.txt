@@ -1,0 +1,32 @@
+TITLE
+    place used while exclusively borrowed
+
+RULE
+    While a place is borrowed to be changed, it is reached only through the
+    borrow. A closure that changes a capture borrows it up to the closure's
+    last use; `match var` borrows its value to the end of the match.
+
+WHY
+    Two names for one changing place give answers that depend on order.
+
+WRONG
+        fn main() {
+            var count = 0
+            var bump = || { count += 1 }
+            let seen = count
+            bump()
+        }
+
+RIGHT
+        fn main() {
+            var count = 0
+            var bump = || { count += 1 }
+            bump()
+            let seen = count
+        }
+
+FIXES
+    1. Use the place after the last use of the borrow.
+
+SEE ALSO
+    E4001, E4003

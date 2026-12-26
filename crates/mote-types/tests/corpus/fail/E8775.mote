@@ -1,6 +1,5 @@
 unsafe trait Raw {} //~ E8775
 
-fn generic<T: ?Copyable>(value: T) {} //~ E8775
 
 fn escapes(base: Int) {
     let kept = (|x: Int| x + base, 2) //~ E8775

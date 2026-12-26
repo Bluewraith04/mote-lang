@@ -1,0 +1,41 @@
+TITLE
+    match guard mutates through a binding
+
+RULE
+    A guard reads the bindings of its pattern and changes none.
+
+WHY
+    A guard that fails leaves the value to the arms after it.
+
+WRONG
+        fn bump(var at: Int) -> Bool {
+            at += 1
+            at > 1
+        }
+
+        fn main() {
+            var value = Some(1)
+            match var value {
+                Some(var inner) if bump(var inner) => {}
+                _ => {}
+            }
+        }
+
+RIGHT
+        fn bump(var at: Int) {
+            at += 1
+        }
+
+        fn main() {
+            var value = Some(1)
+            match var value {
+                Some(var inner) if inner > 0 => bump(var inner),
+                _ => {}
+            }
+        }
+
+FIXES
+    1. Change the value in the body of the arm.
+
+SEE ALSO
+    E4002

@@ -3,9 +3,9 @@
 import pkg.fmt.stderr
 import pkg.sys
 
-pub enum Result<T, E> { Ok(T), Err(E) }
+pub enum Result<T: ?Copyable, E: ?Copyable> { Ok(T), Err(E) }
 
-extend<T, E> Result<T, E> {
+extend<T: ?Copyable, E: ?Copyable> Result<T, E> {
     pub fn is_ok(self) -> Bool {
         match self {
             Result.Ok(_) => true,
@@ -50,7 +50,7 @@ extend<T, E> Result<T, E> {
     }
 
     /// The value, changed by `f`.
-    pub fn map<U, F: move fn(move T) -> U>(move self, move f: F) -> Result<U, E> {
+    pub fn map<U: ?Copyable, F: move fn(move T) -> U>(move self, move f: F) -> Result<U, E> {
         match self {
             Result.Ok(value) => Result.Ok(f(value)),
             Result.Err(error) => Result.Err(error),
@@ -58,7 +58,10 @@ extend<T, E> Result<T, E> {
     }
 
     /// The error, changed by `op`.
-    pub fn map_err<F2, Op: move fn(move E) -> F2>(move self, move op: Op) -> Result<T, F2> {
+    pub fn map_err<F2: ?Copyable, Op: move fn(move E) -> F2>(move self, move op: Op) -> Result<
+        T,
+        F2,
+    > {
         match self {
             Result.Ok(value) => Result.Ok(value),
             Result.Err(error) => Result.Err(op(error)),
@@ -66,7 +69,10 @@ extend<T, E> Result<T, E> {
     }
 
     /// The result `f` gives for the value, or this error.
-    pub fn and_then<U, F: move fn(move T) -> Result<U, E>>(move self, move f: F) -> Result<U, E> {
+    pub fn and_then<U: ?Copyable, F: move fn(move T) -> Result<U, E>>(
+        move self,
+        move f: F,
+    ) -> Result<U, E> {
         match self {
             Result.Ok(value) => f(value),
             Result.Err(error) => Result.Err(error),
@@ -74,10 +80,10 @@ extend<T, E> Result<T, E> {
     }
 
     /// This value, or the result `op` gives for the error.
-    pub fn or_else<F2, Op: move fn(move E) -> Result<T, F2>>(move self, move op: Op) -> Result<
-        T,
-        F2,
-    > {
+    pub fn or_else<F2: ?Copyable, Op: move fn(move E) -> Result<T, F2>>(
+        move self,
+        move op: Op,
+    ) -> Result<T, F2> {
         match self {
             Result.Ok(value) => Result.Ok(value),
             Result.Err(error) => op(error),
@@ -124,7 +130,7 @@ extend<T, E> Result<T, E> {
 }
 
 /// Faults with the kind, the message and the value that was there.
-fn failed<V: Debug>(kind: StrSlice, msg: StrSlice, value: V) -> Never {
+fn failed<V: ?Copyable + Debug>(kind: StrSlice, msg: StrSlice, value: V) -> Never {
     var out = stderr()
     let _ = out.write("fault: ")
     let _ = out.write(kind)

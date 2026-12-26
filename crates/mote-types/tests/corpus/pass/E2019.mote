@@ -1,0 +1,12 @@
+@move_only
+struct File {
+    id: Int
+}
+
+@move_only
+enum Handle {
+    Open(Int),
+    Closed,
+}
+
+fn main() {}

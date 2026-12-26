@@ -363,6 +363,11 @@ impl DefMap {
         }
     }
 
+    /// The trait of `std` that the compiler knows as `lang`.
+    pub fn lang_item(&self, lang: Lang) -> Option<DefId> {
+        self.lang.get(&lang).copied()
+    }
+
     /// Which trait the compiler knows `def` is.
     pub fn lang_of(&self, def: DefId) -> Option<Lang> {
         let module = self.def(def)?.module;

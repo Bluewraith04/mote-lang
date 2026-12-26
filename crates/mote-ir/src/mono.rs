@@ -72,6 +72,16 @@ query! {
             let at = at as u32;
             body.typed.staged.iter().any(|&(from, to)| from <= at && at < to)
         };
+        // What drops also calls the `drop` methods of its types.
+        let types = body.typed.exprs.iter().map(|e| (e.ty, e.span));
+        let types = types.chain(body.typed.locals.iter().map(|l| (l.ty, l.span)));
+        let mut known = FxHashSet::default();
+        let mut drops = Vec::new();
+        for (ty, span) in types {
+            let mut methods = Vec::new();
+            crate::lower::drop_methods(cx, &map, ty, &mut known, &mut methods);
+            drops.extend(methods.into_iter().map(|method| (method, span)));
+        }
         let run = body.typed.exprs.iter().enumerate().filter(|&(at, _)| !staged(at));
         let calls = run.filter_map(|(_, expr)| match expr.kind {
             ExprKind::Call {
@@ -84,6 +94,7 @@ query! {
             }
             _ => None,
         });
+        let calls = calls.chain(drops);
         Arc::new(Callees(calls.filter(|&(callee, _)| seen.insert(callee)).collect()))
     }
 }

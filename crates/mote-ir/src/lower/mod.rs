@@ -4,12 +4,14 @@ mod array;
 mod call;
 mod closure;
 mod constant;
+mod drop;
 mod expr;
 mod intrinsic;
 mod ops;
 mod pat;
 mod start;
 
+pub(crate) use drop::drop_methods;
 pub use start::{START, lower_start};
 
 use std::sync::Arc;
@@ -62,6 +64,8 @@ struct LoopCtx {
     /// Where `continue` goes.
     cont: BlockId,
     exit: BlockId,
+    /// Where the scopes stood when the loop started.
+    mark: drop::Mark,
 }
 
 pub(crate) struct Lowerer<'a, 'cx> {
@@ -81,6 +85,8 @@ pub(crate) struct Lowerer<'a, 'cx> {
     loops: Vec<LoopCtx>,
     faults: FxHashMap<(FaultKind, LocId), BlockId>,
     strings: FxHashMap<Arc<str>, u32>,
+    /// What the body drops, if it drops anything.
+    drops: Option<Box<drop::Drops>>,
     /// A default value is being lowered, in the body of the callee.
     in_default: bool,
     /// A construct that cannot be lowered was reported.
@@ -144,6 +150,7 @@ impl<'a, 'cx> Lowerer<'a, 'cx> {
             loops: Vec::new(),
             faults: FxHashMap::default(),
             strings: FxHashMap::default(),
+            drops: None,
             in_default: false,
             failed: false,
             diags: Vec::new(),
@@ -434,6 +441,7 @@ impl Lowerer<'_, '_> {
             incoming.push(value);
         }
         let slotted = self.address_taken();
+        self.prepare_drops();
         let in_place = in_place_bindings(&typed.typed);
         self.locals = vec![Storage::Zst; typed.typed.locals.len()];
         // Storage for every local; slots first so they dominate every use.
@@ -452,7 +460,7 @@ impl Lowerer<'_, '_> {
             };
             if in_place[at] {
                 self.locals[at] = Storage::Ref(self.b.declare_var(Type::Ptr));
-            } else if slotted[at] {
+            } else if slotted[at] || self.droppable(local.ty) {
                 self.locals[at] = Storage::Slot(self.new_slot(local.ty));
             } else {
                 self.locals[at] = Storage::Var(self.b.declare_var(ty));
@@ -469,9 +477,22 @@ impl Lowerer<'_, '_> {
         if let Some((env, captures)) = env.zip(captures) {
             self.bind_captures(env, captures);
         }
+        // The callee owns a `move` argument.
+        for (position, &local) in typed.typed.params.iter().enumerate() {
+            if declared[position].0 == Convention::Move {
+                self.own(local, true);
+            }
+        }
         let root = typed.typed.root;
-        if let Ok(value) = self.lower_expr(root) {
+        if self.map.std_item("mem", "replace") == Some(self.body_instance.0) {
+            self.replace(declared);
+        } else if let Ok(value) = self.lower_expr(root) {
             let values: Vec<ValueId> = value.into_iter().collect();
+            if self.b.current().is_some() {
+                self.take(root);
+                self.drop_temps(0);
+                self.clean_scopes(0);
+            }
             if self.b.current().is_some() {
                 if self.b.f.sig.noreturn {
                     self.b.emit(Op::Unreachable, &[], None);

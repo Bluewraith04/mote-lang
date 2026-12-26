@@ -1,0 +1,10 @@
+struct Door {
+    id: Int
+}
+
+fn main() {
+    let door = Door { id: 1 }
+    with held = door { //~ E3084
+        let id = held.id
+    }
+}

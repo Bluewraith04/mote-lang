@@ -1,0 +1,12 @@
+fn bump(var at: Int) -> Bool {
+    at += 1
+    at > 1
+}
+
+fn main() {
+    var value = Some(1)
+    match var value {
+        Some(var inner) if bump(var inner) => {} //~ E4052
+        _ => {}
+    }
+}

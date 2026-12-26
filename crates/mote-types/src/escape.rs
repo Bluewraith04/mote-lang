@@ -110,6 +110,13 @@ impl<'a> Escape<'a, '_> {
             | ExprKind::Intrinsic { .. }
             | ExprKind::UnwrappedNull
             | ExprKind::Continue { .. } => {}
+            ExprKind::With { bindings, body } => {
+                for binding in bindings {
+                    self.expr(binding.init, false);
+                    self.expr(binding.close, true);
+                }
+                self.expr(*body, stays);
+            }
             ExprKind::Closure { index } => {
                 let closure = &body.closures[*index as usize];
                 let around = std::mem::replace(&mut self.captures, &closure.captures);

@@ -305,7 +305,10 @@ impl<'a, 'db> Solver<'a, 'db> {
                 Err(other) => return Err(other),
             }
         }
-        let open = open.iter().map(|&t| table.zonk(t)).collect();
+        let open: Vec<Ty> = open.iter().map(|&t| table.zonk(t)).collect();
+        if refuses(self.cx, extend, &open) {
+            return Err(Failure::Unmet(goal.clone()));
+        }
         Ok(Source::Conformance(extend, open))
     }
 
@@ -423,6 +426,18 @@ pub fn normalize_concrete(cx: &Cx<'_>, ty: Ty) -> Ty {
     let mut table = InferTable::new(u32::MAX);
     let found = Solver::new(cx, &[]).normalize(&mut table, ty);
     table.zonk(found)
+}
+
+/// Whether a block is given a moved type for a parameter that is not
+/// `?Copyable`. A `Drop` block holds for every type its struct takes.
+fn refuses(cx: &Cx<'_>, extend: DefId, args: &[Ty]) -> bool {
+    let map = crate::defs::def_map(cx, ());
+    if conformance(cx, extend).is_some_and(|h| map.lang_of(h.trait_) == Some(Lang::Drop)) {
+        return false;
+    }
+    let generics = generics_of(cx, extend);
+    let mut given = generics.params.iter().zip(args);
+    given.any(|(param, &ty)| !param.maybe_copy && crate::copy::is_move_only(cx, &map, &[], ty))
 }
 
 /// Whether a goal is met under the bounds `env`.

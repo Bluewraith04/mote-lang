@@ -79,7 +79,22 @@ impl Lowerer<'_, '_> {
                         self.in_default = was;
                         self.body_instance = outer;
                         self.body = saved;
-                        values[first + p] = Some(value?);
+                        let value = value?;
+                        let (convention, ty) = declared[first + p];
+                        if convention == Convention::Read {
+                            self.own_temp(ty, value);
+                        }
+                        values[first + p] = Some(value);
+                    }
+                }
+                // The callee owns what is moved to it.
+                if let (Some(receiver), Some((Convention::Move, _))) = (receiver, &sig.receiver) {
+                    self.take(receiver);
+                }
+                for &(param, arg) in args {
+                    let at = param as usize + usize::from(receiver.is_some());
+                    if declared[at].0 == Convention::Move {
+                        self.take(arg);
                     }
                 }
                 let operands: Vec<ValueId> = values.into_iter().flatten().flatten().collect();
@@ -135,6 +150,10 @@ impl Lowerer<'_, '_> {
             let Some(value) = self.lower_expr(arg)? else {
                 return Ok(Some(self.b.emit1(Op::Null, Type::Ptr, None)));
             };
+            // One that drops is changed where it is kept until then.
+            if let Some(slot) = self.temp_slot(arg) {
+                return Ok(Some(slot));
+            }
             let slot = self.new_slot(ty);
             self.store_to(slot, ty, value);
             return Ok(Some(slot));

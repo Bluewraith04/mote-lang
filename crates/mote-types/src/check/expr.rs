@@ -114,7 +114,7 @@ impl Checker<'_, '_> {
             E::MapExpr(_) => "map literals",
             E::Closure(e) => return self.closure(e, span, expected),
             E::FstringExpr(_) => "f-strings",
-            E::WithExpr(_) => "`with`",
+            E::WithExpr(e) => return self.with_expr(e, span, expected),
             E::ScopeExpr(_) | E::SpawnExpr(_) => "tasks",
             E::ComptimeExpr(e) => return self.comptime_expr(e, span, expected),
             E::UnsafeExpr(_) => "`unsafe`",

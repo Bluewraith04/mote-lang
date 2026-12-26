@@ -1,0 +1,29 @@
+TITLE
+    attribute not allowed on this item
+
+RULE
+    An attribute is written on the kind of item it is for.
+
+WHY
+    Elsewhere it would mean nothing.
+
+WRONG
+        @move_only
+        fn open() {}
+
+        fn main() {}
+
+RIGHT
+        @move_only
+        struct File {
+            id: Int
+        }
+
+        fn main() {}
+
+FIXES
+    1. Remove the attribute.
+    2. Write it on a struct or an enum.
+
+SEE ALSO
+    E3082

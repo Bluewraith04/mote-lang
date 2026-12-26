@@ -23,4 +23,4 @@ FIXES
     1. Declare it with "var".
 
 SEE ALSO
-    E2040, E2033
+    E4014, E2033

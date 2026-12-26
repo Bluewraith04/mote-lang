@@ -1,0 +1,13 @@
+@move_only
+struct File {
+    id: Int
+}
+
+extend File: Drop {
+    fn drop(var self) {}
+}
+
+fn main() {
+    var file = File { id: 1 }
+    file.drop() //~ E3083
+}

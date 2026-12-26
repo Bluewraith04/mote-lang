@@ -1,0 +1,14 @@
+struct Door {
+    id: Int
+}
+
+extend Door: Close {
+    fn close(var self) {}
+}
+
+fn main() {
+    let door = Door { id: 1 }
+    with held = door {
+        let id = held.id
+    }
+}

@@ -1,0 +1,55 @@
+TITLE
+    partial move out of a type with Drop
+
+RULE
+    No field is moved out of a value whose type has `Drop`.
+
+WHY
+    `drop` is given the whole value.
+
+WRONG
+        @move_only
+        struct File {
+            id: Int
+        }
+
+        @move_only
+        struct Log {
+            file: File
+        }
+
+        extend Log: Drop {
+            fn drop(var self) {}
+        }
+
+        fn main() {
+            let log = Log { file: File { id: 1 } }
+            let file = log.file
+        }
+
+RIGHT
+        @move_only
+        struct File {
+            id: Int
+        }
+
+        @move_only
+        struct Log {
+            file: File
+        }
+
+        extend Log: Drop {
+            fn drop(var self) {}
+        }
+
+        fn main() {
+            let log = Log { file: File { id: 1 } }
+            let id = log.file.id
+        }
+
+FIXES
+    1. Move the whole value.
+    2. Exchange the field with `mem.replace`.
+
+SEE ALSO
+    E4011

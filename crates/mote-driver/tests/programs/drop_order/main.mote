@@ -1,0 +1,236 @@
+import std.mem
+import std.sys
+
+/// Says its name when it is dropped.
+@move_only
+struct Noisy {
+    id: Int
+}
+
+extend Noisy: Drop {
+    fn drop(var self) {
+        say("drop ")
+        number(self.id)
+        say("\n")
+    }
+}
+
+@move_only
+struct Pair {
+    first: Noisy
+    second: Noisy
+}
+
+@move_only
+struct Whole {
+    inside: Noisy
+}
+
+extend Whole: Drop {
+    fn drop(var self) {
+        say("drop whole\n")
+    }
+}
+
+struct Door {
+    id: Int
+}
+
+extend Door: Close {
+    fn close(var self) {
+        say("close ")
+        number(self.id)
+        say("\n")
+    }
+}
+
+fn say(text: StrSlice) {
+    let _ = sys.write(1, text)
+}
+
+fn digit(value: Int) {
+    match value {
+        0 => say("0"),
+        1 => say("1"),
+        2 => say("2"),
+        3 => say("3"),
+        4 => say("4"),
+        5 => say("5"),
+        6 => say("6"),
+        7 => say("7"),
+        8 => say("8"),
+        _ => say("9"),
+    }
+}
+
+/// Writes a number below a hundred.
+fn number(value: Int) {
+    if value >= 10 {
+        number(value / 10)
+    }
+    digit(value % 10)
+}
+
+fn door(id: Int) -> Door {
+    Door { id: id }
+}
+
+fn noisy(id: Int) -> Noisy {
+    Noisy { id: id }
+}
+
+fn look(value: Noisy) {
+    say("look ")
+    number(value.id)
+    say("\n")
+}
+
+fn eat(move value: Noisy) {
+    say("eat ")
+    number(value.id)
+    say("\n")
+}
+
+fn scopes() {
+    say("-- scopes\n")
+    let _first = noisy(1)
+    let _second = noisy(2)
+    {
+        let _inner = noisy(3)
+    }
+    say("end\n")
+}
+
+fn moves(flag: Bool) {
+    say("-- moves\n")
+    let kept = noisy(4)
+    let given = noisy(5)
+    if flag {
+        eat(move given)
+    }
+    look(kept)
+}
+
+fn temporaries() {
+    say("-- temporaries\n")
+    look(noisy(6))
+    let _ = noisy(7)
+    noisy(8)
+    say("end\n")
+}
+
+fn parameters(move a: Noisy, move b: Noisy) {
+    say("-- parameters\n")
+    let _local = noisy(11)
+}
+
+fn assigned() {
+    say("-- assigned\n")
+    var value = noisy(12)
+    value = noisy(13)
+    say("end\n")
+}
+
+fn early(flag: Bool) -> Int {
+    let _outer = noisy(14)
+    if flag {
+        let _inner = noisy(15)
+        return 1
+    }
+    2
+}
+
+fn loops() {
+    say("-- loops\n")
+    var turn = 0
+    while turn < 3 {
+        let _each = noisy(16)
+        turn += 1
+        if turn == 2 {
+            continue
+        }
+        if turn == 3 {
+            break
+        }
+        say("turn\n")
+    }
+}
+
+fn aggregates() {
+    say("-- aggregates\n")
+    let _pair = Pair { first: noisy(17), second: noisy(18) }
+    let _whole = Whole { inside: noisy(19) }
+    let _array: [Noisy; 2] = [noisy(20), noisy(21)]
+    say("end\n")
+}
+
+fn partly() {
+    say("-- partly\n")
+    let pair = Pair { first: noisy(22), second: noisy(23) }
+    eat(move pair.first)
+    say("end\n")
+}
+
+fn matched() {
+    say("-- matched\n")
+    var held = Some(noisy(24))
+    match held {
+        Some(value) => look(value),
+        None => say("empty\n"),
+    }
+    say("after\n")
+    match Some(noisy(25)) {
+        Some(value) => eat(move value),
+        None => say("empty\n"),
+    }
+    held = Some(noisy(26))
+    let kept = held.take()
+    say("end\n")
+}
+
+@move_only
+enum Side { Left(Noisy), Right(Noisy) }
+
+fn either() {
+    say("-- either\n")
+    for side in 0..2 {
+        var held = if side == 0 { Side.Left(noisy(29)) } else { Side.Right(noisy(30)) }
+        match held {
+            Side.Left(value) | Side.Right(value) => eat(move value),
+        }
+    }
+}
+
+fn replaced() {
+    say("-- replaced\n")
+    var place = noisy(27)
+    let old = mem.replace(var place, noisy(28))
+    mem.drop(move old)
+    say("end\n")
+}
+
+fn doors() {
+    say("-- with\n")
+    with a = door(1), b = door(2) {
+        say("inside\n")
+    }
+}
+
+fn main() {
+    scopes()
+    moves(true)
+    moves(false)
+    temporaries()
+    parameters(noisy(9), noisy(10))
+    assigned()
+    say("-- early\n")
+    let _ = early(true)
+    let _ = early(false)
+    loops()
+    aggregates()
+    partly()
+    matched()
+    replaced()
+    doors()
+    either()
+}
