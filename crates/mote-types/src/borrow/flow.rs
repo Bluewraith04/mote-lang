@@ -3,9 +3,9 @@
 
 use std::collections::BTreeSet;
 
-use mote_base::{Code, Diag, FxHashSet};
+use mote_base::{Code, Diag, FxHashSet, Span};
 
-use super::{Block, Event, How, Loan, Place};
+use super::{Block, Escape, Event, How, Loan, LoanKind, Place};
 use crate::body::{ExprId, LocalId, TypedBody};
 use crate::report::error;
 
@@ -24,6 +24,7 @@ fn before(event: &Event, live: &mut Live) {
         Event::Needed(local) => {
             live.insert(*local);
         }
+        Event::Leaves { from, .. } => live.extend(from.iter().copied()),
         Event::Hold {
             holder, from, more, ..
         } => {
@@ -71,6 +72,8 @@ fn liveness(graph: &[Block]) -> Vec<Live> {
 struct Flow<'a> {
     body: &'a TypedBody,
     loans: &'a [Loan],
+    /// The parameters `@borrows_from` allows a result to borrow from.
+    sources: Option<&'a [u32]>,
     /// Each move met: the place and the expression.
     moves: Vec<(Place, ExprId, mote_base::Span)>,
     reported: FxHashSet<ExprId>,
@@ -95,6 +98,7 @@ impl Flow<'_> {
             let loan = &self.loans[loan];
             if !live.contains(&holder)
                 || holder == place.root
+                || loan.kind == LoanKind::Entry
                 || !loan.place.overlaps(place)
                 || !loan.exclusive && how == How::Read
             {
@@ -167,6 +171,45 @@ impl Flow<'_> {
         });
     }
 
+    /// E4004, E4005 and E4051: what is wrong with a value that leaves with a
+    /// loan.
+    fn left(&self, to: Escape, loan: usize, at: Span) -> Option<Diag> {
+        let loan = &self.loans[loan];
+        if loan.kind == LoanKind::Again {
+            return None;
+        }
+        let name = self.name(loan.place.root);
+        let diag = match (to, loan.param) {
+            (Escape::Stored, _) => error(
+                Code::E4005,
+                at,
+                format!("a borrow of `{name}` is stored where it outlives the call"),
+                "What the caller sees may live longer than what is borrowed.",
+                "store an owned value, or keep the borrow in a local",
+            ),
+            (Escape::Returned, None) => error(
+                Code::E4004,
+                at,
+                format!("`{name}` does not live as long as this borrow"),
+                "A returned borrow comes from a parameter that the caller keeps.",
+                "return an owned value, or take the source as a parameter",
+            ),
+            (Escape::Returned, Some(param)) => {
+                if self.sources.is_none_or(|allowed| allowed.contains(&param)) {
+                    return None;
+                }
+                error(
+                    Code::E4051,
+                    at,
+                    format!("the result borrows from `{name}`, which `@borrows_from` leaves out"),
+                    "`@borrows_from` names every parameter the result borrows from.",
+                    "name it in `@borrows_from`",
+                )
+            }
+        };
+        Some(diag.secondary(loan.at, "borrowed here"))
+    }
+
     fn apply(&mut self, state: &mut State, live: &Live, event: &Event, diags: &mut Vec<Diag>) {
         match event {
             Event::Use {
@@ -226,10 +269,24 @@ impl Flow<'_> {
                 state.held.extend(found.into_iter().map(|l| (*holder, l)));
             }
             Event::Needed(_) => {}
+            Event::Leaves {
+                to,
+                loans,
+                from,
+                at,
+            } => {
+                let held = state.held.iter().filter(|(h, _)| from.contains(h));
+                let all: BTreeSet<usize> =
+                    loans.iter().copied().chain(held.map(|&(_, l)| l)).collect();
+                if let Some(diag) = all.iter().find_map(|&l| self.left(*to, l, *at)) {
+                    diags.push(diag);
+                }
+            }
             Event::End { local, at } => {
                 let dangling = state.held.iter().find(|&&(holder, loan)| {
                     holder != *local
                         && live.contains(&holder)
+                        && self.loans[loan].kind == LoanKind::Place
                         && self.loans[loan].place.root == *local
                 });
                 if let Some(&(_, loan)) = dangling {
@@ -251,11 +308,18 @@ impl Flow<'_> {
     }
 }
 
-pub(super) fn check(body: &TypedBody, graph: &[Block], loans: &[Loan], diags: &mut Vec<Diag>) {
+pub(super) fn check(
+    body: &TypedBody,
+    graph: &[Block],
+    loans: &[Loan],
+    sources: Option<&[u32]>,
+    diags: &mut Vec<Diag>,
+) {
     let exit = liveness(graph);
     let mut flow = Flow {
         body,
         loans,
+        sources,
         moves: Vec::new(),
         reported: FxHashSet::default(),
     };

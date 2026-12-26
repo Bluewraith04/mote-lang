@@ -1,0 +1,31 @@
+TITLE
+    var pattern over a non-MutRef item
+
+RULE
+    A var binding of a for loop names the place of a MutRef.
+
+WHY
+    A change to a copy of an item would be lost.
+
+WRONG
+        fn main() {
+            var values: [Int; 3] = [1, 2, 3]
+            for var value in values {
+                value += 1
+            }
+        }
+
+RIGHT
+        fn main() {
+            var values: [Int; 3] = [1, 2, 3]
+            for var value in values.iter_mut() {
+                value += 1
+            }
+        }
+
+FIXES
+    1. Walk iter_mut() to change the elements.
+    2. Drop var and bind the copy to a variable.
+
+SEE ALSO
+    E2041

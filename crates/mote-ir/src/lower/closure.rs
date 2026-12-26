@@ -221,6 +221,7 @@ impl Lowerer<'_, '_> {
             mote_base::ice!("a call of a value of type {ty:?}");
         };
         let params: Vec<(Convention, Ty)> = called.parameters().collect();
+        let params = self.effective(&params, called.ret);
         let sig = self.code_signature(&params, called.ret);
         let mut operands = Vec::new();
         let target = match callable::closure(ty) {

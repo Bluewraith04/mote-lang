@@ -16,6 +16,7 @@ pub(crate) mod ops;
 mod optional;
 mod pat;
 mod reflect;
+mod slice;
 
 use std::sync::Arc;
 
@@ -116,8 +117,6 @@ enum Site {
 #[derive(Default)]
 struct Flags {
     variable: bool,
-    /// A struct or enum at a `StrSlice`.
-    borrow_argument: bool,
 }
 
 impl Flags {
@@ -132,7 +131,6 @@ impl Flags {
             Ty::Var(_) => self.variable = true,
             Ty::Adt(_, args) if seen.insert(args) => {
                 for &arg in args.as_slice() {
-                    self.borrow_argument |= arg == Ty::StrSlice;
                     mote_base::stack_guard(|| self.visit(arg, seen));
                 }
             }
@@ -197,6 +195,10 @@ pub(crate) struct Checker<'a, 'db> {
     named: Vec<(Callee, ExprId)>,
     /// Its `?.` met so far.
     links: Vec<optional::Link>,
+    /// Set while the pattern of a `for` is checked.
+    walking: bool,
+    /// How many bindings name the place of a `MutRef`.
+    aliased: usize,
 }
 
 /// The body of a function and what it took to check it.
@@ -357,6 +359,8 @@ impl<'a, 'db> Checker<'a, 'db> {
             pending: Vec::new(),
             spine: Vec::new(),
             links: Vec::new(),
+            walking: false,
+            aliased: 0,
             changed: Vec::new(),
             named: Vec::new(),
             stages: Vec::new(),
@@ -693,9 +697,8 @@ impl Checker<'_, '_> {
         if found == Ty::Never {
             return id;
         }
-        if site == Site::Borrow && expected == Ty::StrSlice && found == Ty::String {
-            let span = self.body.expr(id).span;
-            return self.push(Ty::StrSlice, span, ExprKind::Borrow(id));
+        if let Some(view) = self.coerce_borrow(id, expected, site) {
+            return view;
         }
         if let Some(wrapped) = self.wrap(id, expected, site, code, message) {
             return wrapped;
@@ -813,7 +816,6 @@ impl Checker<'_, '_> {
     /// Replaces every variable by its type.
     fn write_back(&mut self) {
         let mut unknown: Option<Span> = None;
-        let mut borrowed: Option<Span> = None;
         let mut settle = |table: &InferTable, ty: &mut Ty, span: Span| {
             let mut found = table.default_of(*ty);
             let flags = Flags::of(found);
@@ -821,9 +823,6 @@ impl Checker<'_, '_> {
                 if unknown.is_none_or(|first| span.lo() < first.lo()) {
                     unknown = Some(span);
                 }
-                found = Ty::Error;
-            } else if flags.borrow_argument {
-                borrowed.get_or_insert(span);
                 found = Ty::Error;
             }
             *ty = found;
@@ -852,15 +851,6 @@ impl Checker<'_, '_> {
                     .collect();
                 *args = TyList::new(&types);
             }
-        }
-        if let Some(span) = borrowed {
-            self.report(
-                Code::E2018,
-                span,
-                "a type argument cannot be a `StrSlice`",
-                "A borrow type is not a type argument.",
-                "use a `String`",
-            );
         }
         // Another error usually explains an unknown type.
         if let Some(span) = unknown

@@ -1,6 +1,8 @@
-//! Growable lists and views of them, which exist while the program is
-//! compiled.
+//! Growable lists, which exist while the program is compiled, and views of
+//! values that stand one after another.
 
+import pkg.fmt.Display
+import pkg.fmt.stderr
 import pkg.ops.Index
 
 /// Values one after another. A copy is independent of the one it was made
@@ -66,13 +68,14 @@ extend<T> List<T>: IntoIter {
 }
 
 /// Elements that another value holds.
+@borrow
 pub struct Slice<T> {
     handle: USize
 }
 
 extend<T> Slice<T> {
     pub fn len(self) -> Int {
-        loop {}
+        self.len()
     }
 
     pub fn is_empty(self) -> Bool {
@@ -84,11 +87,73 @@ extend<T> Slice<T>: Index<Int> {
     type Output = T
 
     fn index(self, i: Int) -> T {
-        loop {}
+        self[i]
     }
 }
 
+/// Elements that another value holds, which may be written through it.
+@borrow
+pub struct MutSlice<T> {
+    handle: USize
+}
+
+extend<T> MutSlice<T> {
+    pub fn len(self) -> Int {
+        self.len()
+    }
+
+    pub fn is_empty(self) -> Bool {
+        self.len() == 0
+    }
+
+    /// The places of the elements, in order, to be changed.
+    pub fn iter_mut(self) -> IterMut<T> {
+        IterMut { items: self, at: 0 }
+    }
+}
+
+extend<T> MutSlice<T>: Index<Int> {
+    type Output = T
+
+    fn index(self, i: Int) -> T {
+        self[i]
+    }
+}
+
+/// The place of one element, to be read and written.
+@borrow
+@move_only
+pub struct MutRef<T: ?Copyable> {
+    handle: USize
+}
+
+/// The places of the elements of a slice, in order.
+@borrow
+pub struct IterMut<T> {
+    items: MutSlice<T>
+    at: Int
+}
+
+extend<T> IterMut<T>: Iter {
+    type Item = MutRef<T>
+
+    fn next(var self) -> MutRef<T>? {
+        if self.at >= self.items.len() {
+            return null
+        }
+        let at = self.at
+        self.at += 1
+        element(self.items, at)
+    }
+}
+
+/// The place of the element of `items` at `at`, which the compiler writes.
+fn element<T>(items: MutSlice<T>, at: Int) -> MutRef<T> {
+    loop {}
+}
+
 /// The elements of a slice, in order.
+@borrow
 pub struct SliceIter<T> {
     items: Slice<T>
     at: Int
@@ -114,6 +179,40 @@ extend<T> Slice<T>: IntoIter {
     fn into_iter(move self) -> SliceIter<T> {
         SliceIter { items: self, at: 0 }
     }
+}
+
+/// Writes that `index` is outside `length` elements, before the fault.
+fn index_fault(index: Int, length: Int) {
+    var out = stderr()
+    let _ = out.write("fault: index out of bounds: index ")
+    let _ = Display.fmt(index, var out)
+    let _ = out.write(" out of bounds for length ")
+    let _ = Display.fmt(length, var out)
+    let _ = out.write("\n")
+}
+
+/// Writes that the range is outside `length` elements, before the fault.
+fn range_fault(start: Int, end: Int, inclusive: Bool, length: Int) {
+    var out = stderr()
+    let _ = out.write("fault: slice range out of bounds: range ")
+    let _ = Display.fmt(start, var out)
+    if inclusive {
+        let _ = out.write("..=")
+    } else {
+        let _ = out.write("..")
+    }
+    let _ = Display.fmt(end, var out)
+    let _ = out.write(" out of bounds for length ")
+    let _ = Display.fmt(length, var out)
+    let _ = out.write("\n")
+}
+
+/// Writes that a string is sliced inside a character, before the fault.
+fn boundary_fault(index: Int) {
+    var out = stderr()
+    let _ = out.write("fault: not a char boundary: byte index ")
+    let _ = Display.fmt(index, var out)
+    let _ = out.write(" is not a char boundary\n")
 }
 
 /// Every value a walk gives.

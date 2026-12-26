@@ -29,14 +29,13 @@ impl Checker<'_, '_> {
         span: Span,
         expected: Option<Ty>,
     ) -> ExprId {
-        let (Some(start), Some(end)) = (range.start(), range.end()) else {
-            self.unsupported(span, "open ranges");
-            return self.poison(span);
-        };
         let inclusive = range
             .syntax()
             .children_with_tokens()
             .any(|e| e.kind() == SyntaxKind::DOT2_EQ);
+        let (Some(start), Some(end)) = (range.start(), range.end()) else {
+            return self.open_range(range.start(), range.end(), inclusive, span, expected);
+        };
         let name = if inclusive { "RangeInclusive" } else { "Range" };
         let Some(def) = self.map.std_item("range", name) else {
             return self.poison(span);
@@ -70,6 +69,56 @@ impl Checker<'_, '_> {
             base: None,
         };
         self.push(Ty::Adt(def, TyList::new(&[item])), span, kind)
+    }
+
+    /// `a..`, `..b` or `..` as a value.
+    fn open_range(
+        &mut self,
+        start: Option<ast::Expr>,
+        end: Option<ast::Expr>,
+        inclusive: bool,
+        span: Span,
+        expected: Option<Ty>,
+    ) -> ExprId {
+        if inclusive {
+            self.unsupported(span, "ranges with `..=` and no start");
+            return self.poison(span);
+        }
+        let name = match (&start, &end) {
+            (Some(_), _) => "RangeFrom",
+            (None, Some(_)) => "RangeTo",
+            (None, None) => "RangeFull",
+        };
+        let Some(def) = self.map.std_item("range", name) else {
+            return self.poison(span);
+        };
+        let hint = expected.and_then(|ty| match ty {
+            Ty::Adt(found, args) if found == def => args.as_slice().first().copied(),
+            _ => None,
+        });
+        let mut fields = Vec::new();
+        let mut arguments = Vec::new();
+        if let Some(bound) = start.or(end) {
+            let id = self.expr(&bound, hint);
+            let item = self.ty_of(id);
+            let integer = matches!(item, Ty::Int(_)) || self.table.kind(item) == Some(VarKind::Int);
+            if !integer {
+                if !matches!(item, Ty::Error | Ty::Never) {
+                    let at = self.body.expr(id).span;
+                    self.unsupported(at, "ranges of types other than integers");
+                }
+                return self.poison(span);
+            }
+            fields.push((0, id));
+            arguments.push(item);
+        }
+        let kind = ExprKind::Construct {
+            adt: def,
+            variant: 0,
+            fields,
+            base: None,
+        };
+        self.push(Ty::Adt(def, TyList::new(&arguments)), span, kind)
     }
 
     /// `into_iter` on `source` and `next` on the iterator it gives.

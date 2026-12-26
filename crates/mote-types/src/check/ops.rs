@@ -5,6 +5,7 @@ use mote_syntax::ast::{self, AstNode};
 use mote_syntax::{SyntaxElement, SyntaxNode, SyntaxToken};
 
 use super::index::Lifted;
+use super::slice::Seq;
 use super::{Checker, Site};
 use crate::body::{BinaryOp, ExprId, ExprKind, Literal, UnaryOp};
 use crate::infer::VarKind;
@@ -47,6 +48,8 @@ pub(super) fn is_null(expr: &ast::Expr) -> bool {
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum Place {
     Mutable,
+    /// An element of a `Slice`, which is only read.
+    ReadOnly,
     /// The root binding cannot change.
     Immutable(crate::body::LocalId),
     Temporary,
@@ -262,7 +265,31 @@ impl Checker<'_, '_> {
             }
         }
         let left_ty = self.ty_of(left);
-        if self.class(left_ty) == Class::Other
+        // A `StrSlice` compares by the traits `std` gives it, and a literal
+        // beside one is a `StrSlice`.
+        let (mut left, mut left_ty) = (left, left_ty);
+        let mut sliced_text = false;
+        if compares && matches!(self.table.resolve(left_ty), Ty::String | Ty::StrSlice) {
+            let right = self.operand(written, left_ty);
+            let (of_left, of_right) = (self.ty_of(left), self.ty_of(right));
+            let slices = [of_left, of_right].map(|t| self.table.resolve(t) == Ty::StrSlice);
+            let literal = |c: &Self, id| {
+                matches!(c.body.expr(id).kind, ExprKind::Literal(Literal::String(_)))
+            };
+            let mut right = right;
+            if slices[0] && !slices[1] && literal(self, right) {
+                right = self.view(right, Ty::StrSlice);
+            } else if slices[1] && !slices[0] && literal(self, left) {
+                left = self.view(left, Ty::StrSlice);
+                left_ty = Ty::StrSlice;
+            }
+            let right_ty = self.ty_of(right);
+            sliced_text = self.table.resolve(left_ty) == Ty::StrSlice
+                && self.table.resolve(right_ty) == Ty::StrSlice;
+            written = Operand::Checked(right);
+        }
+        let by_trait = self.class(left_ty) == Class::Other || sliced_text;
+        if by_trait
             && let Some((lang, method)) = Lang::of_operator(op)
             && let Some(call) = self.operator_call(lang, method, left, Some(written), span)
         {
@@ -382,7 +409,21 @@ impl Checker<'_, '_> {
                     Place::Immutable(local)
                 }
             }
-            ExprKind::Field { base, .. } | ExprKind::Index { base, .. } => self.place(base),
+            ExprKind::Field { base, .. } => self.place(base),
+            // An element of a `MutSlice` is written whatever holds the slice.
+            ExprKind::Index { base, .. } => match self.elements_of(self.ty_of(base)) {
+                Some(Seq::Slice(_)) => Place::ReadOnly,
+                Some(Seq::MutSlice(_)) => {
+                    self.place(base);
+                    Place::Mutable
+                }
+                _ => self.place(base),
+            },
+            // A `MutRef` names a place that may change.
+            ExprKind::Deref(reference) => {
+                self.place(reference);
+                Place::Mutable
+            }
             // A reported expression is not reported again.
             ExprKind::Error => Place::Mutable,
             _ => Place::Temporary,
@@ -422,6 +463,16 @@ impl Checker<'_, '_> {
                         "declare it with `var`",
                     )
                     .secondary(declared, "declared here"),
+                );
+            }
+            Place::ReadOnly => {
+                let at = self.body.expr(place).span;
+                self.report(
+                    Code::E2042,
+                    at,
+                    "an element of a `Slice` cannot be assigned to",
+                    "A `Slice` is read only.",
+                    "take a `MutSlice`",
                 );
             }
             Place::Temporary => {

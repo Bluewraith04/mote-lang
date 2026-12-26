@@ -1,0 +1,10 @@
+import std.sys
+
+fn cut(text: StrSlice, end: Int) -> Int {
+    text[..end].len()
+}
+
+fn main() {
+    let _ = sys.write(1, "before\n")
+    let unused = cut("é", 1)
+}

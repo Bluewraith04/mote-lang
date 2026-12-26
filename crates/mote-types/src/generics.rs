@@ -12,7 +12,7 @@ use crate::collect::name_of;
 use crate::defs::{DefMap, Entity, def_map};
 use crate::infer::{InferTable, VarKind};
 use crate::lower::TypeScope;
-use crate::report::{error, node_span, unsupported};
+use crate::report::{error, node_span};
 use crate::sig::{AdtSig, SigKind, declaration, item_signature, name_span};
 use crate::traits::segment_name;
 use crate::ty::{DefId, DefKind, Ty, TyList};
@@ -113,11 +113,6 @@ impl<'db> Site<'_, 'db> {
             diags: self.diags,
             projecting: 0,
         }
-    }
-
-    fn report_unsupported(&mut self, node: &SyntaxNode, what: &str) {
-        self.diags
-            .push(unsupported(node_span(self.file, node), what));
     }
 
     /// Adds the parameters of one list to those in scope.
@@ -261,10 +256,6 @@ impl<'db> Site<'_, 'db> {
         }
         // The parameters of a conformance may appear in the trait instead.
         if item.trait_type().is_some() {
-            if ty == Ty::StrSlice {
-                self.report_unsupported(written.syntax(), "traits for `StrSlice`");
-                return (params, None);
-            }
             return (params, Some(ty));
         }
         if !matches!(ty, Ty::Adt(..)) && self.map.primitive_owner(ty).is_none() {

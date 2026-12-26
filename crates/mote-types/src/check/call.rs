@@ -8,6 +8,7 @@ use super::expr::Resolved;
 use super::generic::{Choice, Written};
 use super::method::Member;
 use super::ops::{Operand, Place};
+use super::slice::Seq;
 use super::{Checker, Site};
 use crate::body::{Callee, ExprId, ExprKind};
 use crate::collect::name_ref;
@@ -397,6 +398,16 @@ impl Checker<'_, '_> {
         {
             return len;
         }
+        let (receiver, ty) = self.dereferenced(receiver, ty);
+        // The elements of an array are changed through a slice of it.
+        let (receiver, ty) = match self.elements_of(ty) {
+            Some(Seq::Array(element, _)) if name.as_str() == "iter_mut" => {
+                self.require_mutable(receiver);
+                let ty = self.mut_slice_of(element);
+                (self.view(receiver, ty), ty)
+            }
+            _ => (receiver, ty),
+        };
         let Some(method) = self.find_method(ty, name, name_span, span) else {
             self.stray(args);
             return self.poison(span);
@@ -427,6 +438,16 @@ impl Checker<'_, '_> {
                 format!("`{name}` would change a copy"),
                 "`a[i]` gives a copy of the value.",
                 "bind it with `var`, change it and assign it back",
+            );
+        }
+        if convention == Convention::Var && self.place(receiver) == Place::ReadOnly {
+            let at = self.body.expr(receiver).span;
+            self.report(
+                Code::E2033,
+                at,
+                format!("`{name}` would change an element of a `Slice`"),
+                "A `Slice` is read only.",
+                "take a `MutSlice`",
             );
         }
         // A temporary may change: it is a place of its own.
@@ -746,7 +767,7 @@ impl Checker<'_, '_> {
         );
     }
 
-    fn require_mutable(&mut self, id: ExprId) {
+    pub(super) fn require_mutable(&mut self, id: ExprId) {
         if self.place(id) == Place::Mutable {
             return;
         }
@@ -881,7 +902,16 @@ impl Checker<'_, '_> {
         let id = self.expr(&value, Some(param.ty));
         // A closure or a function written in the call is a temporary of its own.
         let written_here = matches!(self.body.expr(id).kind, ExprKind::Closure { .. });
+        // `var array` lends the elements to a `MutSlice`.
+        if marker.as_ref().is_some_and(|m| m.var)
+            && let Some(slice) = self.lend_mutably(id, param.ty)
+        {
+            return slice;
+        }
         match (param.convention, marker) {
+            // A `MutRef` names a place that may change, whatever holds it.
+            (Convention::Var, Some(marker))
+                if marker.var && self.referred(self.ty_of(id)).is_some() => {}
             (Convention::Var, Some(marker)) if marker.var => self.require_mutable(id),
             (Convention::Var, None) if written_here => {}
             (Convention::Var, _) => {

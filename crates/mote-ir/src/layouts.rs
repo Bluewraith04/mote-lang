@@ -77,7 +77,7 @@ impl<'a, 'cx> Types<'a, 'cx> {
         if matches!(ty, Ty::Null | Ty::Never) || self.is_erased(ty) {
             return None;
         }
-        Some(match ty {
+        Some(match def_map(self.cx, ()).represented(ty) {
             Ty::Adt(..) | Ty::StrSlice | Ty::Fn(..) | Ty::Closure(..) => {
                 Type::Agg(self.agg(f, ty)?)
             }
@@ -93,6 +93,8 @@ impl<'a, 'cx> Types<'a, 'cx> {
 
     /// The aggregate layout of a struct, enum or string slice.
     pub fn agg(&mut self, f: &mut Function, ty: Ty) -> Option<AggId> {
+        // Every slice has the one layout of a `StrSlice`.
+        let ty = def_map(self.cx, ()).represented(ty);
         if let Some(&known) = self.aggs.get(&ty) {
             return known;
         }

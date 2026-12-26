@@ -38,6 +38,8 @@ pub struct FnSig {
     pub receiver: Option<(Convention, Ty)>,
     pub params: Vec<ParamSig>,
     pub ret: Ty,
+    /// The parameters named by `@borrows_from`, counting the receiver first.
+    pub borrows_from: Option<Vec<u32>>,
 }
 
 impl FnSig {
@@ -401,6 +403,7 @@ fn constant_signature(
         receiver: None,
         params: Vec::new(),
         ret,
+        borrows_from: None,
     })
 }
 
@@ -421,13 +424,14 @@ fn stored(scope: &mut TypeScope<'_, '_>, written: Option<ast::Type>, level: Vis)
     };
     let ty = scope.lower(&written);
     let span = node_span(scope.file, written.syntax());
-    if ty == Ty::StrSlice {
+    let borrows = |def| crate::copy::declared_borrow(scope.cx, def);
+    if crate::copy::names_borrow(scope.cx, ty) && !scope.owner.is_some_and(borrows) {
         scope.diags.push(error(
             Code::E2018,
             span,
-            "a field cannot hold a `StrSlice`",
-            "A borrow type is not stored in a struct or enum.",
-            "store a `String`",
+            "a field cannot hold a borrow type",
+            "A borrow type is stored only in a struct or enum marked `@borrow`.",
+            "store the owning type, such as `String` or `List<T>`",
         ));
     }
     private_in_public(scope.map, level, ty, span, scope.diags);
@@ -518,11 +522,47 @@ fn function(scope: &mut TypeScope<'_, '_>, data: &DefData, f: &ast::FnItem) -> F
         Some(written) => lower(scope, Some(written)),
         None => Ty::Null,
     };
+    let borrows_from = borrows_from(scope, f, receiver.is_some(), &params);
     FnSig {
         receiver,
         params,
         ret,
+        borrows_from,
     }
+}
+
+/// The parameters `@borrows_from` names, and E4050 for a name that is none.
+fn borrows_from(
+    scope: &mut TypeScope<'_, '_>,
+    f: &ast::FnItem,
+    receiver: bool,
+    params: &[ParamSig],
+) -> Option<Vec<u32>> {
+    let attr = f
+        .syntax()
+        .children()
+        .filter_map(ast::Attr::cast)
+        .find(|a| crate::when::attr_name(a) == "borrows_from")?;
+    let mut found = Vec::new();
+    for arg in attr.args() {
+        let name = arg.syntax().text().to_string();
+        let name = name.trim();
+        let first = u32::from(receiver);
+        if receiver && name == "self" {
+            found.push(0);
+        } else if let Some(at) = params.iter().position(|p| p.name.as_str() == name) {
+            found.push(first + at as u32);
+        } else {
+            scope.diags.push(error(
+                Code::E4050,
+                node_span(scope.file, arg.syntax()),
+                format!("`{name}` is not a parameter of this function"),
+                "`@borrows_from` names the parameters the result borrows from.",
+                "write the name of a parameter",
+            ));
+        }
+    }
+    Some(found)
 }
 
 fn convention(var: bool, moved: bool) -> Convention {

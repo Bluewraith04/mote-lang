@@ -9,6 +9,7 @@ mod expr;
 mod intrinsic;
 mod ops;
 mod pat;
+mod slice;
 mod start;
 
 pub(crate) use drop::drop_methods;
@@ -398,7 +399,7 @@ impl Lowerer<'_, '_> {
 
     fn signature_of(&mut self, declared: &[(Convention, Ty)], ret: Ty) -> Signature {
         let mut params = Vec::new();
-        for &(convention, ty) in declared {
+        for (convention, ty) in self.effective(declared, ret) {
             if let Some(ty) = self.param_type(convention, ty) {
                 params.push(ty);
             }
@@ -423,6 +424,7 @@ impl Lowerer<'_, '_> {
     /// Lowers the body as a function of `declared`. The body of a closure has
     /// `captures`, and takes the address of its value before its parameters.
     fn run(&mut self, declared: &[(Convention, Ty)], ret: Ty, captures: Option<&[LocalId]>) {
+        let declared = &self.effective(declared, ret)[..];
         let typed = self.typed();
         let mut ir_sig = self.signature_of(declared, ret);
         if captures.is_some() {
@@ -484,8 +486,15 @@ impl Lowerer<'_, '_> {
             }
         }
         let root = typed.typed.root;
-        if self.map.std_item("mem", "replace") == Some(self.body_instance.0) {
+        let written = Some(self.body_instance.0);
+        if self.map.std_item("mem", "replace") == written {
             self.replace(declared);
+        } else if self.map.std_item("mem", "get") == written {
+            self.get(declared);
+        } else if self.map.std_item("mem", "set") == written {
+            self.set(declared);
+        } else if self.map.std_item("list", "element") == written {
+            self.element();
         } else if let Ok(value) = self.lower_expr(root) {
             let values: Vec<ValueId> = value.into_iter().collect();
             if self.b.current().is_some() {
@@ -529,9 +538,15 @@ impl Lowerer<'_, '_> {
         for &local in typed.typed.closures.iter().flat_map(|c| &c.captures) {
             taken[local as usize] = true;
         }
+        // The rest of a matched array is a slice of it where it is.
+        for (value, pat) in typed.typed.matches() {
+            if typed.typed.names_rest(pat) {
+                mark_root(&typed.typed, value, &mut taken);
+            }
+        }
         for expr in &typed.typed.exprs {
             // Elements are reached through the address of the array.
-            if let ExprKind::Index { base, .. } = expr.kind {
+            if let ExprKind::Index { base, .. } | ExprKind::Slice { base, .. } = expr.kind {
                 mark_root(&typed.typed, base, &mut taken);
             }
             if let ExprKind::CallValue {
@@ -559,10 +574,13 @@ impl Lowerer<'_, '_> {
             let SigKind::Fn(callee) = &signature.kind else {
                 continue;
             };
-            if let (Some(receiver), Some((Convention::Var, _))) = (receiver, &callee.receiver) {
+            let declared = self.effective(&declared_params(callee), callee.ret);
+            if let Some(receiver) = receiver
+                && callee.receiver.is_some()
+                && declared[0].0 == Convention::Var
+            {
                 mark_root(&typed.typed, *receiver, &mut taken);
             }
-            let declared = declared_params(callee);
             for &(param, arg) in args {
                 let at = param as usize + usize::from(receiver.is_some());
                 if declared[at].0 == Convention::Var {
@@ -655,8 +673,14 @@ fn in_place_bindings(body: &mote_types::body::TypedBody) -> Vec<bool> {
                 found[*local as usize] |= body.local(*local).mutable;
             }
             PatKind::Variant { fields, .. } => inner(fields),
-            PatKind::Array { prefix, suffix, .. } => {
+            PatKind::Array {
+                prefix,
+                named,
+                suffix,
+                ..
+            } => {
                 inner(prefix);
+                inner(named.as_slice());
                 inner(suffix);
             }
             PatKind::Or(alternatives) => inner(alternatives),
@@ -666,6 +690,14 @@ fn in_place_bindings(body: &mote_types::body::TypedBody) -> Vec<bool> {
     let mut found = vec![false; body.locals.len()];
     body.in_place_matches()
         .for_each(|(_, pat)| visit(body, pat, &mut found));
+    // What is bound behind a `MutRef` names the value it refers to.
+    for pat in &body.pats {
+        if let PatKind::Deref(inner) = pat.kind
+            && let PatKind::Binding { local, .. } = body.pat(inner).kind
+        {
+            found[local as usize] = true;
+        }
+    }
     found
 }
 

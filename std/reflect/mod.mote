@@ -51,6 +51,7 @@ pub enum TypeKind {
     Other,
 }
 
+@borrow
 pub struct TypeInfo {
     pub kind: TypeKind
     pub name: String
@@ -69,6 +70,7 @@ pub struct TypeInfo {
     pub doc: String
 }
 
+@borrow
 pub struct FieldInfo {
     /// `"0"`, `"1"` and so on for the fields of a tuple.
     pub name: String
@@ -81,6 +83,7 @@ pub struct FieldInfo {
     pub doc: String
 }
 
+@borrow
 pub struct VariantInfo {
     pub name: String
     pub index: Int
@@ -92,11 +95,13 @@ pub struct VariantInfo {
 }
 
 /// One `key = value` of an `@meta` attribute.
+@borrow
 pub struct MetaEntry {
     pub key: String
     pub value: MetaValue
 }
 
+@borrow
 pub enum MetaValue { Bool(Bool), Int(Int), Float(Float), Str(String), List(Slice<MetaValue>) }
 
 pub enum ItemKind { Struct, Class, Enum }
@@ -106,6 +111,7 @@ pub enum Vis { Private, Pkg, Pub }
 pub enum VariantShape { Unit, Tuple, Named }
 
 /// A declaration as it is written, which a derive generator reads.
+@borrow
 pub struct DeriveInput {
     pub kind: ItemKind
     pub name: String
@@ -127,6 +133,7 @@ pub struct GenericParamInfo {
     pub default_text: String
 }
 
+@borrow
 pub struct DeriveField {
     /// `"0"`, `"1"` and so on for the fields of a tuple struct or variant.
     pub name: String
@@ -137,6 +144,7 @@ pub struct DeriveField {
     pub doc: String
 }
 
+@borrow
 pub struct DeriveVariant {
     pub name: String
     pub shape: VariantShape

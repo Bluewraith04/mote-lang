@@ -18,8 +18,11 @@ pub trait Heap {
     fn string(&mut self, text: &Arc<str>) -> Option<Ptr>;
     /// The handle of a list of values laid out one after another.
     fn list(&mut self, items: Vec<Blob>) -> Option<u64>;
+    /// A pointer to constant elements `stride` bytes apart.
+    fn array(&mut self, items: Vec<Blob>, stride: u64) -> Option<Ptr>;
     fn read_string(&self, ptr: Ptr, length: Option<u64>) -> Option<Arc<str>>;
     fn read_list(&self, handle: u64) -> Option<Vec<Blob>>;
+    fn read_array(&self, ptr: Ptr, stride: u64, count: u64) -> Option<Vec<Blob>>;
 }
 
 /// Reads and writes values of source types.
@@ -38,8 +41,10 @@ pub enum Shape {
     StrSlice,
     /// Elements one after another.
     Array(Ty, u64),
-    /// `List` or `Slice`, which only compile time code has.
+    /// `List`, which only compile time code has.
     List(Ty),
+    /// A length and the address of the elements.
+    Slice(Ty),
     /// The field types of each variant; a struct has one.
     Adt(Vec<Vec<Ty>>),
     /// No bytes.
@@ -67,11 +72,13 @@ impl Codec<'_, '_> {
                 {
                     return Shape::Array(element, length);
                 }
-                if (map.std_item("list", "List") == Some(def)
-                    || map.std_item("list", "Slice") == Some(def))
+                if map.std_item("list", "List") == Some(def)
                     && let Some(&element) = of.first()
                 {
                     return Shape::List(element);
+                }
+                if let Some(element) = map.slice_element(ty) {
+                    return Shape::Slice(element);
                 }
                 match adt_instance(self.cx, (def, args)) {
                     Some(adt) => Shape::Adt(
@@ -177,6 +184,20 @@ impl Codec<'_, '_> {
                 let handle = heap.list(blobs)?;
                 out.set_int(0, layout.size, u128::from(handle));
             }
+            (ConstValue::List(items), Shape::Slice(element)) => {
+                let offsets = Self::offsets(&layout);
+                let &[length_at, data_at] = *offsets.first()? else {
+                    return None;
+                };
+                let stride = self.layout(element)?.size;
+                let mut blobs = Vec::with_capacity(items.len());
+                for item in items {
+                    blobs.push(self.encode(item, element, heap)?);
+                }
+                out.set_int(length_at, 8, items.len() as u128);
+                let data = heap.array(blobs, stride)?;
+                out.set_ptr(data_at, self.pointer_bytes(), data);
+            }
             (ConstValue::Null, _) => {}
             _ => return None,
         }
@@ -230,6 +251,22 @@ impl Codec<'_, '_> {
                 let handle = blob.int(0, size) as u64;
                 let mut items = Vec::new();
                 for item in heap.read_list(handle)? {
+                    items.push(mote_base::stack_guard(|| {
+                        self.decode(&item, element, heap)
+                    })?);
+                }
+                ConstValue::List(items)
+            }
+            Shape::Slice(element) => {
+                let offsets = Self::offsets(&layout);
+                let &[length_at, data_at] = *offsets.first()? else {
+                    return None;
+                };
+                let length = blob.int(length_at, 8) as u64;
+                let data = *blob.ptrs.get(&data_at)?;
+                let stride = self.layout(element)?.size;
+                let mut items = Vec::new();
+                for item in heap.read_array(data, stride, length)? {
                     items.push(mote_base::stack_guard(|| {
                         self.decode(&item, element, heap)
                     })?);

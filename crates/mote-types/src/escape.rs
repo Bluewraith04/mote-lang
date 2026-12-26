@@ -206,7 +206,14 @@ impl<'a> Escape<'a, '_> {
                 self.expr(*lhs, false);
                 self.expr(*rhs, false);
             }
-            ExprKind::Cast(operand) | ExprKind::Borrow(operand) => self.expr(*operand, false),
+            ExprKind::Cast(operand) | ExprKind::Deref(operand) => self.expr(*operand, false),
+            ExprKind::Slice {
+                base, start, end, ..
+            } => {
+                for part in [Some(*base), *start, *end].into_iter().flatten() {
+                    self.expr(part, false);
+                }
+            }
             ExprKind::Loop { body, .. } => self.expr(*body, true),
             ExprKind::While {
                 conditions, body, ..

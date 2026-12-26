@@ -20,10 +20,15 @@ pub import pkg.hash.Hasher
 pub import pkg.iter.IntoIter
 pub import pkg.iter.Iter
 pub import pkg.list.List
+pub import pkg.list.MutRef
+pub import pkg.list.MutSlice
 pub import pkg.list.Slice
 pub import pkg.ops.Close
 pub import pkg.ops.Drop
 pub import pkg.option.Option
 pub import pkg.range.Range
+pub import pkg.range.RangeFrom
+pub import pkg.range.RangeFull
 pub import pkg.range.RangeInclusive
+pub import pkg.range.RangeTo
 pub import pkg.result.Result

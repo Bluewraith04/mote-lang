@@ -5,21 +5,25 @@
 use mote_base::{Code, Diag, FxHashSet, Span};
 use mote_db::Cx;
 
-use super::{Block, Event, How, Loan, Ownership, Place, Step};
+use super::{Block, Escape, Event, How, Loan, LoanKind, Ownership, Place, Step, stores_borrow};
 use crate::body::{
     BinaryOp, Callee, Condition, ExprId, ExprKind, Literal, LocalId, LoopId, PatId, PatKind, Stmt,
     TypedBody,
 };
 use crate::callable;
 use crate::coherence::shown;
-use crate::copy::{implements_drop, is_move_only, refused, refused_arguments};
+use crate::comptime::has_indirections;
+use crate::copy::{
+    declared_borrow, implements_drop, is_borrow, is_exclusive_borrow, is_move_only, refused,
+    refused_arguments,
+};
 use crate::defs::DefMap;
-use crate::generics::GenericParam;
+use crate::generics::{GenericParam, mentions};
 use crate::lang::Lang;
 use crate::report::{error, refusal, warning};
 use crate::sig::{Convention, item_signature};
 use crate::traits::conformance;
-use crate::ty::{DefId, DefKind, Ty};
+use crate::ty::{DefId, DefKind, Ty, TyList};
 
 /// Whose value a local names.
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -55,6 +59,8 @@ enum Claim {
 enum Source {
     Loan(usize),
     Holder(LocalId),
+    /// A borrow of a value that lives to the end of its statement.
+    Temporary(Span),
 }
 
 type Sources = Vec<Source>;
@@ -77,6 +83,8 @@ struct Loop {
 pub(super) struct Built {
     pub graphs: Vec<Vec<Block>>,
     pub loans: Vec<Loan>,
+    /// The parameters `@borrows_from` allows a result to borrow from.
+    pub sources: Option<Vec<u32>>,
     pub ownership: Ownership,
 }
 
@@ -86,11 +94,20 @@ struct Builder<'a, 'db> {
     body: &'a TypedBody,
     def: DefId,
     params: &'a [GenericParam],
+    /// A type parameter taken to be a borrow type.
+    assumed: Option<u32>,
     bindings: Vec<Binding>,
     graph: Vec<Block>,
     at: usize,
     done: Vec<Vec<Block>>,
     loans: Vec<Loan>,
+    /// The parameter each local is, where a result may borrow from it.
+    source_param: Vec<Option<u32>>,
+    /// Whether the body being walked returns a borrow of the function's.
+    returns_borrow: bool,
+    /// What a closure stores into its captures: the local, and the borrow it
+    /// then holds.
+    kept: Vec<(LocalId, Sources)>,
     scopes: Vec<Vec<LocalId>>,
     loops: Vec<Loop>,
     claims: Vec<(Place, Claim, Span)>,
@@ -155,8 +172,215 @@ impl Builder<'_, '_> {
                 };
                 self.part(base, Step::Index(constant))
             }
-            ExprKind::Borrow(operand) => self.place_of(operand),
+            ExprKind::Deref(reference) => self.part(reference, Step::Deref),
             _ => None,
+        }
+    }
+
+    // Borrows.
+
+    /// Whether a value of `ty` is a view of elements that stand elsewhere.
+    fn is_view(&self, ty: Ty) -> bool {
+        match ty {
+            Ty::StrSlice => true,
+            Ty::Adt(def, _) => [
+                self.map.std_item("list", "Slice"),
+                self.map.std_item("list", "MutSlice"),
+            ]
+            .contains(&Some(def)),
+            _ => false,
+        }
+    }
+
+    fn borrows(&self, ty: Ty) -> bool {
+        is_borrow(self.cx, self.map, ty) || self.assumed.is_some_and(|at| mentions(ty, at))
+    }
+
+    /// E4005 for a borrow given to a generic function that keeps it.
+    fn kept_by_callee(&mut self, id: ExprId, def: DefId, args: TyList) {
+        for (at, &arg) in args.as_slice().iter().enumerate() {
+            if !self.borrows(arg) || !stores_borrow(self.cx, (def, at as u32)) {
+                continue;
+            }
+            let (Some(data), span) = (self.map.def(def), self.body.expr(id).span) else {
+                continue;
+            };
+            let name = data.name;
+            let diag = error(
+                Code::E4005,
+                span,
+                format!("`{name}` keeps a value of this borrow type past the call"),
+                "A borrow is not stored where it outlives the call.",
+                "give it an owned value",
+            );
+            self.report(diag, Code::E4005, span);
+        }
+    }
+
+    /// Whether a place is reached through a view or a `MutRef`.
+    fn through_reference(&self, place: &Place, within: &[Ty]) -> bool {
+        place
+            .path
+            .iter()
+            .zip(within)
+            .any(|(step, &base)| match step {
+                Step::Deref => true,
+                Step::Index(_) => self.is_view(base),
+                Step::Field(_) => false,
+            })
+    }
+
+    fn loan(&mut self, place: Place, exclusive: bool, at: Span, kind: LoanKind) -> Source {
+        let param = self.source_param[place.root as usize];
+        self.loans.push(Loan {
+            place,
+            exclusive,
+            at,
+            kind,
+            param,
+        });
+        Source::Loan(self.loans.len() - 1)
+    }
+
+    /// The loans of a borrow of a place.
+    fn borrow_of(&mut self, place: Place, within: &[Ty], exclusive: bool, at: Span) -> Sources {
+        if self.through_reference(&place, within) {
+            let root = place.root;
+            let again = self.loan(place, exclusive, at, LoanKind::Again);
+            vec![again, Source::Holder(root)]
+        } else {
+            vec![self.loan(place, exclusive, at, LoanKind::Place)]
+        }
+    }
+
+    /// Whether `id` names a value that lives as long as the program.
+    fn is_constant(&self, id: ExprId) -> bool {
+        matches!(
+            self.body.expr(id).kind,
+            ExprKind::Literal(_) | ExprKind::Const(_)
+        )
+    }
+
+    /// The loans of `base[start..end]`.
+    fn sliced(&mut self, base: ExprId, exclusive: bool) -> Sources {
+        let ty = self.body.expr(base).ty;
+        let at = self.body.expr(base).span;
+        let Some((place, within)) = self.place_of(base) else {
+            let mut sources = self.expr(base, Mode::Read);
+            if !self.borrows(ty) && !self.is_constant(base) {
+                sources.push(Source::Temporary(at));
+            }
+            return sources;
+        };
+        self.indices(base);
+        let how = if exclusive { How::Write } else { How::Read };
+        self.access(place.clone(), &within, how, base);
+        if !self.is_view(ty) {
+            return self.borrow_of(place, &within, exclusive, at);
+        }
+        // The elements stand where the view points, not in the local.
+        let mut sources = vec![Source::Holder(place.root)];
+        if exclusive {
+            sources.push(self.loan(place, true, at, LoanKind::Again));
+        }
+        sources
+    }
+
+    /// What a result may borrow of an argument, which has the loans `held`.
+    fn lent_by(&mut self, arg: ExprId, convention: Convention, held: &[Source], out: &mut Sources) {
+        let ty = self.body.expr(arg).ty;
+        let at = self.body.expr(arg).span;
+        let place = self.place_of(arg);
+        if self.borrows(ty) {
+            out.extend_from_slice(held);
+            if let Some((place, _)) = &place
+                && is_exclusive_borrow(self.cx, self.map, ty)
+            {
+                out.push(self.loan(place.clone(), true, at, LoanKind::Again));
+            }
+        }
+        // A value that is itself a view holds no elements.
+        let reference = self.is_view(ty)
+            || callable::closure(ty).is_some()
+            || matches!(ty, Ty::Adt(def, _) if declared_borrow(self.cx, def));
+        if reference || convention == Convention::Move || !has_indirections(self.cx, ty) {
+            return;
+        }
+        match place {
+            Some((place, within)) => {
+                let exclusive = convention == Convention::Var;
+                out.extend(self.borrow_of(place, &within, exclusive, at));
+            }
+            None if !self.is_constant(arg) => out.push(Source::Temporary(at)),
+            None => {}
+        }
+    }
+
+    /// E4004 for a borrow of a temporary that outlives its statement.
+    fn temporaries(&mut self, sources: &[Source]) {
+        for source in sources {
+            let Source::Temporary(at) = *source else {
+                continue;
+            };
+            let diag = error(
+                Code::E4004,
+                at,
+                "this temporary does not live as long as the borrow of it",
+                "A temporary is dropped at the end of its statement.",
+                "bind the value to a variable first",
+            );
+            self.report(diag, Code::E4004, at);
+        }
+    }
+
+    /// Notes that a value with these loans goes where it may outlive them.
+    fn leaves(&mut self, to: Escape, sources: &[Source], at: Span) {
+        self.temporaries(sources);
+        let (loans, from) = split(sources);
+        self.emit(Event::Leaves {
+            to,
+            loans,
+            from,
+            at,
+        });
+    }
+
+    /// E4005 for a borrow stored into a place that outlives the body.
+    fn stored(&mut self, place: &Place, within: &[Ty], sources: &[Source], at: Span) {
+        let binding = self.bindings[place.root as usize];
+        if binding == Binding::Captured {
+            self.stored_in_capture(place.root, sources, at);
+            return;
+        }
+        let outside = matches!(binding, Binding::Lent | Binding::Changed | Binding::Matched);
+        if outside || self.through_reference(place, within) {
+            self.leaves(Escape::Stored, sources, at);
+        }
+    }
+
+    /// A closure may store into a capture what the function around it can
+    /// follow: a borrow of another capture.
+    fn stored_in_capture(&mut self, root: LocalId, sources: &[Source], at: Span) {
+        let own = sources.iter().any(|source| {
+            let of = match *source {
+                Source::Loan(loan) => self.loans[loan].place.root,
+                Source::Holder(local) => local,
+                Source::Temporary(_) => return true,
+            };
+            self.bindings[of as usize] != Binding::Captured
+        });
+        if own {
+            let name = self.body.local(root).name;
+            let diag = error(
+                Code::E4005,
+                at,
+                format!("a borrow of the closure's own value is stored in `{name}`"),
+                "What is captured outlives a call of the closure.",
+                "store an owned value",
+            );
+            self.report(diag, Code::E4005, at);
+        } else {
+            self.kept.push((root, sources.to_vec()));
         }
     }
 
@@ -170,7 +394,7 @@ impl Builder<'_, '_> {
     /// Walks the indices written in a place.
     fn indices(&mut self, id: ExprId) {
         match self.body.expr(id).kind {
-            ExprKind::Field { base, .. } | ExprKind::Borrow(base) => self.indices(base),
+            ExprKind::Field { base, .. } | ExprKind::Deref(base) => self.indices(base),
             ExprKind::Index { base, index } => {
                 self.indices(base);
                 self.expr(index, Mode::Value);
@@ -224,7 +448,9 @@ impl Builder<'_, '_> {
     fn movable(&mut self, place: &Place, within: &[Ty], at: Span) -> bool {
         let name = self.body.local(place.root).name;
         let element = place.path.iter().any(|s| matches!(s, Step::Index(_)));
+        let referred = place.path.contains(&Step::Deref);
         let owner = match self.bindings[place.root as usize] {
+            _ if referred => "a `MutRef` names a value owned elsewhere",
             Binding::Owned if element => "an element stays in its array",
             Binding::Owned => "",
             Binding::Lent => "a `read` parameter belongs to the caller",
@@ -294,13 +520,8 @@ impl Builder<'_, '_> {
     }
 
     fn hold(&mut self, holder: LocalId, sources: &[Source], more: bool) {
-        let (mut loans, mut from) = (Vec::new(), Vec::new());
-        for source in sources {
-            match *source {
-                Source::Loan(loan) => loans.push(loan),
-                Source::Holder(local) => from.push(local),
-            }
-        }
+        self.temporaries(sources);
+        let (loans, from) = split(sources);
         self.emit(Event::Hold {
             holder,
             loans,
@@ -336,6 +557,9 @@ impl Builder<'_, '_> {
             let Source::Loan(loan) = *source else {
                 continue;
             };
+            if self.loans[loan].kind != LoanKind::Place {
+                continue;
+            }
             let (root, at) = (self.loans[loan].place.root, self.loans[loan].at);
             // A bound method holds its receiver in a local without a name,
             // which is a copy that the frame keeps.
@@ -370,11 +594,17 @@ impl Builder<'_, '_> {
                     self.bound_by(field, found);
                 }
             }
-            PatKind::Array { prefix, suffix, .. } => {
-                for &element in prefix.iter().chain(suffix) {
+            PatKind::Array {
+                prefix,
+                suffix,
+                named,
+                ..
+            } => {
+                for &element in prefix.iter().chain(named.iter()).chain(suffix) {
                     self.bound_by(element, found);
                 }
             }
+            PatKind::Deref(inner) => self.bound_by(*inner, found),
             PatKind::Or(alternatives) => {
                 if let Some(&first) = alternatives.first() {
                     self.bound_by(first, found);
@@ -386,26 +616,63 @@ impl Builder<'_, '_> {
 
     // Matching.
 
-    /// Walks a matched value and says what place it is.
-    fn scrutinee(&mut self, value: ExprId, in_place: bool) -> Option<(Place, Vec<Ty>)> {
+    /// Walks a matched value and says what place it is and where its loans
+    /// come from.
+    fn scrutinee(&mut self, value: ExprId, in_place: bool) -> Matched {
         let Some((place, within)) = self.place_of(value) else {
-            self.expr(value, Mode::Value);
-            return None;
+            let sources = self.expr(value, Mode::Value);
+            return Matched {
+                place: None,
+                sources,
+            };
         };
         self.indices(value);
         let how = if in_place { How::Write } else { How::Read };
         self.access(place.clone(), &within, how, value);
-        Some((place, within))
+        Matched {
+            sources: vec![Source::Holder(place.root)],
+            place: Some((place, within)),
+        }
+    }
+
+    /// The bindings that name the value behind a `MutRef`, and those that name
+    /// the rest of a matched value.
+    fn kinds_of(&self, pat: PatId, referred: &mut Vec<LocalId>, rest: &mut Vec<LocalId>) {
+        match &self.body.pat(pat).kind {
+            PatKind::Deref(inner) => self.bound_by(*inner, referred),
+            PatKind::Binding { sub: Some(sub), .. } => self.kinds_of(*sub, referred, rest),
+            PatKind::Variant { fields, .. } => {
+                for &field in fields {
+                    self.kinds_of(field, referred, rest);
+                }
+            }
+            PatKind::Array {
+                prefix,
+                suffix,
+                named,
+                ..
+            } => {
+                if let Some(named) = *named {
+                    self.bound_by(named, rest);
+                }
+                for &element in prefix.iter().chain(suffix) {
+                    self.kinds_of(element, referred, rest);
+                }
+            }
+            PatKind::Or(alternatives) => {
+                if let Some(&first) = alternatives.first() {
+                    self.kinds_of(first, referred, rest);
+                }
+            }
+            _ => {}
+        }
     }
 
     /// Declares the bindings of a pattern that has matched `value`.
-    fn matched(
-        &mut self,
-        pat: PatId,
-        value: ExprId,
-        place: Option<&(Place, Vec<Ty>)>,
-        in_place: bool,
-    ) {
+    fn matched(&mut self, pat: PatId, value: ExprId, found: &Matched, in_place: bool) {
+        let place = found.place.as_ref();
+        let (mut referred, mut rest) = (Vec::new(), Vec::new());
+        self.kinds_of(pat, &mut referred, &mut rest);
         let mut bound = Vec::new();
         self.bound_by(pat, &mut bound);
         let takes = bound
@@ -420,7 +687,7 @@ impl Builder<'_, '_> {
                 && !place.path.iter().any(|s| matches!(s, Step::Index(_)));
             if in_place {
                 binding = Binding::Matched;
-            } else if takes && owned {
+            } else if takes && owned && rest.is_empty() {
                 let mut within = within.clone();
                 within.push(self.body.expr(value).ty);
                 self.movable(place, &within, self.body.pat(pat).span);
@@ -433,13 +700,18 @@ impl Builder<'_, '_> {
                 });
             } else if takes {
                 binding = Binding::Borrowed;
-                loan = Some(self.loans.len());
-                self.loans.push(Loan {
-                    place: place.clone(),
-                    exclusive: false,
-                    at: self.body.pat(pat).span,
-                });
+                let at = self.body.pat(pat).span;
+                loan = Some(self.loan(place.clone(), false, at, LoanKind::Place));
             }
+        }
+        // The rest of an array is a slice of it.
+        let mut slice = Vec::new();
+        if let Some((place, within)) = place
+            && !rest.is_empty()
+            && !self.is_view(self.body.expr(value).ty)
+        {
+            let at = self.body.pat(pat).span;
+            slice = self.borrow_of(place.clone(), within, false, at);
         }
         for local in bound {
             let declared = self.body.local(local);
@@ -452,14 +724,27 @@ impl Builder<'_, '_> {
                 Binding::Borrowed if !moved => Binding::Owned,
                 other => other,
             };
+            let binding = if referred.contains(&local) {
+                Binding::Matched
+            } else {
+                binding
+            };
             if matches!(binding, Binding::Borrowed | Binding::Matched) {
                 self.ownership.borrowed.insert(local);
             }
             self.declare(local, binding);
-            if binding == Binding::Borrowed
-                && let Some(loan) = loan
-            {
-                self.hold(local, &[Source::Loan(loan)], false);
+            let mut sources = Vec::new();
+            if binding == Binding::Borrowed {
+                sources.extend(loan);
+            }
+            if self.borrows(self.body.local(local).ty) {
+                sources.extend_from_slice(&found.sources);
+            }
+            if rest.contains(&local) {
+                sources.extend_from_slice(&slice);
+            }
+            if !sources.is_empty() {
+                self.hold(local, &sources, false);
             }
         }
     }
@@ -480,11 +765,12 @@ impl Builder<'_, '_> {
                     value,
                     in_place,
                 } => {
-                    let place = self.scrutinee(value, in_place);
+                    let mut found = self.scrutinee(value, in_place);
                     self.edge(self.at, failed);
                     self.step();
-                    self.matched(pat, value, place.as_ref(), in_place);
-                    if in_place && let Some((place, _)) = place {
+                    found.keep_places();
+                    self.matched(pat, value, &found, in_place);
+                    if in_place && let Some((place, _)) = found.place {
                         let at = self.body.expr(value).span;
                         self.claims.push((place, Claim::Matched, at));
                         claimed += 1;
@@ -534,9 +820,33 @@ impl Builder<'_, '_> {
         }
     }
 
-    fn call(&mut self, callee: Callee, receiver: Option<ExprId>, args: &[(u32, ExprId)]) {
+    /// Walks a call and says where the loans of its result come from: the
+    /// arguments, or those `@borrows_from` names.
+    fn call(
+        &mut self,
+        id: ExprId,
+        callee: Callee,
+        receiver: Option<ExprId>,
+        args: &[(u32, ExprId)],
+    ) -> Sources {
+        let result = self.borrows(self.body.expr(id).ty);
+        let mut lent = Vec::new();
+        let mut named = None;
         let mut declared = Vec::new();
         let mut own = None;
+        // `mem.replace` and `mem.set` store their second argument in their first.
+        let mut stores = None;
+        if let Callee::Function(def, args) = callee {
+            let written = Some(def);
+            if written == self.map.std_item("mem", "replace") {
+                stores = Some(false);
+            } else if written == self.map.std_item("mem", "set") {
+                stores = Some(true);
+            } else {
+                self.kept_by_callee(id, def, args);
+            }
+        }
+        let (mut dest, mut given) = (None, Vec::new());
         if let Callee::Function(def, _) = callee
             && self.map.def(def).is_some()
             && let Some(signature) = item_signature(self.cx, def).as_fn()
@@ -546,7 +856,11 @@ impl Builder<'_, '_> {
                 declared.extend(own);
             }
             declared.extend(signature.params.iter().map(|p| p.convention));
+            named = signature.borrows_from.clone();
         }
+        let lends = |at: u32| result && named.as_ref().is_none_or(|n| n.contains(&at));
+        // Arguments of a method are counted after its receiver.
+        let first = u32::from(receiver.is_some() && own.is_some());
         let claims = self.claims.len();
         let mut sources = Vec::new();
         // A `var self` receiver is claimed once its arguments are evaluated.
@@ -560,8 +874,18 @@ impl Builder<'_, '_> {
                     let at = self.body.expr(receiver).span;
                     self.claims.push((place.clone(), Claim::Receiver, at));
                     later = Some((place, within, receiver));
+                    if lends(0) {
+                        let held = [Source::Holder(self.loans_root(receiver))];
+                        self.lent_by(receiver, convention, &held, &mut lent);
+                    }
                 }
-                _ => sources.extend(self.argument(receiver, convention)),
+                _ => {
+                    let held = self.argument(receiver, convention);
+                    if lends(0) {
+                        self.lent_by(receiver, convention, &held, &mut lent);
+                    }
+                    sources.extend(held);
+                }
             }
         }
         for &(at, arg) in args {
@@ -584,13 +908,46 @@ impl Builder<'_, '_> {
                 let span = self.body.expr(arg).span;
                 self.against_claims_of(receiver.clone(), span);
             }
-            sources.extend(self.argument(arg, convention));
+            let held = self.argument(arg, convention);
+            if lends(first + at) {
+                self.lent_by(arg, convention, &held, &mut lent);
+            }
+            if stores.is_some() {
+                match at {
+                    0 => dest = self.place_of(arg),
+                    _ => given.clone_from(&held),
+                }
+            }
+            sources.extend(held);
         }
         self.claims.truncate(claims);
+        match stores {
+            // What a `MutRef` refers to may stand anywhere.
+            Some(true) if !given.is_empty() => {
+                let span = self.body.expr(id).span;
+                self.leaves(Escape::Stored, &given, span);
+            }
+            Some(false) if !given.is_empty() => {
+                if let Some((place, within)) = dest {
+                    let span = self.body.expr(id).span;
+                    self.stored(&place, &within, &given, span);
+                }
+            }
+            _ => {}
+        }
         if let Some((place, within, receiver)) = later {
             self.access(place, &within, How::Write, receiver);
         }
         self.needed(&sources);
+        lent
+    }
+
+    /// The local a place expression is a part of.
+    fn loans_root(&self, id: ExprId) -> LocalId {
+        match self.place_of(id) {
+            Some((place, _)) => place.root,
+            None => mote_base::ice!("the receiver is not a place"),
+        }
     }
 
     /// E4001 for an argument that is part of a `var self` receiver.
@@ -606,7 +963,9 @@ impl Builder<'_, '_> {
         self.report(diag, Code::E4001, at);
     }
 
-    fn call_value(&mut self, callee: ExprId, args: &[ExprId], spread: bool) {
+    fn call_value(&mut self, id: ExprId, callee: ExprId, args: &[ExprId], spread: bool) -> Sources {
+        let result = self.borrows(self.body.expr(id).ty);
+        let mut lent = Vec::new();
         let ty = self.body.expr(callee).ty;
         let mutates = callable::closure(ty).is_some_and(|c| c.mutates);
         let mode = if mutates { Mode::Var } else { Mode::Read };
@@ -615,12 +974,21 @@ impl Builder<'_, '_> {
         let conventions: Vec<Convention> = callable::callable(ty)
             .map(|c| c.parameters().map(|(convention, _)| convention).collect())
             .unwrap_or_default();
+        if result {
+            lent.extend_from_slice(&sources);
+        }
         for (at, &arg) in args.iter().enumerate() {
             let convention = conventions.get(at).copied().filter(|_| !spread);
-            sources.extend(self.argument(arg, convention.unwrap_or(Convention::Read)));
+            let convention = convention.unwrap_or(Convention::Read);
+            let held = self.argument(arg, convention);
+            if result {
+                self.lent_by(arg, convention, &held, &mut lent);
+            }
+            sources.extend(held);
         }
         self.claims.truncate(claims);
         self.needed(&sources);
+        lent
     }
 
     /// The loans a closure takes on what it captures, and the graph of its
@@ -642,6 +1010,9 @@ impl Builder<'_, '_> {
         );
         self.graph = vec![Block::default()];
         self.at = 0;
+        // What a closure returns is not the function's result.
+        let returns_borrow = std::mem::take(&mut self.returns_borrow);
+        let kept = std::mem::take(&mut self.kept);
         for &local in &closure.captures {
             self.bindings[local as usize] = Binding::Captured;
         }
@@ -666,6 +1037,9 @@ impl Builder<'_, '_> {
             self.guarded,
             self.written,
         ) = around;
+        self.returns_borrow = returns_borrow;
+        // A closure inside this one stores into what both capture.
+        self.kept.extend(kept);
 
         let span = body.expr(id).span;
         let mut sources = Vec::new();
@@ -673,14 +1047,12 @@ impl Builder<'_, '_> {
             let exclusive = written.contains(&local);
             let how = if exclusive { How::Write } else { How::Read };
             self.access(Place::local(local), &[], how, id);
-            sources.push(Source::Loan(self.loans.len()));
+            sources.push(self.loan(Place::local(local), exclusive, span, LoanKind::Place));
             // A capture that is itself a closure brings its own loans.
             sources.push(Source::Holder(local));
-            self.loans.push(Loan {
-                place: Place::local(local),
-                exclusive,
-                at: span,
-            });
+        }
+        for (local, kept) in std::mem::take(&mut self.kept) {
+            self.hold(local, &kept, true);
         }
         sources
     }
@@ -719,9 +1091,19 @@ impl Builder<'_, '_> {
             if how == How::Move {
                 self.ownership.moves.insert(id);
             }
-            let holder = place.path.is_empty().then_some(place.root);
+            let held = place.path.is_empty() || self.borrows(expr.ty);
+            let root = place.root;
+            // A copy of what writes through a borrow borrows it again.
+            let copied = mode == Mode::Value
+                && how != How::Move
+                && is_exclusive_borrow(self.cx, self.map, expr.ty);
+            let again = copied.then(|| place.clone());
             self.access(place, &within, how, id);
-            return holder.map(Source::Holder).into_iter().collect();
+            let mut sources: Sources = held.then_some(Source::Holder(root)).into_iter().collect();
+            if let Some(place) = again {
+                sources.push(self.loan(place, true, expr.span, LoanKind::Again));
+            }
+            return sources;
         }
         match &expr.kind {
             ExprKind::Error
@@ -734,12 +1116,16 @@ impl Builder<'_, '_> {
             ExprKind::Construct { fields, base, .. } => {
                 self.values(fields.iter().map(|&(_, value)| value).chain(*base))
             }
-            ExprKind::Field { base, .. } => {
-                self.expr(*base, Mode::Read);
-                Vec::new()
+            ExprKind::Field { base, .. } | ExprKind::Deref(base) => {
+                let sources = self.expr(*base, Mode::Read);
+                if self.borrows(expr.ty) {
+                    sources
+                } else {
+                    Vec::new()
+                }
             }
             ExprKind::Index { base, index } => {
-                self.expr(*base, Mode::Read);
+                let sources = self.expr(*base, Mode::Read);
                 self.expr(*index, Mode::Value);
                 if mode == Mode::Value && self.moved_type(expr.ty) {
                     let diag = error(
@@ -751,11 +1137,24 @@ impl Builder<'_, '_> {
                     );
                     self.report(diag, Code::E4011, expr.span);
                 }
-                Vec::new()
+                if self.borrows(expr.ty) {
+                    sources
+                } else {
+                    Vec::new()
+                }
+            }
+            ExprKind::Slice {
+                base, start, end, ..
+            } => {
+                for bound in [*start, *end].into_iter().flatten() {
+                    self.expr(bound, Mode::Value);
+                }
+                let exclusive = is_exclusive_borrow(self.cx, self.map, expr.ty);
+                self.sliced(*base, exclusive)
             }
             ExprKind::Array { elements } => self.values(elements.iter().copied()),
             ExprKind::Repeat { value } => self.values([*value]),
-            ExprKind::Len(base) | ExprKind::Borrow(base) => {
+            ExprKind::Len(base) => {
                 self.expr(*base, Mode::Read);
                 Vec::new()
             }
@@ -792,18 +1191,12 @@ impl Builder<'_, '_> {
                 callee,
                 receiver,
                 args,
-            } => {
-                self.call(*callee, *receiver, args);
-                Vec::new()
-            }
+            } => self.call(id, *callee, *receiver, args),
             ExprKind::CallValue {
                 callee,
                 args,
                 spread,
-            } => {
-                self.call_value(*callee, args, *spread);
-                Vec::new()
-            }
+            } => self.call_value(id, *callee, args, *spread),
             ExprKind::Closure { index } => self.closure(id, *index),
             ExprKind::Block { stmts, tail } => {
                 self.open();
@@ -811,7 +1204,12 @@ impl Builder<'_, '_> {
                     self.statement(stmt);
                 }
                 let sources = tail.map_or_else(Vec::new, |tail| self.expr(tail, mode));
-                self.outlived(&sources, expr.span);
+                if id == body.root && self.returns_borrow {
+                    let at = tail.map_or(expr.span, |tail| body.expr(tail).span);
+                    self.leaves(Escape::Returned, &sources, at);
+                } else {
+                    self.outlived(&sources, expr.span);
+                }
                 self.close(expr.span);
                 sources
             }
@@ -842,9 +1240,10 @@ impl Builder<'_, '_> {
                 in_place,
                 arms,
             } => {
-                let place = self.scrutinee(*scrutinee, *in_place);
+                let mut found = self.scrutinee(*scrutinee, *in_place);
+                found.keep_places();
                 let claims = self.claims.len();
-                if *in_place && let Some((place, _)) = &place {
+                if *in_place && let Some((place, _)) = &found.place {
                     let at = body.expr(*scrutinee).span;
                     self.claims.push((place.clone(), Claim::Matched, at));
                 }
@@ -869,7 +1268,7 @@ impl Builder<'_, '_> {
                         self.edge(self.at, next);
                         self.step();
                     }
-                    self.matched(arm.pat, *scrutinee, place.as_ref(), *in_place);
+                    self.matched(arm.pat, *scrutinee, &found, *in_place);
                     sources.extend(self.expr(arm.body, mode));
                     self.close(expr.span);
                     self.edge(self.at, join);
@@ -908,16 +1307,25 @@ impl Builder<'_, '_> {
                 ..
             } => {
                 self.open();
-                self.expr(*init, Mode::Value);
+                let mut sources = self.expr(*init, Mode::Value);
+                // A temporary that is walked lives as long as the loop.
+                sources.retain(|s| !matches!(s, Source::Temporary(_)));
                 self.declare(*iter, Binding::Owned);
+                if !sources.is_empty() {
+                    self.hold(*iter, &sources, false);
+                }
                 self.repeat(
                     *id,
                     expr.span,
                     |builder, exit| {
-                        builder.expr(*next, Mode::Value);
+                        let sources = builder.expr(*next, Mode::Value);
                         builder.edge(builder.at, exit);
                         builder.step();
-                        builder.matched(*some, *next, None, false);
+                        let found = Matched {
+                            place: None,
+                            sources,
+                        };
+                        builder.matched(*some, *next, &found, false);
                     },
                     *body,
                 );
@@ -940,7 +1348,7 @@ impl Builder<'_, '_> {
                     |builder, exit| {
                         builder.edge(builder.at, exit);
                         builder.step();
-                        builder.matched(*pat, *start, None, false);
+                        builder.matched(*pat, *start, &Matched::default(), false);
                     },
                     *body,
                 );
@@ -967,7 +1375,10 @@ impl Builder<'_, '_> {
             }
             ExprKind::Return(value) => {
                 if let Some(value) = *value {
-                    self.expr(value, Mode::Value);
+                    let sources = self.expr(value, Mode::Value);
+                    if self.returns_borrow {
+                        self.leaves(Escape::Returned, &sources, body.expr(value).span);
+                    }
                 }
                 self.leave(0, expr.span);
                 Vec::new()
@@ -1048,11 +1459,16 @@ impl Builder<'_, '_> {
         let (root, part) = (target.root, !target.path.is_empty());
         self.written.insert(root);
         self.changed.insert(root);
+        let outliving = self.borrows(self.body.expr(value).ty);
+        let target_of = target.clone();
         self.emit(Event::Init {
             place: target,
             at,
             expr: place,
         });
+        if outliving {
+            self.stored(&target_of, &within, &sources, at);
+        }
         self.hold(root, &sources, part);
     }
 
@@ -1071,7 +1487,11 @@ impl Builder<'_, '_> {
                     _ => None,
                 };
                 if let Some(local) = plain {
-                    let sources = init.map_or_else(Vec::new, |init| self.expr(init, Mode::Value));
+                    let mut sources =
+                        init.map_or_else(Vec::new, |init| self.expr(init, Mode::Value));
+                    if !self.borrows(self.body.local(local).ty) {
+                        sources.retain(|s| !matches!(s, Source::Temporary(_)));
+                    }
                     self.declare(local, Binding::Owned);
                     if !sources.is_empty() {
                         self.hold(local, &sources, false);
@@ -1084,7 +1504,7 @@ impl Builder<'_, '_> {
                     }
                     return;
                 }
-                let place = init.and_then(|init| self.scrutinee(init, false));
+                let found = init.map(|init| self.scrutinee(init, false));
                 if let Some(otherwise) = *otherwise {
                     let matched = self.block();
                     self.edge(self.at, matched);
@@ -1092,8 +1512,8 @@ impl Builder<'_, '_> {
                     self.expr(otherwise, Mode::Read);
                     self.at = matched;
                 }
-                if let Some(init) = *init {
-                    self.matched(*pat, init, place.as_ref(), false);
+                if let (Some(init), Some(found)) = (*init, found) {
+                    self.matched(*pat, init, &found, false);
                 }
             }
         }
@@ -1168,6 +1588,33 @@ impl Builder<'_, '_> {
     }
 }
 
+/// What a pattern is matched against.
+#[derive(Default)]
+struct Matched {
+    place: Option<(Place, Vec<Ty>)>,
+    sources: Sources,
+}
+
+impl Matched {
+    /// Drops the loans of temporaries, which live as long as the match.
+    fn keep_places(&mut self) {
+        self.sources.retain(|s| !matches!(s, Source::Temporary(_)));
+    }
+}
+
+/// The loans and the holders among `sources`.
+fn split(sources: &[Source]) -> (Vec<usize>, Vec<LocalId>) {
+    let (mut loans, mut from) = (Vec::new(), Vec::new());
+    for source in sources {
+        match *source {
+            Source::Loan(loan) => loans.push(loan),
+            Source::Holder(local) => from.push(local),
+            Source::Temporary(_) => {}
+        }
+    }
+    (loans, from)
+}
+
 fn parameter(convention: Convention) -> Binding {
     match convention {
         Convention::Read => Binding::Lent,
@@ -1182,6 +1629,7 @@ pub(super) fn build(
     def: DefId,
     params: &[GenericParam],
     body: &TypedBody,
+    assumed: Option<u32>,
     diags: &mut Vec<Diag>,
 ) -> Built {
     let mut builder = Builder {
@@ -1190,11 +1638,15 @@ pub(super) fn build(
         body,
         def,
         params,
+        assumed,
         bindings: vec![Binding::Owned; body.locals.len()],
         graph: vec![Block::default()],
         at: 0,
         done: Vec::new(),
         loans: Vec::new(),
+        source_param: vec![None; body.locals.len()],
+        returns_borrow: false,
+        kept: Vec::new(),
         scopes: Vec::new(),
         loops: Vec::new(),
         claims: Vec::new(),
@@ -1211,19 +1663,41 @@ pub(super) fn build(
     // asking for that signature from it would go in a circle.
     let function =
         !body.params.is_empty() && map.def(def).is_some_and(|d| d.kind == DefKind::Function);
+    let mut sources = None;
     if function && let Some(signature) = item_signature(cx, def).as_fn() {
         conventions.extend(signature.receiver.map(|(convention, _)| convention));
         conventions.extend(signature.params.iter().map(|p| p.convention));
+        builder.returns_borrow = builder.borrows(signature.ret);
+        sources.clone_from(&signature.borrows_from);
     }
     builder.open();
     for (at, &param) in body.params.iter().enumerate() {
         let convention = conventions.get(at).copied().unwrap_or(Convention::Read);
         builder.declare(param, parameter(convention));
+        let ty = body.local(param).ty;
+        let borrows = builder.borrows(ty);
+        // What a `move` parameter holds ends with the call.
+        let lives_on = convention != Convention::Move;
+        if lives_on && (borrows || has_indirections(cx, ty)) {
+            builder.source_param[param as usize] = Some(at as u32);
+        }
+        if borrows {
+            let span = body.local(param).span;
+            let loan = builder.loan(Place::local(param), false, span, LoanKind::Entry);
+            // What the caller lent goes back even through a `move` parameter.
+            if let Source::Loan(entry) = loan {
+                builder.loans[entry].param = Some(at as u32);
+            }
+            builder.hold(param, &[loan], false);
+        }
     }
     for &(_, default) in &body.defaults {
         builder.expr(default, Mode::Value);
     }
-    builder.expr(body.root, Mode::Value);
+    let result = builder.expr(body.root, Mode::Value);
+    if builder.returns_borrow && !matches!(body.expr(body.root).kind, ExprKind::Block { .. }) {
+        builder.leaves(Escape::Returned, &result, body.expr(body.root).span);
+    }
     builder.types();
     builder.unused_var_borrows();
     let mut graphs = builder.done;
@@ -1231,6 +1705,7 @@ pub(super) fn build(
     Built {
         graphs,
         loans: builder.loans,
+        sources,
         ownership: builder.ownership,
     }
 }

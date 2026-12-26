@@ -155,8 +155,16 @@ pub enum ExprKind {
     },
     /// A conversion to the type of the expression.
     Cast(ExprId),
-    /// A `String` seen as a `StrSlice`.
-    Borrow(ExprId),
+    /// A view of the elements or bytes of `base`, from `start` to `end`; a
+    /// bound left out is that of `base`.
+    Slice {
+        base: ExprId,
+        start: Option<ExprId>,
+        end: Option<ExprId>,
+        inclusive: bool,
+    },
+    /// The place a `MutRef` names.
+    Deref(ExprId),
     Block {
         stmts: Vec<Stmt>,
         tail: Option<ExprId>,
@@ -345,13 +353,17 @@ pub enum PatKind {
         variant: u32,
         fields: Vec<PatId>,
     },
-    /// Elements of a fixed array from its start and, after `..`, from its end.
+    /// Elements of an array or a slice from its start and, after `..`, from its
+    /// end. `named` is the pattern of the slice a `..name` binds.
     /// `suffix` is empty without `rest`.
     Array {
         prefix: Vec<PatId>,
         rest: bool,
+        named: Option<PatId>,
         suffix: Vec<PatId>,
     },
+    /// The pattern of what a `MutRef` names, matched in place.
+    Deref(PatId),
     Or(Vec<PatId>),
 }
 
@@ -448,6 +460,56 @@ impl TypedBody {
                 .collect(),
             _ => Vec::new(),
         })
+    }
+
+    /// Each matched value with a pattern tried on it, in-place or not.
+    pub fn matches(&self) -> Vec<(ExprId, PatId)> {
+        let mut found = Vec::new();
+        for expr in &self.exprs {
+            match &expr.kind {
+                ExprKind::Match {
+                    scrutinee, arms, ..
+                } => found.extend(arms.iter().map(|arm| (*scrutinee, arm.pat))),
+                ExprKind::If { conditions, .. } | ExprKind::While { conditions, .. } => {
+                    found.extend(conditions.iter().filter_map(|condition| match *condition {
+                        Condition::Let { pat, value, .. } => Some((value, pat)),
+                        Condition::Test(_) => None,
+                    }));
+                }
+                ExprKind::Block { stmts, .. } => {
+                    found.extend(stmts.iter().filter_map(|stmt| match *stmt {
+                        Stmt::Let {
+                            pat,
+                            init: Some(init),
+                            ..
+                        } => Some((init, pat)),
+                        _ => None,
+                    }));
+                }
+                _ => {}
+            }
+        }
+        found
+    }
+
+    /// Whether a part of `pat` names the rest of an array or a slice.
+    pub fn names_rest(&self, pat: PatId) -> bool {
+        let inner = |pats: &[PatId]| {
+            pats.iter()
+                .any(|&p| mote_base::stack_guard(|| self.names_rest(p)))
+        };
+        match &self.pat(pat).kind {
+            PatKind::Array {
+                prefix,
+                named,
+                suffix,
+                ..
+            } => named.is_some() || inner(prefix) || inner(suffix),
+            PatKind::Binding { sub, .. } => inner(sub.as_slice()),
+            PatKind::Variant { fields, .. } => inner(fields),
+            PatKind::Or(alternatives) => inner(alternatives),
+            _ => false,
+        }
     }
 
     /// For a condition that is `@in_comptime()` or its negation, whether the

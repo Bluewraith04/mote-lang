@@ -87,14 +87,31 @@ query! {
             ExprKind::Call {
                 callee: Callee::Function(def, args),
                 ..
-            } if !constant(def) && compile_op(&map, def).is_none() => Some(((def, args), expr.span)),
+            } if !constant(def) && compile_op(cx, &map, def).is_none() => {
+                Some(((def, args), expr.span))
+            }
             ExprKind::Closure { index } => {
                 let closure = &body.typed.closures[index as usize];
                 Some(((closure.def, key.1), expr.span))
             }
             _ => None,
         });
-        let calls = calls.chain(drops);
+        // A slice whose bounds are checked calls what says they failed.
+        let checked = body.typed.exprs.iter().find(|e| match e.kind {
+            ExprKind::Slice { start, end, .. } => start.is_some() || end.is_some(),
+            ExprKind::Index { base, .. } => {
+                map.slice_element(body.typed.expr(base).ty).is_some()
+            }
+            _ => false,
+        });
+        let faults = checked.into_iter().flat_map(|e| {
+            let helpers = ["index_fault", "range_fault", "boundary_fault"];
+            helpers.into_iter().filter_map(|name| {
+                let def = map.std_item("list", name)?;
+                Some(((def, TyList::new(&[])), e.span))
+            })
+        });
+        let calls = calls.chain(drops).chain(faults);
         Arc::new(Callees(calls.filter(|&(callee, _)| seen.insert(callee)).collect()))
     }
 }
@@ -318,7 +335,7 @@ fn compile_only(cx: &Cx<'_>, map: &DefMap, root: Instance) -> bool {
         }
         let body = instance_body(cx, instance);
         // Operations inside `comptime` run in any function.
-        if !only_computed_uses(map, &body.typed) {
+        if !only_computed_uses(cx, map, &body.typed) {
             return true;
         }
         open.extend(
@@ -333,11 +350,11 @@ fn compile_only(cx: &Cx<'_>, map: &DefMap, root: Instance) -> bool {
 
 /// Whether every operation a body names is in code that only compile time
 /// runs.
-fn only_computed_uses(map: &DefMap, body: &TypedBody) -> bool {
+fn only_computed_uses(cx: &Cx<'_>, map: &DefMap, body: &TypedBody) -> bool {
     body.exprs.iter().enumerate().all(|(at, expr)| {
         let at = at as u32;
         !matches!(expr.kind, ExprKind::Call { callee: Callee::Function(def, _), .. }
-            if compile_op(map, def).is_some())
+            if compile_op(cx, map, def).is_some())
             || body.staged.iter().any(|&(from, to)| from <= at && at < to)
     })
 }

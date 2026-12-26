@@ -664,7 +664,11 @@ impl Checker<'_, '_> {
                 }
                 _ => {
                     let at = self.span(written.syntax());
-                    self.unsupported(at, "`for` over an open range");
+                    let id = self.range_value(&written, at, None);
+                    walk = self.walk(id);
+                    if let Some(walk) = &walk {
+                        item = self.item_of(walk);
+                    }
                 }
             },
             Some(other) => {
@@ -676,20 +680,32 @@ impl Checker<'_, '_> {
             }
             None => {}
         }
-        if let Some(token) = expr
+        let var = expr
             .syntax()
             .children_with_tokens()
             .filter_map(SyntaxElement::into_token)
-            .find(|t| t.kind() == SyntaxKind::KW_VAR)
-        {
-            let at = token_span(self.file, &token);
-            self.unsupported(at, "`for` that changes what it walks");
-        }
+            .find(|t| t.kind() == SyntaxKind::KW_VAR);
+        let aliased = self.aliased;
+        let walking = std::mem::replace(&mut self.walking, true);
         let pat: Option<PatId> = expr.pat().map(|pattern| {
-            let (pat, bindings) = self.pattern(&pattern, item, false);
+            let (pat, bindings) = self.pattern(&pattern, item, var.is_some());
             self.bind(bindings);
             pat
         });
+        self.walking = walking;
+        if let Some(token) = var
+            && aliased == self.aliased
+            && !matches!(item, Ty::Error | Ty::Never)
+        {
+            let at = token_span(self.file, &token);
+            self.report(
+                Code::E2461,
+                at,
+                "`for var` changes what it walks, and these items are copies",
+                "A `var` binding of a loop names the place of a `MutRef`.",
+                "write `for x in ..`, or walk `iter_mut()`",
+            );
+        }
         let (info, body) = self.loop_body(expr, LoopKind::For, None);
         self.scope.truncate(scope);
         if let (Some(walk), Some(body), Some(pat)) = (&walk, body, pat) {

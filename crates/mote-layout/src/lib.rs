@@ -223,9 +223,9 @@ query! {
     recover = layout_of_itself
     {
         let (ty, target) = key;
-        let layout = match ty {
+        let layout = match def_map(cx, ()).represented(ty) {
             Ty::Adt(def, args) => adt(cx, def, args, target),
-            _ => Some(primitive(ty, target.spec())),
+            ty => Some(primitive(ty, target.spec())),
         };
         layout.map(Arc::new)
     }

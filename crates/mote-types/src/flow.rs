@@ -181,7 +181,14 @@ impl Flow<'_> {
                 self.expr(*lhs);
                 self.expr(*rhs);
             }
-            ExprKind::Cast(operand) | ExprKind::Borrow(operand) => self.expr(*operand),
+            ExprKind::Cast(operand) | ExprKind::Deref(operand) => self.expr(*operand),
+            ExprKind::Slice {
+                base, start, end, ..
+            } => {
+                for part in [Some(*base), *start, *end].into_iter().flatten() {
+                    self.expr(part);
+                }
+            }
             ExprKind::Block { stmts, tail } => {
                 for stmt in stmts {
                     self.statement(stmt);

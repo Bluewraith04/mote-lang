@@ -9,6 +9,7 @@ use mote_syntax::{SyntaxElement, SyntaxKind, SyntaxNode, literals};
 use super::call::Target;
 use super::comptime::has_param;
 use super::generic::Written;
+use super::slice::Seq;
 use super::{Checker, Flags};
 use crate::body::{Bound, LocalId, PatId, PatKind};
 use crate::collect::{name_of, name_ref};
@@ -122,6 +123,18 @@ impl Checker<'_, '_> {
                         bindings,
                     );
                 }
+                // A `var` binding of a loop names the place of a `MutRef`.
+                if self.walking
+                    && (mutable || var)
+                    && let Some(referred) = self.referred(ty)
+                {
+                    let inner = match self.binding(name, name_span, referred, true, bindings) {
+                        Some(local) => PatKind::Binding { local, sub: None },
+                        None => PatKind::Error,
+                    };
+                    self.aliased += 1;
+                    return PatKind::Deref(self.pat_id(referred, span, inner));
+                }
                 match self.binding(name, name_span, ty, mutable || var, bindings) {
                     Some(local) => PatKind::Binding { local, sub: None },
                     None => PatKind::Error,
@@ -209,7 +222,7 @@ impl Checker<'_, '_> {
         mutable: bool,
         bindings: &mut Bindings,
     ) -> PatKind {
-        let Some((element, length)) = self.as_array(ty) else {
+        let Some(seq) = self.elements_of(ty) else {
             match self.table.resolve(ty) {
                 Ty::Error | Ty::Never => {}
                 Ty::Var(_) => self.report(
@@ -219,12 +232,8 @@ impl Checker<'_, '_> {
                     "An array pattern needs a known array type.",
                     "write the type of the value",
                 ),
-                Ty::Adt(def, _)
-                    if ["List", "Slice"]
-                        .iter()
-                        .any(|name| self.map.std_item("list", name) == Some(def)) =>
-                {
-                    self.unsupported(span, "patterns of lists and slices");
+                Ty::Adt(def, _) if self.map.std_item("list", "List") == Some(def) => {
+                    self.unsupported(span, "patterns of lists");
                 }
                 other => {
                     let name = self.name_of_ty(other);
@@ -240,9 +249,15 @@ impl Checker<'_, '_> {
             self.unknown_parts(&Parts::Tuple(patterns), mutable, bindings);
             return PatKind::Error;
         };
+        let element = seq.element();
+        let length = match seq {
+            Seq::Array(_, length) => Some(length),
+            Seq::Slice(_) | Seq::MutSlice(_) => None,
+        };
         let mut prefix = Vec::new();
         let mut suffix = Vec::new();
         let mut rest = false;
+        let mut named = None;
         for pattern in &patterns {
             if let ast::Pat::RestPat(rest_pattern) = pattern {
                 let span = self.span(pattern.syntax());
@@ -254,8 +269,15 @@ impl Checker<'_, '_> {
                         "`..` stands for all the elements not written.",
                         "remove one",
                     );
-                } else if name_of(self.file, rest_pattern).is_some() {
-                    self.unsupported(span, "named rest patterns");
+                } else if let Some((name, name_span)) = name_of(self.file, rest_pattern) {
+                    // `..name` is a view of what the other patterns leave.
+                    let ty = self.slice_of(element);
+                    named = self
+                        .binding(name, name_span, ty, mutable, bindings)
+                        .map(|local| {
+                            let kind = PatKind::Binding { local, sub: None };
+                            self.pat_id(ty, span, kind)
+                        });
                 }
                 rest = true;
                 continue;
@@ -269,7 +291,7 @@ impl Checker<'_, '_> {
         }
         let written = (prefix.len() + suffix.len()) as u64;
         // A length that is a const parameter is told apart by the pattern.
-        if let Ty::Len(count, _) = length
+        if let Some(Ty::Len(count, _)) = length
             && (written > count || !rest && written != count)
         {
             self.report(
@@ -284,6 +306,7 @@ impl Checker<'_, '_> {
         PatKind::Array {
             prefix,
             rest,
+            named,
             suffix,
         }
     }

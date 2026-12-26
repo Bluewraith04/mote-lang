@@ -1,0 +1,30 @@
+TITLE
+    borrow stored in a place that outlives the call
+
+RULE
+    A borrow is not stored in a place that the caller, a closure or a MutRef
+    keeps.
+
+WHY
+    The place could be read after the borrowed elements are gone.
+
+WRONG
+        fn keep(var names: [StrSlice; 2], name: StrSlice) {
+            names[0] = name
+        }
+
+        fn main() {}
+
+RIGHT
+        fn keep(var names: [String; 2], name: String) {
+            names[0] = name
+        }
+
+        fn main() {}
+
+FIXES
+    1. Store an owned value.
+    2. Return the borrow to the caller and let the caller store it.
+
+SEE ALSO
+    E4004

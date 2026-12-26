@@ -4,6 +4,7 @@ use mote_base::{Code, Span};
 use mote_syntax::ast::{self, AstNode};
 
 use super::ops::Operand;
+use super::slice::Seq;
 use super::{Checker, Site};
 use crate::body::{ExprId, ExprKind, Literal};
 use crate::infer::VarKind;
@@ -34,6 +35,10 @@ impl Checker<'_, '_> {
     fn expected_array(&self, expected: Option<Ty>) -> Option<(Ty, Ty)> {
         let expected = expected?;
         self.as_array(self.as_option(expected).unwrap_or(expected))
+            .or_else(|| {
+                let element = self.literal_for_slice(Some(expected))?;
+                Some((element, element))
+            })
     }
 
     /// A list literal without an expected array type.
@@ -127,30 +132,44 @@ impl Checker<'_, '_> {
         };
         let base = self.expr(&receiver, None);
         let ty = self.ty_of(base);
-        let Some((element, length)) = self.as_array(ty) else {
+        if let ast::Expr::RangeExpr(_) = written {
+            if let Some(slice) = self.slicing(base, &written, None, span) {
+                return slice;
+            }
+            self.expr(&written, None);
+            if !matches!(self.table.resolve(ty), Ty::Error | Ty::Never) {
+                self.undefined("[..]", ty, span, "slice an array, a slice or a string");
+            }
+            return self.poison(span);
+        }
+        let seq = self.elements_of(ty);
+        let text = matches!(self.table.resolve(ty), Ty::String | Ty::StrSlice);
+        if seq.is_none() && !text {
             let right = Some(Operand::Written(&written));
             if let Some(call) = self.operator_call(Lang::Index, "index", base, right, span) {
                 return call;
             }
             self.expr(&written, None);
-            match self.table.resolve(ty) {
-                Ty::Error | Ty::Never => {}
-                Ty::String | Ty::StrSlice => self.report(
-                    Code::E2052,
-                    span,
-                    "a string cannot be indexed by an integer",
-                    "A string is UTF-8 text, and its characters differ in length.",
-                    "iterate over the characters",
-                ),
-                _ => self.undefined("[]", ty, span, "implement `Index`"),
+            if !matches!(self.table.resolve(ty), Ty::Error | Ty::Never) {
+                self.undefined("[]", ty, span, "implement `Index`");
             }
-            return self.poison(span);
-        };
-        if let ast::Expr::RangeExpr(_) = written {
-            self.unsupported(span, "slicing");
             return self.poison(span);
         }
         let at = self.expr(&written, Some(Ty::INT));
+        // A range held in a value slices too.
+        if let Some(slice) = self.slicing(base, &written, Some(at), span) {
+            return slice;
+        }
+        let Some(seq) = seq else {
+            self.report(
+                Code::E2052,
+                span,
+                "a string cannot be indexed by an integer",
+                "A string is UTF-8 text, and its characters differ in length.",
+                "slice it with a range of byte positions",
+            );
+            return self.poison(span);
+        };
         let found = self.ty_of(at);
         if found != Ty::Never && !self.table.unify(Ty::INT, found) {
             let span = self.body.expr(at).span;
@@ -164,7 +183,8 @@ impl Checker<'_, '_> {
             );
             return self.poison(span);
         }
-        if let (Ty::Len(length, _), Some(value)) = (length, self.constant_index(at))
+        if let Seq::Array(_, Ty::Len(length, _)) = seq
+            && let Some(value) = self.constant_index(at)
             && !(0..i128::from(length)).contains(&value)
         {
             let span = self.body.expr(at).span;
@@ -176,7 +196,7 @@ impl Checker<'_, '_> {
                 "use an index inside the array",
             );
         }
-        self.push(element, span, ExprKind::Index { base, index: at })
+        self.push(seq.element(), span, ExprKind::Index { base, index: at })
     }
 
     /// The value of an index written as a literal.
@@ -187,10 +207,10 @@ impl Checker<'_, '_> {
         }
     }
 
-    /// `a.len()` on an array, `None` for any other method.
+    /// `a.len()` on an array or a slice, `None` for any other method.
     pub(super) fn array_len(&mut self, receiver: ExprId, span: Span) -> Option<ExprId> {
         let ty = self.ty_of(receiver);
-        self.as_array(ty)?;
+        self.elements_of(ty)?;
         if self.table.kind(ty) == Some(VarKind::Any) {
             return None;
         }

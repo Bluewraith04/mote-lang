@@ -24,7 +24,7 @@ impl Lowerer<'_, '_> {
     }
 
     /// Continues in a new block when `cond` holds, else goes to `fail`.
-    fn branch_or_fail(&mut self, cond: ValueId, fail: BlockId) {
+    pub(super) fn branch_or_fail(&mut self, cond: ValueId, fail: BlockId) {
         let next = self.b.create_block();
         self.b.cond_br(cond, next, fail);
         self.b.seal(next);
@@ -124,8 +124,20 @@ impl Lowerer<'_, '_> {
             PatKind::Array {
                 prefix,
                 rest,
+                named,
                 suffix,
-            } => self.test_array(p.ty, val, at, (prefix, *rest, suffix), fail),
+            } => {
+                let parts = (prefix.as_slice(), *rest, *named, suffix.as_slice());
+                match (self.map.slice_element(p.ty), val) {
+                    (Some(element), Some(value)) => self.test_slice(element, value, parts, fail),
+                    _ => self.test_array(p.ty, val, at, parts, fail),
+                }
+            }
+            PatKind::Deref(inner) => {
+                let inner_ty = typed.typed.pat(*inner).ty;
+                let pointed = val.and_then(|ptr| self.load_from(ptr, inner_ty));
+                mote_base::stack_guard(|| self.test_at(*inner, pointed, val, fail));
+            }
             PatKind::Or(alternatives) => {
                 let matched = self.b.create_block();
                 let last = alternatives.len().saturating_sub(1);
@@ -223,7 +235,7 @@ impl Lowerer<'_, '_> {
         ty: Ty,
         val: Val,
         at: Option<ValueId>,
-        (prefix, rest, suffix): (&[PatId], bool, &[PatId]),
+        (prefix, rest, named, suffix): (&[PatId], bool, Option<PatId>, &[PatId]),
         fail: BlockId,
     ) {
         let Some((element, length)) = self.types.array(ty) else {
@@ -267,6 +279,18 @@ impl Lowerer<'_, '_> {
             let value = address.and_then(|address| self.load_from(address, element));
             let inside = address.filter(|_| at.is_some());
             mote_base::stack_guard(|| self.test_at(pat, value, inside, fail));
+        }
+        if let Some(named) = named {
+            // The rest is a slice of the array where it is.
+            let data = match base {
+                Some(base) => base,
+                None => self.new_slot(element),
+            };
+            let count = self
+                .b
+                .iconst(Type::I64, u128::from(length.saturating_sub(written)));
+            let skipped = if fits { prefix.len() } else { 0 };
+            self.bind_rest(named, element, data, skipped, count, fail);
         }
     }
 

@@ -1,0 +1,11 @@
+import std.sys
+
+fn cut(values: Slice<Int>, start: Int, end: Int) -> Int {
+    values[start..end].len()
+}
+
+fn main() {
+    let values: [Int; 3] = [1, 2, 3]
+    let _ = sys.write(1, "before\n")
+    let unused = cut(values, 2, 5)
+}

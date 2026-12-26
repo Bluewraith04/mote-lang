@@ -25,6 +25,8 @@ const ATTRIBUTES: &[&str] = &[
     "host_async",
     "inline",
     "intrinsic",
+    "borrow",
+    "borrows_from",
     "lang",
     "link_name",
     "literal_suffix",

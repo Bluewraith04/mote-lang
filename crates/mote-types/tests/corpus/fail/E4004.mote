@@ -1,3 +1,21 @@
+fn of_local() -> Slice<Int> {
+    let values: [Int; 2] = [1, 2]
+    values[..] //~ E4004
+}
+
+fn of_parameter(values: [Int; 2]) -> Slice<Int> {
+    values[..] //~ E4004
+}
+
+fn made() -> [Int; 2] {
+    [1, 2]
+}
+
+fn of_temporary() {
+    let part = made()[..1] //~ E4004
+    let first = part[0]
+}
+
 fn main() {
     let read = {
         let base = 1

@@ -241,8 +241,8 @@ E4017 | error | memory | value moved in a previous loop iteration | active | - |
 E4020 | error | memory | owning closure mutates a captured variable | active | - | - | - | -
 E4030 | error | memory | self of a Drop method escapes | active | - | - | - | -
 E4041 | error | memory | type with drop glue allocated with Arena.alloc | active | - | - | - | -
-E4050 | error | memory | @borrows names an unknown parameter | active | - | - | - | -
-E4051 | error | memory | returned borrow is not derived from the @borrows set | active | - | - | - | -
+E4050 | error | memory | @borrows_from names an unknown parameter | active | - | - | - | -
+E4051 | error | memory | returned borrow is not derived from the @borrows_from set | active | - | - | - | -
 E4052 | error | memory | match guard mutates through a binding | active | - | - | - | -
 E4200 | error | memory | unsafe operation outside an unsafe block | active | - | - | - | -
 E4201 | error | memory | call to an unsafe function outside an unsafe block | active | - | - | - | -

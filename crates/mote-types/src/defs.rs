@@ -339,6 +339,33 @@ impl DefMap {
             .is_some_and(|d| self.is_std(d.module) && self.module_path(d.module) == "std.tuple")
     }
 
+    /// The type whose layout a value of `ty` has: a slice is a length and an
+    /// address, as a `StrSlice` is, and a `MutRef` is one address, as a
+    /// `String` is.
+    pub fn represented(&self, ty: Ty) -> Ty {
+        let Ty::Adt(def, _) = ty else {
+            return ty;
+        };
+        let def = Some(def);
+        if def == self.std_item("list", "Slice") || def == self.std_item("list", "MutSlice") {
+            Ty::StrSlice
+        } else if def == self.std_item("list", "MutRef") {
+            Ty::String
+        } else {
+            ty
+        }
+    }
+
+    /// The element of a `Slice` or a `MutSlice`.
+    pub fn slice_element(&self, ty: Ty) -> Option<Ty> {
+        match ty {
+            Ty::Adt(_, args) if self.represented(ty) == Ty::StrSlice => {
+                args.as_slice().first().copied()
+            }
+            _ => None,
+        }
+    }
+
     /// The declaration `name` of the module `module` of `std`.
     pub fn std_item(&self, module: &str, name: &str) -> Option<DefId> {
         let mut at = self.std_root;
@@ -359,6 +386,7 @@ impl DefMap {
             Ty::Int(int) => self.std_item("num", &format!("Owner{}", int.name())),
             Ty::Char => self.std_item("text", "OwnerChar"),
             Ty::String => self.std_item("text", "OwnerString"),
+            Ty::StrSlice => self.std_item("text", "OwnerStrSlice"),
             _ => None,
         }
     }
