@@ -31,6 +31,9 @@ const STACK_SIZE: u32 = 1 << 20;
 /// The scratch area: an iovec, the count written, and digits.
 pub(crate) const SCRATCH: u32 = STACK_SIZE;
 const SCRATCH_SIZE: u32 = 64;
+/// The static the heap lives in, which starts as zeroes.
+pub(crate) const HEAP_STATE: u32 = SCRATCH + SCRATCH_SIZE;
+const HEAP_STATE_SIZE: u32 = 4096;
 const PAGE: u32 = 65536;
 
 /// The index of the stack pointer, the one global.
@@ -127,7 +130,7 @@ pub fn compile(
 
     // Data: string literals by symbol, then one record per fault instruction.
     let mut data = Vec::new();
-    let mut at = SCRATCH + SCRATCH_SIZE;
+    let mut at = HEAP_STATE + HEAP_STATE_SIZE;
     let mut globals: BTreeMap<String, u32> = BTreeMap::new();
     let mut seen: BTreeMap<&str, &[u8]> = BTreeMap::new();
     for function in &functions {

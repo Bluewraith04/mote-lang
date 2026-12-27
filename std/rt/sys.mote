@@ -52,6 +52,12 @@ pub(pkg) unsafe fn commit(at: UnsafeMutableRawPointer, size: USize) -> Bool {
     }
 }
 
+/// The milliseconds of a clock that never goes back; never 0.
+pub(pkg) fn milliseconds() -> UInt64 {
+    // The compiler writes this body.
+    sys.contract_violated()
+}
+
 /// The bytes of a page.
 pub(pkg) fn page_size() -> USize {
     // The compiler writes this body.

@@ -1,0 +1,142 @@
+//! Blocks of every kind: small, large and huge, taken and given back in mixed
+//! order, with their bytes checked and nothing left in use.
+
+import std.mem.Layout
+import std.mem.UnsafeMutableRawPointer
+import std.mem.alloc
+import std.mem.alloc_stats
+import std.mem.alloc_zeroed
+import std.mem.free
+import std.mem.realloc
+
+fn check(passed: Bool) {
+    if !passed {
+        let zero = 0
+        let unused = 1 / zero
+    }
+}
+
+const SLOTS: Int = 64
+
+/// A size for step `n`, mostly small, some over a span and one over a megabyte.
+fn size_of(n: Int) -> USize {
+    if n % 97 == 96 {
+        1500000
+    } else if n % 41 == 40 {
+        40000 + (n * 131 % 90000) as USize
+    } else {
+        (n * 977 % 3000 + 1) as USize
+    }
+}
+
+fn align_of(n: Int) -> USize {
+    if n % 29 == 28 {
+        4096
+    } else if n % 11 == 10 {
+        64
+    } else {
+        16
+    }
+}
+
+/// Writes a mark at both ends of the block.
+fn mark(at: UnsafeMutableRawPointer, size: USize, value: UInt8) {
+    // SAFETY: the block has `size` bytes.
+    unsafe {
+        at.write<UInt8>(0, value)
+        at.write<UInt8>(size as Int - 1, value)
+    }
+}
+
+fn marked(at: UnsafeMutableRawPointer, size: USize, value: UInt8) -> Bool {
+    // SAFETY: the block has `size` bytes, which `mark` wrote at both ends.
+    unsafe {
+        at.read<UInt8>(0) == value && at.read<UInt8>(size as Int - 1) == value
+    }
+}
+
+struct Slot {
+    address: USize
+    size: USize
+    align: USize
+    value: UInt8
+}
+
+fn release(slot: Slot) {
+    if slot.address == 0 {
+        return
+    }
+    // SAFETY: the slot holds a live block of this layout.
+    unsafe {
+        let at = slot.address as UnsafeMutableRawPointer
+        check(marked(at, slot.size, slot.value))
+        free(at, Layout { size: slot.size, align: slot.align })
+    }
+}
+
+fn churn() {
+    var slots: [Slot; 64] = [Slot { address: 0, size: 0, align: 16, value: 0 }; 64]
+    var n = 0
+    while n < 6000 {
+        let index = n * 37 % SLOTS
+        release(slots[index])
+        let size = size_of(n)
+        let align = align_of(n)
+        let value = (n % 251) as UInt8
+        // SAFETY: the block is kept with its layout and freed once.
+        unsafe {
+            let at = alloc(Layout { size: size, align: align })
+            check(at.address() % align == 0)
+            mark(at, size, value)
+            slots[index] = Slot { address: at.address(), size: size, align: align, value: value }
+        }
+        n += 1
+    }
+    var i = 0
+    while i < SLOTS {
+        release(slots[i])
+        i += 1
+    }
+}
+
+fn zeroes() {
+    let layout = Layout { size: 512, align: 16 }
+    // SAFETY: each block is used within its layout and freed once.
+    unsafe {
+        let dirty = alloc(layout)
+        dirty.fill(255, 512)
+        free(dirty, layout)
+        let clean = alloc_zeroed(layout)
+        var i = 0
+        while i < 512 {
+            check(clean.read<UInt8>(i) == 0)
+            i += 1
+        }
+        free(clean, layout)
+    }
+}
+
+fn growth() {
+    var size: USize = 8
+    // SAFETY: the block is followed through each `realloc` and freed once.
+    unsafe {
+        var at = alloc(Layout { size: size, align: 16 })
+        at.write<UInt8>(0, 7)
+        while size < 3000000 {
+            at = realloc(at, Layout { size: size, align: 16 }, size * 3)
+            size *= 3
+            check(at.read<UInt8>(0) == 7)
+        }
+        free(at, Layout { size: size, align: 16 })
+    }
+}
+
+fn main() {
+    churn()
+    zeroes()
+    growth()
+    let stats = alloc_stats()
+    check(stats.live_blocks == 0)
+    check(stats.live_bytes == 0)
+    println("heap ok")
+}

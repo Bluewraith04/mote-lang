@@ -13,12 +13,12 @@ use cranelift_codegen::ir::{
 };
 use cranelift_codegen::isa::{CallConv, TargetFrontendConfig};
 use cranelift_frontend::{FunctionBuilder, FunctionBuilderContext};
-use cranelift_module::{FuncId, Linkage, Module, ModuleReloc, ModuleRelocTarget};
+use cranelift_module::{DataDescription, FuncId, Linkage, Module, ModuleReloc, ModuleRelocTarget};
 use mote_ir::Intrinsic;
 
 use crate::error::CodegenError;
 use crate::jit::compile_error;
-use crate::runtime::FAULT_STATUS;
+use crate::runtime::{FAULT_STATUS, HEAP_STATE};
 use crate::translate::{clif_signature, intrinsic_symbol};
 
 /// The operating system the runtime talks to.
@@ -45,6 +45,8 @@ const SYS_WRITE: i64 = 1;
 const SYS_MMAP: i64 = 9;
 const SYS_MUNMAP: i64 = 11;
 const SYS_MADVISE: i64 = 28;
+const SYS_CLOCK_GETTIME: i64 = 228;
+const CLOCK_MONOTONIC: i64 = 1;
 const SYS_EXIT_GROUP: i64 = 231;
 
 /// The arguments of the memory calls on Linux.
@@ -74,6 +76,7 @@ struct Pages {
     unmap: Decl,
     decommit: Decl,
     commit: Decl,
+    clock: Decl,
 }
 
 /// What the generated functions know about the target.
@@ -158,6 +161,7 @@ pub(crate) fn define_runtime<M: Module>(
         unmap: page(Intrinsic::PageUnmap)?,
         decommit: page(Intrinsic::PageDecommit)?,
         commit: page(Intrinsic::PageCommit)?,
+        clock: page(Intrinsic::Clock)?,
     };
     match system {
         System::Windows => define_windows(module, &cx, &write, &exit, &pages)?,
@@ -167,6 +171,13 @@ pub(crate) fn define_runtime<M: Module>(
     define_memcpy(module, &cx, &memcpy)?;
     define_divrem(module, &cx, &divrem)?;
     define_start(module, &cx, &start, &main, &exit)?;
+    let heap_state = declare(
+        module,
+        intrinsic_symbol(Intrinsic::HeapState),
+        Linkage::Export,
+        intrinsic(Intrinsic::HeapState),
+    )?;
+    define_heap_state(module, &cx, &heap_state)?;
     Ok(())
 }
 
@@ -234,6 +245,15 @@ fn define_windows<M: Module>(
     let exit_process = import("ExitProcess", cx.sig(&[i32t], &[]))?;
     let virtual_alloc = import("VirtualAlloc", cx.sig(&[ptr, i64t, i32t, i32t], &[ptr]))?;
     let virtual_free = import("VirtualFree", cx.sig(&[ptr, i64t, i32t], &[i32t]))?;
+    let tick_count = import("GetTickCount64", cx.sig(&[], &[i64t]))?;
+
+    define(module, cx, &pages.clock, |b, m, _| {
+        let target = func_ref(b, m, tick_count);
+        let call = b.ins().call(target, &[]);
+        let now = b.inst_results(call)[0];
+        let now = b.ins().iadd_imm_s(now, 1);
+        b.ins().return_(&[now]);
+    })?;
 
     define(module, cx, &pages.map, |b, m, entry| {
         let size = b.block_params(entry)[0];
@@ -517,6 +537,23 @@ fn define_linux<M: Module>(
         })?;
     }
 
+    define(module, cx, &pages.clock, |b, m, _| {
+        let time = slot(b, 16);
+        let at = b.ins().stack_addr(cx.pointer, time, 0);
+        let number = int(b, i64t, SYS_CLOCK_GETTIME);
+        let clock = int(b, i64t, CLOCK_MONOTONIC);
+        let zero = int(b, i64t, 0);
+        let call = func_ref(b, m, syscall3);
+        b.ins().call(call, &[number, clock, at, zero]);
+        let seconds = b.ins().load(i64t, flags(), at, 0);
+        let nanos = b.ins().load(i64t, flags(), at, 8);
+        let whole = b.ins().imul_imm_u(seconds, 1000);
+        let part = b.ins().udiv_imm_u(nanos, 1_000_000);
+        let now = b.ins().iadd(whole, part);
+        let now = b.ins().iadd_imm_s(now, 1);
+        b.ins().return_(&[now]);
+    })?;
+
     // Anonymous pages are usable when mapped and after they are discarded.
     define(module, cx, &pages.commit, |b, _, _| {
         let done = int(b, i64t, 1);
@@ -614,6 +651,26 @@ fn define_fault<M: Module>(
         let status = int(b, i64t, i64::from(FAULT_STATUS));
         b.ins().call(exit, &[status]);
         b.ins().trap(TrapCode::unwrap_user(1));
+    })
+}
+
+/// `mote_heap_state()`: the address of the static the heap lives in.
+fn define_heap_state<M: Module>(module: &mut M, cx: &Cx, state: &Decl) -> Result<(), CodegenError> {
+    let name = "mote_heap";
+    let data = module
+        .declare_data(name, Linkage::Local, true, false)
+        .map_err(|e| compile_error(name, &e))?;
+    let mut description = DataDescription::new();
+    description.define_zeroinit(HEAP_STATE);
+    description.set_align(16);
+    module
+        .define_data(data, &description)
+        .map_err(|e| compile_error(name, &e))?;
+    let pointer = cx.pointer;
+    define(module, cx, state, |b, m, _| {
+        let data = m.declare_data_in_func(data, b.func);
+        let at = b.ins().symbol_value(pointer, data);
+        b.ins().return_(&[at]);
     })
 }
 

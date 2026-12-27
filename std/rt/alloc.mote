@@ -1,0 +1,599 @@
+//! The heap: segments of spans of blocks of one size.
+//!
+//! A segment is aligned to its size and begins with its header, so the segment
+//! of a block is found from the address of the block. A segment of spans gives
+//! its first span to the header; a huge block has a segment of its own. One
+//! thread uses the heap.
+
+import pkg.mem.UnsafeMutablePointer
+import pkg.mem.UnsafeMutableRawPointer
+import pkg.mem.UnsafePointer
+import pkg.rt.sys.commit
+import pkg.rt.sys.decommit
+import pkg.rt.sys.map
+import pkg.rt.sys.milliseconds
+import pkg.rt.sys.unmap
+import pkg.sys
+
+const SEGMENT: USize = 4194304
+const SPAN: USize = 65536
+const SPANS: USize = 64
+const SMALL: USize = 32768
+const LARGE: USize = 1048576
+
+/// The alignment every block has at least.
+const UNIT: USize = 16
+
+/// The bytes of one word of a header.
+const WORD: USize = 8
+
+// The words of the heap.
+const FIRST_SEGMENT: USize = 0
+const LIVE_BLOCKS: USize = 1
+const LIVE_BYTES: USize = 2
+const MAPPED_BYTES: USize = 3
+const CALLS: USize = 4
+const ZEROED: USize = 5
+
+/// One list of spans with room for each size bucket.
+const BINS: USize = 8
+
+// The words of a segment header.
+const KIND: USize = 0
+const BASE: USize = 1
+const LENGTH: USize = 2
+const NEXT: USize = 3
+const PREVIOUS: USize = 4
+
+/// A bit for each span that is in use, the header's among them.
+const USED: USize = 5
+
+/// A bit for each span whose bytes may not be zeroes.
+const DIRTY: USize = 6
+
+/// A bit for each span whose memory is given back.
+const DECOMMITTED: USize = 7
+
+/// The time the segment was last left empty, or 0.
+const EMPTIED: USize = 8
+
+const SPAN_SEGMENT: USize = 1
+const HUGE_SEGMENT: USize = 2
+
+/// Where the descriptors of the spans begin in a header.
+const DESCRIPTORS: USize = 128
+
+const DESCRIPTOR: USize = 64
+
+// The words of a span descriptor.
+const BLOCK: USize = 0
+const COUNT: USize = 1
+
+/// The bytes of the span that have been handed out once.
+const BUMP: USize = 2
+
+const FREE: USize = 3
+const AFTER: USize = 4
+const BEFORE: USize = 5
+
+/// The spans of the run that the block takes.
+const RUN: USize = 6
+
+/// When a free span was left, or 0.
+const LEFT: USize = 7
+
+/// The age at which a free span gives its memory back.
+const PURGE: UInt64 = 100
+
+/// The age at which an empty segment is unmapped.
+const RELEASE: UInt64 = 1000
+
+/// The calls between two looks for memory to give back.
+const PERIOD: USize = 256
+
+/// Whether the code runs at compile time, where each block is its own pages.
+pub(pkg) fn interpreted() -> Bool {
+    // The compiler writes this body.
+    sys.contract_violated()
+}
+
+/// The heap, which starts as zeroes.
+fn state() -> UnsafeMutableRawPointer {
+    // The compiler writes this body.
+    sys.contract_violated()
+}
+
+unsafe fn get(at: USize) -> USize {
+    // SAFETY: the caller states the word.
+    unsafe {
+        (at as UnsafePointer<USize>).read()
+    }
+}
+
+unsafe fn put(at: USize, value: USize) {
+    // SAFETY: the caller states the word.
+    unsafe {
+        (at as UnsafeMutablePointer<USize>).initialize(value)
+    }
+}
+
+unsafe fn get_bits(at: USize) -> UInt64 {
+    // SAFETY: the caller states the word.
+    unsafe {
+        (at as UnsafePointer<UInt64>).read()
+    }
+}
+
+unsafe fn put_bits(at: USize, value: UInt64) {
+    // SAFETY: the caller states the word.
+    unsafe {
+        (at as UnsafeMutablePointer<UInt64>).initialize(value)
+    }
+}
+
+/// The address of word `index` of the header at `base`.
+fn word(base: USize, index: USize) -> USize {
+    base + index * WORD
+}
+
+fn heap(index: USize) -> USize {
+    word(state().address(), index)
+}
+
+fn round_up(value: USize, unit: USize) -> USize {
+    let past = value % unit
+    if past == 0 {
+        value
+    } else {
+        value + (unit - past)
+    }
+}
+
+/// The bucket of the blocks that hold `size` bytes, at most `SMALL`: sixteen
+/// bytes apart up to 128, then four between two powers of two.
+fn bucket_of(size: USize) -> USize {
+    if size <= 128 {
+        return (size - 1) / UNIT
+    }
+    let last = size - 1
+    var log = 7
+    var power: USize = 128
+    while power <= last / 2 {
+        power *= 2
+        log += 1
+    }
+    8 + (log - 7) * 4 + last / (power / 4) % 4
+}
+
+fn bucket_size(bucket: USize) -> USize {
+    if bucket < 8 {
+        return (bucket + 1) * UNIT
+    }
+    var power: USize = 128
+    var group = (bucket - 8) / 4
+    while group > 0 {
+        power *= 2
+        group -= 1
+    }
+    power + ((bucket - 8) % 4 + 1) * (power / 4)
+}
+
+/// The bucket whose blocks hold `size` bytes aligned to `align`, or `SPANS`
+/// when whole spans hold them.
+fn fitting(size: USize, align: USize) -> USize {
+    var need = if size < UNIT { UNIT } else { size }
+    if align > UNIT {
+        need = round_up(need, align)
+    }
+    if need > SMALL {
+        return SPANS
+    }
+    var bucket = bucket_of(need)
+    while bucket_size(bucket) % align != 0 {
+        bucket += 1
+    }
+    bucket
+}
+
+fn bit(at: USize) -> UInt64 {
+    (1 as UInt64) << (at as UInt32)
+}
+
+/// The bits of `count` spans from `first`.
+fn run_bits(first: USize, count: USize) -> UInt64 {
+    var bits: UInt64 = 0
+    var at = first
+    while at < first + count {
+        bits = bits | bit(at)
+        at += 1
+    }
+    bits
+}
+
+fn descriptor(segment: USize, span: USize) -> USize {
+    segment + DESCRIPTORS + span * DESCRIPTOR
+}
+
+fn segment_of(address: USize) -> USize {
+    address - address % SEGMENT
+}
+
+fn null_block() -> USize {
+    0
+}
+
+/// A new segment of `length` usable bytes, or 0 without memory for it.
+unsafe fn new_segment(kind: USize, length: USize) -> USize {
+    let total = length + SEGMENT
+    // SAFETY: the size is not 0, and the header is in the new pages.
+    unsafe {
+        let base = match map(total, UNIT) {
+            Some(at) => at.address(),
+            None => return 0,
+        }
+        let segment = round_up(base, SEGMENT)
+        put(word(segment, KIND), kind)
+        put(word(segment, BASE), base)
+        put(word(segment, LENGTH), total)
+        put(heap(MAPPED_BYTES), get(heap(MAPPED_BYTES)) + total)
+        segment
+    }
+}
+
+unsafe fn link_segment(segment: USize) {
+    // SAFETY: the heap and the segments it lists are headers.
+    unsafe {
+        let first = get(heap(FIRST_SEGMENT))
+        put(word(segment, NEXT), first)
+        put(word(segment, PREVIOUS), 0)
+        if first != 0 {
+            put(word(first, PREVIOUS), segment)
+        }
+        put(heap(FIRST_SEGMENT), segment)
+    }
+}
+
+unsafe fn unmap_segment(segment: USize) {
+    // SAFETY: the header states the mapping, which nothing else uses.
+    unsafe {
+        let base = get(word(segment, BASE))
+        let total = get(word(segment, LENGTH))
+        put(heap(MAPPED_BYTES), get(heap(MAPPED_BYTES)) - total)
+        unmap(base as UnsafeMutableRawPointer, total)
+    }
+}
+
+unsafe fn unlink_segment(segment: USize) {
+    // SAFETY: the neighbours of a listed segment are segments.
+    unsafe {
+        let next = get(word(segment, NEXT))
+        let previous = get(word(segment, PREVIOUS))
+        if previous == 0 {
+            put(heap(FIRST_SEGMENT), next)
+        } else {
+            put(word(previous, NEXT), next)
+        }
+        if next != 0 {
+            put(word(next, PREVIOUS), previous)
+        }
+    }
+}
+
+/// The first of `count` free spans in a row in `segment`, or 0.
+unsafe fn free_run(segment: USize, count: USize) -> USize {
+    // SAFETY: the caller states a segment of spans.
+    unsafe {
+        let used = get_bits(word(segment, USED))
+        var first = 1
+        while first + count <= SPANS {
+            if used & run_bits(first, count) == 0 {
+                return first
+            }
+            first += 1
+        }
+        0
+    }
+}
+
+/// Takes `count` spans in a row and gives the segment they are in, or 0;
+/// their first is left in the `RUN` word of the heap's segment.
+unsafe fn take_spans(count: USize) -> (USize, USize) {
+    // SAFETY: the listed segments are segments of spans.
+    unsafe {
+        var segment = get(heap(FIRST_SEGMENT))
+        var first = 0
+        while segment != 0 {
+            first = free_run(segment, count)
+            if first != 0 {
+                break
+            }
+            segment = get(word(segment, NEXT))
+        }
+        if segment == 0 {
+            segment = new_segment(SPAN_SEGMENT, SEGMENT)
+            if segment == 0 {
+                return (0, 0)
+            }
+            put_bits(word(segment, USED), 1)
+            link_segment(segment)
+            first = 1
+        }
+        let bits = run_bits(first, count)
+        put_bits(word(segment, USED), get_bits(word(segment, USED)) | bits)
+        put_bits(word(segment, EMPTIED), 0)
+        let gone = get_bits(word(segment, DECOMMITTED))
+        if gone & bits != 0 {
+            var at = first
+            while at < first + count {
+                if gone & bit(at) != 0 {
+                    let start = (segment + at * SPAN) as UnsafeMutableRawPointer
+                    if !commit(start, SPAN) {
+                        put_bits(word(segment, USED), get_bits(word(segment, USED)) & ~bits)
+                        return (0, 0)
+                    }
+                    put_bits(word(segment, DECOMMITTED), gone & ~bit(at))
+                }
+                at += 1
+            }
+        }
+        let span = descriptor(segment, first)
+        put(word(span, COUNT), 0)
+        put(word(span, BUMP), 0)
+        put(word(span, FREE), 0)
+        put(word(span, AFTER), 0)
+        put(word(span, BEFORE), 0)
+        put(word(span, RUN), count)
+        put_bits(word(span, LEFT), 0)
+        (segment, first)
+    }
+}
+
+/// Gives back the spans of the run that starts with span `first`.
+unsafe fn leave_spans(segment: USize, first: USize) {
+    // SAFETY: the caller states a run that is in use.
+    unsafe {
+        let count = get(word(descriptor(segment, first), RUN))
+        let bits = run_bits(first, count)
+        put_bits(word(segment, USED), get_bits(word(segment, USED)) & ~bits)
+        put_bits(word(segment, DIRTY), get_bits(word(segment, DIRTY)) | bits)
+        let now = milliseconds()
+        var at = first
+        while at < first + count {
+            put_bits(word(descriptor(segment, at), LEFT), now)
+            at += 1
+        }
+        if get_bits(word(segment, USED)) == 1 {
+            put_bits(word(segment, EMPTIED), now)
+        }
+    }
+}
+
+unsafe fn bin_add(bucket: USize, span: USize) {
+    // SAFETY: the listed spans are descriptors.
+    unsafe {
+        let first = get(heap(BINS + bucket))
+        put(word(span, AFTER), first)
+        put(word(span, BEFORE), 0)
+        if first != 0 {
+            put(word(first, BEFORE), span)
+        }
+        put(heap(BINS + bucket), span)
+    }
+}
+
+unsafe fn bin_remove(bucket: USize, span: USize) {
+    // SAFETY: the neighbours of a listed span are descriptors.
+    unsafe {
+        let after = get(word(span, AFTER))
+        let before = get(word(span, BEFORE))
+        if before == 0 {
+            put(heap(BINS + bucket), after)
+        } else {
+            put(word(before, AFTER), after)
+        }
+        if after != 0 {
+            put(word(after, BEFORE), before)
+        }
+    }
+}
+
+/// Whether the span has no block to give.
+unsafe fn full(span: USize) -> Bool {
+    // SAFETY: the caller states a descriptor.
+    unsafe {
+        get(word(span, FREE)) == 0 && get(word(span, BUMP)) + get(word(span, BLOCK)) > SPAN
+    }
+}
+
+unsafe fn small(bucket: USize) -> USize {
+    // SAFETY: the bins hold descriptors, and free blocks hold the next one.
+    unsafe {
+        var span = get(heap(BINS + bucket))
+        if span == 0 {
+            let (segment, first) = take_spans(1)
+            if segment == 0 {
+                return null_block()
+            }
+            span = descriptor(segment, first)
+            put(word(span, BLOCK), bucket_size(bucket))
+            bin_add(bucket, span)
+        }
+        let segment = segment_of(span)
+        let index = (span - segment - DESCRIPTORS) / DESCRIPTOR
+        var block = get(word(span, FREE))
+        if block != 0 {
+            put(word(span, FREE), get(block))
+            put(heap(ZEROED), 0)
+        } else {
+            let bump = get(word(span, BUMP))
+            block = segment + index * SPAN + bump
+            put(word(span, BUMP), bump + get(word(span, BLOCK)))
+            let dirty = get_bits(word(segment, DIRTY)) & bit(index) != 0
+            put(heap(ZEROED), if dirty { 0 } else { 1 })
+        }
+        put(word(span, COUNT), get(word(span, COUNT)) + 1)
+        if full(span) {
+            bin_remove(bucket, span)
+        }
+        block
+    }
+}
+
+unsafe fn large(size: USize) -> USize {
+    let count = round_up(size, SPAN) / SPAN
+    // SAFETY: the run is taken before its descriptor is written.
+    unsafe {
+        let (segment, first) = take_spans(count)
+        if segment == 0 {
+            return null_block()
+        }
+        put(word(descriptor(segment, first), BLOCK), count * SPAN)
+        let dirty = get_bits(word(segment, DIRTY)) & run_bits(first, count) != 0
+        put(heap(ZEROED), if dirty { 0 } else { 1 })
+        segment + first * SPAN
+    }
+}
+
+unsafe fn huge(size: USize) -> USize {
+    if size > USize.MAX - 3 * SEGMENT {
+        return null_block()
+    }
+    // SAFETY: the block follows the first span, which holds the header.
+    unsafe {
+        let length = round_up(size, SPAN) + SPAN
+        let segment = new_segment(HUGE_SEGMENT, length)
+        if segment == 0 {
+            return null_block()
+        }
+        put(word(descriptor(segment, 1), BLOCK), length - SPAN)
+        put(heap(ZEROED), 1)
+        segment + SPAN
+    }
+}
+
+/// The bytes a block has for its owner.
+pub(pkg) unsafe fn usable_size(block: USize) -> USize {
+    let segment = segment_of(block)
+    // SAFETY: the caller states a live block of the heap.
+    unsafe {
+        get(word(descriptor(segment, (block - segment) / SPAN), BLOCK))
+    }
+}
+
+/// A block of `size` bytes, not 0, aligned to `align`, or 0 without memory.
+pub(pkg) unsafe fn obtain(size: USize, align: USize) -> USize {
+    // SAFETY: the sizes are checked against the kinds of block.
+    unsafe {
+        tick()
+        let bucket = fitting(size, align)
+        let block = if bucket < SPANS {
+            small(bucket)
+        } else if size <= LARGE {
+            large(size)
+        } else {
+            huge(size)
+        }
+        if block != 0 {
+            put(heap(LIVE_BLOCKS), get(heap(LIVE_BLOCKS)) + 1)
+            put(heap(LIVE_BYTES), get(heap(LIVE_BYTES)) + usable_size(block))
+        }
+        block
+    }
+}
+
+/// Whether the block last taken is known to hold zeroes.
+pub(pkg) unsafe fn last_zeroed() -> Bool {
+    // SAFETY: the word is of the heap.
+    unsafe {
+        get(heap(ZEROED)) != 0
+    }
+}
+
+/// Gives back a block that `obtain` gave.
+pub(pkg) unsafe fn hand_back(block: USize) {
+    let segment = segment_of(block)
+    // SAFETY: the caller states a live block, whose segment has its header.
+    unsafe {
+        put(heap(LIVE_BLOCKS), get(heap(LIVE_BLOCKS)) - 1)
+        put(heap(LIVE_BYTES), get(heap(LIVE_BYTES)) - usable_size(block))
+        if get(word(segment, KIND)) == HUGE_SEGMENT {
+            unmap_segment(segment)
+            return
+        }
+        let index = (block - segment) / SPAN
+        let span = descriptor(segment, index)
+        let size = get(word(span, BLOCK))
+        if size > SMALL {
+            leave_spans(segment, index)
+        } else {
+            let bucket = bucket_of(size)
+            let was_full = full(span)
+            put(block, get(word(span, FREE)))
+            put(word(span, FREE), block)
+            put(word(span, COUNT), get(word(span, COUNT)) - 1)
+            if get(word(span, COUNT)) == 0 {
+                if !was_full {
+                    bin_remove(bucket, span)
+                }
+                leave_spans(segment, index)
+            } else if was_full {
+                bin_add(bucket, span)
+            }
+        }
+        tick()
+    }
+}
+
+/// Gives back memory that has been free for a while, once in many calls.
+unsafe fn tick() {
+    // SAFETY: the listed segments are segments of spans.
+    unsafe {
+        let calls = get(heap(CALLS)) + 1
+        put(heap(CALLS), calls % PERIOD)
+        if calls < PERIOD {
+            return
+        }
+        let now = milliseconds()
+        var segment = get(heap(FIRST_SEGMENT))
+        while segment != 0 {
+            let next = get(word(segment, NEXT))
+            let emptied = get_bits(word(segment, EMPTIED))
+            if emptied != 0 && now - emptied >= RELEASE {
+                unlink_segment(segment)
+                unmap_segment(segment)
+            } else {
+                purge(segment, now)
+            }
+            segment = next
+        }
+    }
+}
+
+/// Gives back the memory of the spans of `segment` that are long free.
+unsafe fn purge(segment: USize, now: UInt64) {
+    // SAFETY: a free span is used by nothing.
+    unsafe {
+        let used = get_bits(word(segment, USED))
+        var at = 1
+        while at < SPANS {
+            let left = get_bits(word(descriptor(segment, at), LEFT))
+            let gone = get_bits(word(segment, DECOMMITTED))
+            if used & bit(at) == 0 && gone & bit(at) == 0 && left != 0 && now - left >= PURGE {
+                decommit((segment + at * SPAN) as UnsafeMutableRawPointer, SPAN)
+                put_bits(word(segment, DECOMMITTED), gone | bit(at))
+            }
+            at += 1
+        }
+    }
+}
+
+/// The blocks and bytes in use, and the bytes mapped.
+pub(pkg) fn counts() -> (USize, USize, USize) {
+    if interpreted() {
+        return (0, 0, 0)
+    }
+    // SAFETY: the words are of the heap.
+    unsafe {
+        (get(heap(LIVE_BLOCKS)), get(heap(LIVE_BYTES)), get(heap(MAPPED_BYTES)))
+    }
+}

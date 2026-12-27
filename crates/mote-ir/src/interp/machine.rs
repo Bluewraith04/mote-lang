@@ -437,6 +437,9 @@ impl Machine<'_, '_> {
                             self.give(&function, id.index(), value);
                             continue;
                         }
+                        crate::ir::Callee::Intrinsic(
+                            crate::ir::Intrinsic::HeapState | crate::ir::Intrinsic::Clock,
+                        ) => return Err(Stop::Outside("the heap of the running program")),
                         crate::ir::Callee::Intrinsic(crate::ir::Intrinsic::MarkUninit) => {
                             let [V::Ptr(at), V::Int(size)] = args[..] else {
                                 return Err(Stop::Invalid("a use of a null or made up pointer"));

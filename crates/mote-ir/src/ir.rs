@@ -314,10 +314,14 @@ pub enum Intrinsic {
     /// `(at: ptr, align: i64) -> i64`: how far the address is past a multiple
     /// of the power of two.
     Misalignment,
+    /// `() -> ptr`: the static, first all zeroes, that the heap lives in.
+    HeapState,
+    /// `() -> i64`: milliseconds of a clock that never goes back; never 0.
+    Clock,
 }
 
 impl Intrinsic {
-    pub const ALL: [Intrinsic; 17] = [
+    pub const ALL: [Intrinsic; 19] = [
         Intrinsic::SysWrite,
         Intrinsic::SysExit,
         Intrinsic::PtrDistance,
@@ -335,6 +339,8 @@ impl Intrinsic {
         Intrinsic::VolatileStore64,
         Intrinsic::MarkUninit,
         Intrinsic::Misalignment,
+        Intrinsic::HeapState,
+        Intrinsic::Clock,
     ];
 
     pub fn name(self) -> &'static str {
@@ -356,6 +362,8 @@ impl Intrinsic {
             Intrinsic::VolatileStore64 => "volatile_store64",
             Intrinsic::MarkUninit => "mark_uninit",
             Intrinsic::Misalignment => "misalignment",
+            Intrinsic::HeapState => "heap_state",
+            Intrinsic::Clock => "clock",
         }
     }
 
@@ -423,6 +431,18 @@ impl Intrinsic {
             | Intrinsic::VolatileStore64 => {
                 mote_base::ice!("a volatile access has its own signature")
             }
+            Intrinsic::HeapState => Signature {
+                params: Vec::new(),
+                rets: vec![Type::Ptr],
+                noreturn: false,
+                memory_ret: None,
+            },
+            Intrinsic::Clock => Signature {
+                params: Vec::new(),
+                rets: vec![Type::I64],
+                noreturn: false,
+                memory_ret: None,
+            },
             Intrinsic::Misalignment => Signature {
                 params: vec![Type::Ptr, Type::I64],
                 rets: vec![Type::I64],

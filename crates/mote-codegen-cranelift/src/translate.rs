@@ -29,6 +29,8 @@ pub(crate) struct Imports {
     pub page_unmap: FuncId,
     pub page_decommit: FuncId,
     pub page_commit: FuncId,
+    pub heap_state: FuncId,
+    pub clock: FuncId,
     pub fault: FuncId,
     pub int128_divrem: FuncId,
 }
@@ -99,6 +101,8 @@ pub(crate) fn intrinsic_symbol(intrinsic: Intrinsic) -> &'static str {
         Intrinsic::PageUnmap => "mote_page_unmap",
         Intrinsic::PageDecommit => "mote_page_decommit",
         Intrinsic::PageCommit => "mote_page_commit",
+        Intrinsic::HeapState => "mote_heap_state",
+        Intrinsic::Clock => "mote_clock",
         Intrinsic::PtrDistance => mote_base::ice!("`ptr_distance` has no runtime function"),
         _ => mote_base::ice!("a volatile access has no runtime function"),
     }
@@ -462,6 +466,8 @@ impl<M: Module> Translator<'_, '_, M> {
                         Some(self.env.imports.page_decommit)
                     }
                     Callee::Intrinsic(Intrinsic::PageCommit) => Some(self.env.imports.page_commit),
+                    Callee::Intrinsic(Intrinsic::HeapState) => Some(self.env.imports.heap_state),
+                    Callee::Intrinsic(Intrinsic::Clock) => Some(self.env.imports.clock),
                     Callee::Intrinsic(_) => mote_base::ice!("an intrinsic written in place"),
                     Callee::Indirect(_) => None,
                 };

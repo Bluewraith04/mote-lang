@@ -43,16 +43,22 @@ impl Lowerer<'_, '_> {
             "slice_at",
             "mut_slice_at",
         ];
-        const SYS: [&str; 6] = [
+        const SYS: [&str; 7] = [
             "page_map",
             "page_unmap",
             "page_decommit",
             "page_commit",
             "page_size",
+            "milliseconds",
             "is_null",
         ];
+        const ALLOC: [&str; 2] = ["state", "interpreted"];
         let written = Some(self.body_instance.0);
-        let modules = [("mem", &MEM[..]), ("rt.sys", &SYS[..])];
+        let modules = [
+            ("mem", &MEM[..]),
+            ("rt.sys", &SYS[..]),
+            ("rt.alloc", &ALLOC[..]),
+        ];
         let Some(name) = modules.iter().find_map(|&(module, names)| {
             let mut names = names.iter();
             names.find(|name| self.map.std_item(module, name) == written)
@@ -143,6 +149,12 @@ impl Lowerer<'_, '_> {
                 })
             }
             "page_size" => Some(self.page_size()),
+            "milliseconds" => self.page_call(Intrinsic::Clock, Vec::new(), Some(Type::I64)),
+            "state" => self.page_call(Intrinsic::HeapState, Vec::new(), Some(Type::Ptr)),
+            "interpreted" => {
+                let comptime = self.refs.is_some();
+                Some(self.b.iconst(Type::I8, u128::from(comptime)))
+            }
             "is_null" => {
                 let at = self.argument(0);
                 let null = self.b.emit1(Op::Null, Type::Ptr, None);

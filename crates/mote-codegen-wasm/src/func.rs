@@ -650,6 +650,21 @@ impl<'a> Emitter<'a> {
                 ..
             } => {}
             Op::Call {
+                callee: Callee::Intrinsic(Intrinsic::HeapState),
+                ..
+            } => {
+                self.out.push(I::I32Const(crate::HEAP_STATE as i32));
+                self.set(results[0]);
+            }
+            // Linear memory is not given back, so no time passes for it.
+            Op::Call {
+                callee: Callee::Intrinsic(Intrinsic::Clock),
+                ..
+            } => {
+                self.out.push(I::I64Const(1));
+                self.set(results[0]);
+            }
+            Op::Call {
                 callee: Callee::Intrinsic(Intrinsic::Misalignment),
                 args,
             } => {
@@ -727,6 +742,8 @@ impl<'a> Emitter<'a> {
                         | Intrinsic::PageUnmap
                         | Intrinsic::PageDecommit
                         | Intrinsic::PageCommit
+                        | Intrinsic::HeapState
+                        | Intrinsic::Clock
                         | Intrinsic::VolatileLoad8
                         | Intrinsic::VolatileLoad16
                         | Intrinsic::VolatileLoad32
