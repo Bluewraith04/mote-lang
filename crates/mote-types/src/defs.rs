@@ -277,6 +277,8 @@ pub struct DefMap {
     pub generated_from: usize,
     /// What `@derive` added.
     pub derives: Vec<crate::derive::Derived>,
+    /// The package sees what `std` declares `pub(pkg)`.
+    pub std_internals: bool,
     /// The blocks that declare names, each by its first item.
     pub blocks: FxHashMap<AstId, usize>,
     /// The names that `std.prelude` gives every module.
@@ -306,6 +308,7 @@ impl StableHash for DefMap {
         }
         self.prelude.stable_hash(hasher);
         hasher.write_u64(self.std_root as u64);
+        self.std_internals.stable_hash(hasher);
         for derived in &self.derives {
             hasher.write_u32(derived.file.index());
             hasher.write_u32(derived.at.lo());
@@ -344,11 +347,14 @@ impl DefMap {
     /// Whether something declared at `vis` in `from` is visible in `at`.
     pub fn visible(&self, vis: Vis, from: usize, at: usize) -> bool {
         // What `@derive` writes is as private as the module of the type.
-        let from = match self.modules[from].parent {
-            Some(parent) if from >= self.generated_from => parent,
-            _ => from,
+        let written = |module: usize| match self.modules[module].parent {
+            Some(parent) if module >= self.generated_from => parent,
+            _ => module,
         };
-        vis > Vis::Private
+        let from = written(from);
+        let one_package = self.is_std(from) == self.is_std(written(at));
+        vis == Vis::Public
+            || (vis == Vis::Package && (one_package || self.std_internals))
             || std::iter::successors(Some(at), |&m| self.modules[m].parent).any(|m| m == from)
     }
 

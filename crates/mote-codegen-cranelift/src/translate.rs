@@ -7,8 +7,8 @@ use std::collections::BTreeMap;
 
 use cranelift_codegen::ir::condcodes::{FloatCC, IntCC};
 use cranelift_codegen::ir::{
-    self, AbiParam, BlockArg, InstBuilder, MemFlagsData, Signature as ClifSignature, StackSlotData,
-    StackSlotKind, TrapCode, Value, types,
+    self, AbiParam, AtomicRmwOp, BlockArg, InstBuilder, MemFlagsData, Signature as ClifSignature,
+    StackSlotData, StackSlotKind, TrapCode, Value, types,
 };
 use cranelift_codegen::isa::{CallConv, TargetFrontendConfig};
 use cranelift_frontend::{FunctionBuilder, FunctionBuilderContext};
@@ -29,6 +29,8 @@ pub(crate) struct Imports {
     pub page_unmap: FuncId,
     pub page_decommit: FuncId,
     pub page_commit: FuncId,
+    pub heap_state: FuncId,
+    pub clock: FuncId,
     pub fault: FuncId,
     pub int128_divrem: FuncId,
 }
@@ -99,6 +101,9 @@ pub(crate) fn intrinsic_symbol(intrinsic: Intrinsic) -> &'static str {
         Intrinsic::PageUnmap => "mote_page_unmap",
         Intrinsic::PageDecommit => "mote_page_decommit",
         Intrinsic::PageCommit => "mote_page_commit",
+        Intrinsic::HeapState => "mote_heap_state",
+        Intrinsic::Clock => "mote_clock",
+        Intrinsic::AtomicAdd32 => mote_base::ice!("`atomic_add32` has no runtime function"),
         Intrinsic::PtrDistance => mote_base::ice!("`ptr_distance` has no runtime function"),
         _ => mote_base::ice!("a volatile access has no runtime function"),
     }
@@ -422,6 +427,16 @@ impl<M: Module> Translator<'_, '_, M> {
                 self.set(results[0], past);
             }
             Op::Call {
+                callee: Callee::Intrinsic(Intrinsic::AtomicAdd32),
+                args,
+            } => {
+                let (at, value) = (self.value(args[0]), self.value(args[1]));
+                let flags = MemFlagsData::new().with_notrap();
+                let ins = self.b.ins();
+                let old = ins.atomic_rmw(types::I32, flags, AtomicRmwOp::Add, at, value);
+                self.set(results[0], old);
+            }
+            Op::Call {
                 callee: Callee::Intrinsic(Intrinsic::PtrDistance),
                 args,
             } => {
@@ -462,6 +477,8 @@ impl<M: Module> Translator<'_, '_, M> {
                         Some(self.env.imports.page_decommit)
                     }
                     Callee::Intrinsic(Intrinsic::PageCommit) => Some(self.env.imports.page_commit),
+                    Callee::Intrinsic(Intrinsic::HeapState) => Some(self.env.imports.heap_state),
+                    Callee::Intrinsic(Intrinsic::Clock) => Some(self.env.imports.clock),
                     Callee::Intrinsic(_) => mote_base::ice!("an intrinsic written in place"),
                     Callee::Indirect(_) => None,
                 };

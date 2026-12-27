@@ -22,9 +22,10 @@ const SECTION_HEADER: u64 = 40;
 const SYSTEM_LIBRARY: &str = "KERNEL32.dll";
 
 /// The functions of the system library an image may import.
-const SYSTEM_FUNCTIONS: [&str; 5] = [
+const SYSTEM_FUNCTIONS: [&str; 6] = [
     "ExitProcess",
     "GetStdHandle",
+    "GetTickCount64",
     "VirtualAlloc",
     "VirtualFree",
     "WriteFile",

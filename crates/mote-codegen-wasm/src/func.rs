@@ -650,6 +650,21 @@ impl<'a> Emitter<'a> {
                 ..
             } => {}
             Op::Call {
+                callee: Callee::Intrinsic(Intrinsic::HeapState),
+                ..
+            } => {
+                self.out.push(I::I32Const(crate::HEAP_STATE as i32));
+                self.set(results[0]);
+            }
+            // Linear memory is not given back, so no time passes for it.
+            Op::Call {
+                callee: Callee::Intrinsic(Intrinsic::Clock),
+                ..
+            } => {
+                self.out.push(I::I64Const(1));
+                self.set(results[0]);
+            }
+            Op::Call {
                 callee: Callee::Intrinsic(Intrinsic::Misalignment),
                 args,
             } => {
@@ -660,6 +675,26 @@ impl<'a> Emitter<'a> {
                 self.out.push(I::I64Add);
                 self.out.push(I::I64And);
                 self.set(results[0]);
+            }
+            // A module has one thread.
+            Op::Call {
+                callee: Callee::Intrinsic(Intrinsic::AtomicAdd32),
+                args,
+            } => {
+                let at = MemArg {
+                    ordering: None,
+                    offset: 0,
+                    align: 2,
+                    target: MemArgTarget::Memory(0),
+                };
+                self.get(args[0]);
+                self.out.push(I::I32Load(at));
+                self.set(results[0]);
+                self.get(args[0]);
+                self.get(results[0]);
+                self.get(args[1]);
+                self.out.push(I::I32Add);
+                self.out.push(I::I32Store(at));
             }
             Op::Call {
                 callee: Callee::Intrinsic(Intrinsic::PtrDistance),
@@ -727,6 +762,8 @@ impl<'a> Emitter<'a> {
                         | Intrinsic::PageUnmap
                         | Intrinsic::PageDecommit
                         | Intrinsic::PageCommit
+                        | Intrinsic::HeapState
+                        | Intrinsic::Clock
                         | Intrinsic::VolatileLoad8
                         | Intrinsic::VolatileLoad16
                         | Intrinsic::VolatileLoad32
@@ -736,7 +773,8 @@ impl<'a> Emitter<'a> {
                         | Intrinsic::VolatileStore32
                         | Intrinsic::VolatileStore64
                         | Intrinsic::MarkUninit
-                        | Intrinsic::Misalignment,
+                        | Intrinsic::Misalignment
+                        | Intrinsic::AtomicAdd32,
                     ) => ice!("an intrinsic of one instruction sequence is not a call"),
                     Callee::Indirect(_) => None,
                 };

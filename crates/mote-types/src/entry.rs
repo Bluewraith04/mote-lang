@@ -3,6 +3,7 @@
 use mote_base::intern;
 use mote_db::Cx;
 
+use crate::config::build_config;
 use crate::defs::{DefMap, def_map};
 use crate::sig::{SigKind, item_signature};
 use crate::solve::holds;
@@ -27,6 +28,14 @@ pub fn main_function(map: &DefMap) -> Option<DefId> {
         d.kind == DefKind::Function && d.module == 0 && d.owner.is_none() && d.name == name
     });
     found.map(|d| d.def)
+}
+
+/// The function that reports the blocks a checked program did not free.
+pub fn leak_report(cx: &Cx<'_>) -> Option<DefId> {
+    if !build_config(cx).checks_unsafe() {
+        return None;
+    }
+    def_map(cx, ()).std_item("rt.alloc", "report_leaks")
 }
 
 /// The form of `main`, which has no type parameters.

@@ -93,6 +93,7 @@ pub fn collect(cx: &Cx<'_>) -> DefMap {
     let mut map = DefMap {
         prelude: package(cx, ()).is_some_and(|p| p.prelude),
         std_root: tree.std_root,
+        std_internals: build_config(cx).std_internals,
         generated_from: tree.modules.len(),
         ..DefMap::default()
     };
@@ -1018,8 +1019,8 @@ impl Collector<'_, '_> {
                 Code::E1030,
                 span,
                 format!("`{name}` is private"),
-                "A private name is visible in its module and the modules below it.",
-                "make it `pub(pkg)` or `pub`",
+                "A private name is visible in its module and below, a `pub(pkg)` one in its package.",
+                "make it visible to this module, or use what is `pub`",
             )
             .note(format!(
                 "it is declared in `{}`",

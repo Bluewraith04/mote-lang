@@ -1,0 +1,228 @@
+//! Counted objects: the header before the payload, its counts, and the walks
+//! that promote and free a graph of objects.
+//!
+//! The header is 16 bytes. Its words of 4 bytes are the count of the owner, the
+//! flags with the owner id above them, the atomic count and the weak count. A
+//! walk keeps the objects to visit in chunks of the heap, so the depth of a
+//! graph does not use the stack.
+
+import pkg.mem.UnsafeMutablePointer
+import pkg.mem.UnsafeMutableRawPointer
+import pkg.mem.UnsafePointer
+import pkg.mem.size
+import pkg.rt.alloc.checked
+import pkg.rt.alloc.hand_back
+import pkg.rt.alloc.heap_fault
+import pkg.rt.alloc.obtain
+import pkg.rt.sys.atomic_add32
+
+// The offsets of the words of a header.
+const LOCAL: USize = 0
+const FLAGS: USize = 4
+const ATOMIC: USize = 8
+const WEAK: USize = 12
+
+// The bits of the flags; the owner id is above them.
+pub(pkg) const SHARED: UInt32 = 1
+pub(pkg) const IMMORTAL: UInt32 = 2
+
+/// The owner id of the main thread.
+pub(pkg) const MAIN_OWNER: UInt32 = 536870912
+
+/// The largest atomic count.
+const ATOMIC_MAX: UInt32 = 2147483647
+
+/// The entries of a chunk of a walk.
+const CHUNK: USize = 4096
+
+/// The objects a walk has yet to visit, each with a number that says what it is.
+pub(pkg) struct Pending {
+    /// The newest chunk, or 0.
+    pub(pkg) top: USize
+    /// The entries of the newest chunk.
+    pub(pkg) count: USize
+}
+
+unsafe fn word(at: USize) -> UInt32 {
+    // SAFETY: the caller states the word.
+    unsafe {
+        (at as UnsafePointer<UInt32>).read()
+    }
+}
+
+unsafe fn set_word(at: USize, value: UInt32) {
+    // SAFETY: the caller states the word.
+    unsafe {
+        (at as UnsafeMutablePointer<UInt32>).initialize(value)
+    }
+}
+
+unsafe fn entry(at: USize) -> USize {
+    // SAFETY: the caller states the word of a chunk.
+    unsafe {
+        (at as UnsafePointer<USize>).read()
+    }
+}
+
+unsafe fn set_entry(at: USize, value: USize) {
+    // SAFETY: the caller states the word of a chunk.
+    unsafe {
+        (at as UnsafeMutablePointer<USize>).initialize(value)
+    }
+}
+
+/// The bytes of a chunk: the chunk before it, then its entries of two words.
+fn chunk_bytes() -> USize {
+    (1 + 2 * CHUNK) * size<USize>()
+}
+
+extend Pending {
+    pub(pkg) fn empty() -> Pending {
+        Pending { top: 0, count: 0 }
+    }
+
+    pub(pkg) fn push(var self, object: USize, kind: USize) {
+        let word = size<USize>()
+        // SAFETY: the words are inside the newest chunk.
+        unsafe {
+            if self.top == 0 || self.count == CHUNK {
+                let chunk = obtain(chunk_bytes(), word)
+                if chunk == 0 {
+                    heap_fault("fault: out of memory\n")
+                }
+                set_entry(chunk, self.top)
+                self.top = chunk
+                self.count = 0
+            }
+            let at = self.top + (1 + 2 * self.count) * word
+            set_entry(at, object)
+            set_entry(at + word, kind)
+        }
+        self.count += 1
+    }
+
+    /// The newest object of a walk that is not over, and its number.
+    pub(pkg) fn pop(var self) -> (USize, USize) {
+        let word = size<USize>()
+        self.count -= 1
+        // SAFETY: the words are inside the newest chunk.
+        unsafe {
+            let at = self.top + (1 + 2 * self.count) * word
+            let found = (entry(at), entry(at + word))
+            if self.count == 0 {
+                let before = entry(self.top)
+                hand_back(self.top, chunk_bytes(), word)
+                self.top = before
+                self.count = if before == 0 { 0 } else { CHUNK }
+            }
+            found
+        }
+    }
+}
+
+/// Writes the header of a new object with one reference.
+pub(pkg) unsafe fn init(object: USize) {
+    // SAFETY: the caller states room for a header.
+    unsafe {
+        set_word(object + LOCAL, 1)
+        set_word(object + FLAGS, MAIN_OWNER << 2)
+        set_word(object + ATOMIC, 0)
+        set_word(object + WEAK, 0)
+    }
+}
+
+/// Faults in a checked program when an unshared object is not the thread's.
+fn check_owner(flags: UInt32) {
+    if checked() && flags >> 2 != MAIN_OWNER {
+        heap_fault("fault: unshared object touched by another thread\n")
+    }
+}
+
+/// Adds a reference.
+pub(pkg) unsafe fn retain(object: USize) {
+    // SAFETY: the caller states a live object.
+    unsafe {
+        let flags = word(object + FLAGS)
+        if flags & IMMORTAL != 0 {
+            return
+        }
+        if flags & SHARED == 0 {
+            check_owner(flags)
+            let count = word(object + LOCAL)
+            if count == UInt32.MAX {
+                heap_fault("fault: refcount overflow\n")
+            }
+            set_word(object + LOCAL, count + 1)
+        } else {
+            let at = (object + ATOMIC) as UnsafeMutableRawPointer
+            if atomic_add32(at, 1) >= ATOMIC_MAX {
+                heap_fault("fault: refcount overflow\n")
+            }
+        }
+    }
+}
+
+/// Drops a reference; `true` when it was the last, and the object is to be
+/// destroyed.
+pub(pkg) unsafe fn release(object: USize) -> Bool {
+    // SAFETY: the caller states a live object and a reference to it.
+    unsafe {
+        let flags = word(object + FLAGS)
+        if flags & IMMORTAL != 0 {
+            return false
+        }
+        if flags & SHARED == 0 {
+            check_owner(flags)
+            let count = word(object + LOCAL) - 1
+            set_word(object + LOCAL, count)
+            count == 0
+        } else {
+            let at = (object + ATOMIC) as UnsafeMutableRawPointer
+            atomic_add32(at, UInt32.MAX) == 1
+        }
+    }
+}
+
+/// Moves the count of one object to its atomic count; `false` when it is shared
+/// or immortal.
+unsafe fn promote(object: USize) -> Bool {
+    // SAFETY: the caller states a live object.
+    unsafe {
+        if word(object + FLAGS) & (SHARED | IMMORTAL) != 0 {
+            return false
+        }
+        set_word(object + ATOMIC, word(object + LOCAL))
+        set_word(object + LOCAL, 0)
+        let _ = atomic_add32((object + FLAGS) as UnsafeMutableRawPointer, SHARED)
+        true
+    }
+}
+
+/// Makes `object` and all it reaches ready for other threads. `children` pushes
+/// the objects that the one of a number refers to. An object is marked before
+/// its children are visited, so a cycle ends.
+pub(pkg) unsafe fn share(object: USize, kind: USize, var children: fn(USize, USize, var Pending)) {
+    var pending = Pending.empty()
+    pending.push(object, kind)
+    while pending.top != 0 {
+        let (next, of) = pending.pop()
+        // SAFETY: the caller states that `children` pushes live objects.
+        if unsafe {
+            promote(next)
+        } {
+            children(of, next, var pending)
+        }
+    }
+}
+
+/// Frees an object whose last reference is gone, and all that dies with it.
+/// `drop` releases what the object refers to, pushes those that lost their last
+/// reference and frees the object.
+pub(pkg) unsafe fn destroy(object: USize, kind: USize, var drop: fn(USize, USize, var Pending)) {
+    var pending = Pending.empty()
+    pending.push(object, kind)
+    while pending.top != 0 {
+        let (next, of) = pending.pop()
+        drop(of, next, var pending)
+    }
+}

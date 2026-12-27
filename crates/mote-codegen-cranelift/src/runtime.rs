@@ -101,6 +101,29 @@ pub extern "C" fn mote_page_commit(_at: *mut u8, _size: i64) -> i64 {
     1
 }
 
+/// The bytes of the static the heap lives in.
+pub(crate) const HEAP_STATE: usize = 4096;
+
+#[repr(C, align(16))]
+struct HeapState(std::cell::UnsafeCell<[u8; HEAP_STATE]>);
+
+// SAFETY: only the one thread of a compiled program reaches it.
+unsafe impl Sync for HeapState {}
+
+static STATE: HeapState = HeapState(std::cell::UnsafeCell::new([0; HEAP_STATE]));
+
+/// The static the heap lives in, which starts as zeroes.
+pub extern "C" fn mote_heap_state() -> *mut u8 {
+    STATE.0.get().cast()
+}
+
+/// Milliseconds since the first call, from 1.
+pub extern "C" fn mote_clock() -> i64 {
+    static START: std::sync::OnceLock<std::time::Instant> = std::sync::OnceLock::new();
+    let start = START.get_or_init(std::time::Instant::now);
+    i64::try_from(start.elapsed().as_millis()).map_or(i64::MAX, |ms| ms.saturating_add(1))
+}
+
 /// Reports a fault and ends the process with the fault status.
 ///
 /// # Safety

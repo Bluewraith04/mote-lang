@@ -314,10 +314,17 @@ pub enum Intrinsic {
     /// `(at: ptr, align: i64) -> i64`: how far the address is past a multiple
     /// of the power of two.
     Misalignment,
+    /// `() -> ptr`: the static, first all zeroes, that the heap lives in.
+    HeapState,
+    /// `() -> i64`: milliseconds of a clock that never goes back; never 0.
+    Clock,
+    /// `(ptr, i32) -> i32`: adds to the word at an address in one step that no
+    /// thread interrupts, and gives what it held.
+    AtomicAdd32,
 }
 
 impl Intrinsic {
-    pub const ALL: [Intrinsic; 17] = [
+    pub const ALL: [Intrinsic; 20] = [
         Intrinsic::SysWrite,
         Intrinsic::SysExit,
         Intrinsic::PtrDistance,
@@ -335,6 +342,9 @@ impl Intrinsic {
         Intrinsic::VolatileStore64,
         Intrinsic::MarkUninit,
         Intrinsic::Misalignment,
+        Intrinsic::HeapState,
+        Intrinsic::Clock,
+        Intrinsic::AtomicAdd32,
     ];
 
     pub fn name(self) -> &'static str {
@@ -356,6 +366,9 @@ impl Intrinsic {
             Intrinsic::VolatileStore64 => "volatile_store64",
             Intrinsic::MarkUninit => "mark_uninit",
             Intrinsic::Misalignment => "misalignment",
+            Intrinsic::HeapState => "heap_state",
+            Intrinsic::Clock => "clock",
+            Intrinsic::AtomicAdd32 => "atomic_add32",
         }
     }
 
@@ -423,6 +436,24 @@ impl Intrinsic {
             | Intrinsic::VolatileStore64 => {
                 mote_base::ice!("a volatile access has its own signature")
             }
+            Intrinsic::HeapState => Signature {
+                params: Vec::new(),
+                rets: vec![Type::Ptr],
+                noreturn: false,
+                memory_ret: None,
+            },
+            Intrinsic::AtomicAdd32 => Signature {
+                params: vec![Type::Ptr, Type::I32],
+                rets: vec![Type::I32],
+                noreturn: false,
+                memory_ret: None,
+            },
+            Intrinsic::Clock => Signature {
+                params: Vec::new(),
+                rets: vec![Type::I64],
+                noreturn: false,
+                memory_ret: None,
+            },
             Intrinsic::Misalignment => Signature {
                 params: vec![Type::Ptr, Type::I64],
                 rets: vec![Type::I64],
@@ -571,6 +602,7 @@ pub enum FaultKind {
     UnwrapNull,
     /// The address 0 was cast to a pointer.
     NullAddress,
+    Misaligned,
     /// An index outside an array of this length; the operand is the index.
     IndexOutOfBounds(u32),
     /// `print` could not write to standard output.

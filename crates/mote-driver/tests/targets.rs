@@ -10,7 +10,8 @@ use support::{
 };
 
 /// Programs that start and end.
-const PROGRAMS: [&str; 42] = [
+const PROGRAMS: [&str; 43] = [
+    "heap",
     "unsafe_memory",
     "slices",
     "fault_slice",
@@ -90,6 +91,75 @@ fn raw_memory_gives_the_same_on_the_jit_the_executable_and_wasm() {
     assert_eq!(jit.stdout, "first\nsecond\nunsafe ok\n", "{}", jit.stderr);
     assert_eq!(jit, native);
     assert_eq!(jit, wasm);
+}
+
+#[test]
+fn the_heap_gives_the_same_on_the_jit_the_executable_and_wasm() {
+    let (jit, native, wasm) = on_all("heap");
+    assert_eq!(jit.stdout, "heap ok\n", "{}", jit.stderr);
+    assert_eq!(jit, native);
+    assert_eq!(jit, wasm);
+}
+
+/// Runs `name` on all three back ends with unsafe code checked.
+#[track_caller]
+fn on_all_checked(name: &str) -> (Ran, Ran, Ran) {
+    let folder = scratch(&format!("checked-{name}"));
+    let cache = folder.join("cache");
+    let source = program(name);
+    let build = |file: &str, target: &[&str]| {
+        let output = folder.join(file);
+        let written = format!("--output={}", text(&output));
+        let mut args = vec!["build", text(&source), "--check-unsafe", &written];
+        args.extend(target);
+        let built = mote(&args, &cache);
+        assert_eq!(built.status, Some(0), "{}", built.stderr);
+        output
+    };
+    let native = build(&format!("{name}{}", std::env::consts::EXE_SUFFIX), &[]);
+    let wasm = build(&format!("{name}.wasm"), &["--target=wasm32-wasi"]);
+    (jit(name, &cache), run_file(&native), run_wasm(&wasm))
+}
+
+#[test]
+fn checked_unsafe_code_faults_the_same_on_the_three_back_ends() {
+    for (name, message) in [
+        ("fault_double_free", "fault: double free\n"),
+        ("fault_invalid_free", "fault: invalid free\n"),
+        ("fault_heap_corruption", "heap corruption after the block"),
+        ("fault_misaligned", "fault: misaligned pointer access"),
+        (
+            "fault_pointer_arithmetic",
+            "pointer arithmetic out of its allocation",
+        ),
+    ] {
+        let (jit, native, wasm) = on_all_checked(name);
+        assert_eq!(jit.status, Some(101), "{}", jit.stderr);
+        assert_eq!(jit.stdout, "");
+        assert!(jit.stderr.contains(message), "{}", jit.stderr);
+        assert_eq!(jit, native);
+        assert_eq!(jit, wasm);
+    }
+}
+
+#[test]
+fn a_checked_program_reports_the_blocks_it_does_not_free() {
+    let (jit, native, wasm) = on_all_checked("leak_report");
+    assert_eq!(jit.status, Some(0), "{}", jit.stderr);
+    assert_eq!(jit.stderr, "leak: 2 raw blocks, 48 bytes\n");
+    assert_eq!(jit, native);
+    assert_eq!(jit, wasm);
+    let folder = scratch("unchecked-leak");
+    let cache = folder.join("cache");
+    let source = program("leak_report");
+    let release = mote(&["run", text(&source), "--release"], &cache);
+    assert_eq!(release.stderr, "");
+    for name in ["heap", "unsafe_memory"] {
+        let (jit, native, wasm) = on_all_checked(name);
+        assert_eq!(jit.stderr, "", "{name}");
+        assert_eq!(jit, native);
+        assert_eq!(jit, wasm);
+    }
 }
 
 #[test]

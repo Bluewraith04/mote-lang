@@ -1,0 +1,13 @@
+import std.mem.Layout
+import std.mem.alloc
+import std.mem.free
+
+fn main() {
+    let layout = Layout { size: 24, align: 8 }
+    // SAFETY: the block is given back with another size to check the fault.
+    unsafe {
+        let block = alloc(layout)
+        free(block, Layout { size: 16, align: 8 })
+    }
+    print("unreached")
+}

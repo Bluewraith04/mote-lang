@@ -1,0 +1,14 @@
+import std.mem.Layout
+import std.mem.alloc
+import std.mem.free
+
+fn main() {
+    let layout = Layout { size: 24, align: 8 }
+    // SAFETY: the byte after the block is written to check the fault.
+    unsafe {
+        let block = alloc(layout)
+        block.write<UInt8>(24, 1)
+        free(block, layout)
+    }
+    print("unreached")
+}

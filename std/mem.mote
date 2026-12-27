@@ -23,6 +23,14 @@ import pkg.list.index_fault
 import pkg.ops.Drop
 import pkg.ops.Index
 import pkg.ops.IndexMut
+import pkg.rt.alloc.checked
+import pkg.rt.alloc.counts
+import pkg.rt.alloc.hand_back
+import pkg.rt.alloc.heap_fault
+import pkg.rt.alloc.interpreted
+import pkg.rt.alloc.last_zeroed
+import pkg.rt.alloc.obtain
+import pkg.rt.alloc.within
 import pkg.rt.sys.map
 import pkg.rt.sys.unmap
 import pkg.sys
@@ -117,6 +125,19 @@ unsafe fn offset(at: UnsafeRawPointer, bytes: Int) -> UnsafeRawPointer {
 unsafe fn distance_bytes(from: UnsafeRawPointer, to: UnsafeRawPointer) -> Int {
     // The compiler writes this body.
     sys.contract_violated()
+}
+
+/// `offset` for a pointer of the program, which checked mode keeps in its
+/// block.
+unsafe fn inside(at: UnsafeRawPointer, bytes: Int) -> UnsafeRawPointer {
+    // SAFETY: the caller states the range.
+    unsafe {
+        let result = offset(at, bytes)
+        if checked() && !within(at.address(), result.address()) {
+            heap_fault("fault: pointer arithmetic out of its allocation\n")
+        }
+        result
+    }
 }
 
 /// Whether `a` is at a lower address than `b`.
@@ -480,9 +501,9 @@ fn out_of_memory() -> Never {
 /// # Safety
 /// The block is given to `free` with the same layout.
 pub unsafe fn try_alloc(layout: Layout) -> UnsafeMutableRawPointer? {
-    // SAFETY: the caller takes what `zeroed_block` asks.
+    // SAFETY: the caller takes what `new_block` asks.
     unsafe {
-        let block = zeroed_block(layout)?
+        let block = new_block(layout)?
         if layout.size != 0 {
             forget_bytes(block, layout.size)
         }
@@ -490,8 +511,8 @@ pub unsafe fn try_alloc(layout: Layout) -> UnsafeMutableRawPointer? {
     }
 }
 
-/// A new block, whose bytes are zeroes.
-unsafe fn zeroed_block(layout: Layout) -> UnsafeMutableRawPointer? {
+/// A new block, whose bytes may hold anything.
+unsafe fn new_block(layout: Layout) -> UnsafeMutableRawPointer? {
     check_alignment(layout.align)
     if layout.size == 0 {
         let address = if layout.align > MIN_ALIGN { layout.align } else { MIN_ALIGN }
@@ -502,7 +523,15 @@ unsafe fn zeroed_block(layout: Layout) -> UnsafeMutableRawPointer? {
     }
     // SAFETY: the size is not 0 and the alignment is checked.
     unsafe {
-        map(layout.size, layout.align)
+        if interpreted() {
+            return map(layout.size, layout.align)
+        }
+        let block = obtain(layout.size, layout.align)
+        if block == 0 {
+            null
+        } else {
+            Some(block as UnsafeMutableRawPointer)
+        }
     }
 }
 
@@ -525,10 +554,17 @@ pub unsafe fn alloc(layout: Layout) -> UnsafeMutableRawPointer {
 /// # Safety
 /// The block is given to `free` with the same layout.
 pub unsafe fn alloc_zeroed(layout: Layout) -> UnsafeMutableRawPointer {
-    // SAFETY: the caller takes what `zeroed_block` asks.
+    // SAFETY: the caller takes what `new_block` asks, and the block has
+    // the size of the layout.
     unsafe {
-        match zeroed_block(layout) {
-            Some(at) => at,
+        match new_block(layout) {
+            Some(at) => {
+                // Pages the interpreter maps are zeroes.
+                if layout.size != 0 && !interpreted() && !last_zeroed() {
+                    at.fill(0, layout.size as Int)
+                }
+                at
+            }
             None => out_of_memory(),
         }
     }
@@ -564,8 +600,25 @@ pub unsafe fn free(block: UnsafeMutableRawPointer, layout: Layout) {
     }
     // SAFETY: the caller states the block and its layout.
     unsafe {
-        unmap(block, layout.size)
+        if interpreted() {
+            unmap(block, layout.size)
+        } else {
+            hand_back(block.address(), layout.size, layout.align)
+        }
     }
+}
+
+/// The blocks and bytes of the heap in use, and the bytes it has mapped.
+pub struct AllocStats {
+    pub live_blocks: USize
+    pub live_bytes: USize
+    pub mapped_bytes: USize
+}
+
+/// What the heap holds now; all zeroes at compile time.
+pub fn alloc_stats() -> AllocStats {
+    let (blocks, bytes, mapped) = counts()
+    AllocStats { live_blocks: blocks, live_bytes: bytes, mapped_bytes: mapped }
 }
 
 extend<T: ?Copyable> UnsafeMutablePointer<T> {
@@ -683,7 +736,7 @@ extend<T: ?Copyable> UnsafePointer<T> {
     pub unsafe fn add(self, n: Int) -> UnsafePointer<T> {
         // SAFETY: the caller states the range.
         unsafe {
-            typed<T>(offset(self.raw(), n * (size<T>() as Int))) as UnsafePointer<T>
+            typed<T>(inside(self.raw(), n * (size<T>() as Int))) as UnsafePointer<T>
         }
     }
 
@@ -838,7 +891,7 @@ extend<T: ?Copyable> UnsafeMutablePointer<T> {
     pub unsafe fn add(self, n: Int) -> UnsafeMutablePointer<T> {
         // SAFETY: the caller states the range.
         unsafe {
-            typed<T>(offset(self as UnsafeRawPointer, n * (size<T>() as Int)))
+            typed<T>(inside(self as UnsafeRawPointer, n * (size<T>() as Int)))
         }
     }
 
@@ -973,7 +1026,7 @@ extend UnsafeRawPointer {
     pub unsafe fn add(self, bytes: Int) -> UnsafeRawPointer {
         // SAFETY: the caller states the range.
         unsafe {
-            offset(self, bytes)
+            inside(self, bytes)
         }
     }
 }
@@ -1028,7 +1081,7 @@ extend UnsafeMutableRawPointer {
     pub unsafe fn add(self, bytes: Int) -> UnsafeMutableRawPointer {
         // SAFETY: the permission to write is that of `self`.
         unsafe {
-            offset(self as UnsafeRawPointer, bytes) as UnsafeMutableRawPointer
+            inside(self as UnsafeRawPointer, bytes) as UnsafeMutableRawPointer
         }
     }
 
@@ -1143,6 +1196,9 @@ extend<T> UnsafeBufferPointer<T> {
     /// # Safety
     /// The buffer is valid and `at` is inside it.
     pub unsafe fn get_unchecked(self, at: Int) -> T {
+        if checked() {
+            check_index(at, self.count)
+        }
         // SAFETY: the caller states the index.
         unsafe {
             self.start.add(at).read()
@@ -1226,6 +1282,9 @@ extend<T> UnsafeMutableBufferPointer<T> {
     /// # Safety
     /// The buffer is valid and `at` is inside it.
     pub unsafe fn get_unchecked(self, at: Int) -> T {
+        if checked() {
+            check_index(at, self.count)
+        }
         // SAFETY: the caller states the index.
         unsafe {
             self.start.add(at).read()
@@ -1508,11 +1567,18 @@ unsafe fn volatile_store64(at: UnsafeMutableRawPointer, value: UInt64) {
     sys.contract_violated()
 }
 
+/// Faults in a checked program when `at` is not aligned for a `T`.
+unsafe fn check_aligned<T: ?Copyable>(at: UnsafeRawPointer) {
+    // The compiler writes this body.
+    sys.contract_violated()
+}
+
 /// A volatile read of a `T`, in one access when its size is that of an integer.
 unsafe fn volatile_read<T: ?Copyable>(at: UnsafeRawPointer) -> T {
     let width = size<T>()
     // SAFETY: the caller states a `T` is at `at`; each read is of its size.
     unsafe {
+        check_aligned<T>(at)
         if width == 1 {
             transmute<UInt8, T>(volatile_load8(at))
         } else if width == 2 {
@@ -1539,6 +1605,7 @@ unsafe fn volatile_write<T: ?Copyable>(at: UnsafeMutableRawPointer, move value: 
     let width = size<T>()
     // SAFETY: the caller states a `T` fits at `at`; each write is of its size.
     unsafe {
+        check_aligned<T>(at as UnsafeRawPointer)
         if width == 1 {
             volatile_store8(at, transmute<T, UInt8>(value))
         } else if width == 2 {

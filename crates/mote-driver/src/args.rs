@@ -161,6 +161,14 @@ const FLAGS: &[Flag] = &[
         "the same as --profile=speed",
     ),
     flag(
+        "check-unsafe",
+        None,
+        None,
+        false,
+        Scope::Code,
+        "check unsafe code as the debug profile does",
+    ),
+    flag(
         "emit",
         None,
         Some("ir[=l0|l1|l2]"),
@@ -421,6 +429,10 @@ pub struct CompileFlags {
     pub target: Target,
     /// The level the flags set; `None` leaves it to the command.
     pub opt: Option<Opt>,
+    /// Whether unsafe code is checked at every level.
+    pub check_unsafe: bool,
+    /// Set by the tests of `std`; no flag does.
+    pub std_internals: bool,
     pub emit_ir: Option<IrLevel>,
     pub deny_warnings: bool,
     pub levels: Vec<(String, Level)>,
@@ -1000,6 +1012,8 @@ pub fn parse(args: &[String]) -> Result<Invocation, UsageError> {
         comptime_steps,
         db_cache: !has("no-db-cache"),
         object_cache: !has("no-object-cache"),
+        check_unsafe: has("check-unsafe"),
+        std_internals: false,
         output: value_of("output")
             .and_then(|g| g.value.clone())
             .map(PathBuf::from),
