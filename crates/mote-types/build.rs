@@ -163,11 +163,26 @@ fn integer(out: &mut String, name: &str, signed: bool, width: Option<u32>) {
     out.push_str("}\n");
 }
 
+/// The layout markers of one integer type.
+fn markers(out: &mut String, name: &str, width: Option<u32>) {
+    let byte = (width == Some(8)).then_some("Unaligned");
+    for marker in ["FromBytes", "IntoBytes", "TryFromBytes"]
+        .into_iter()
+        .chain(byte)
+    {
+        writeln!(out, "unsafe extend {name}: {marker} {{}}").expect("writing to a string");
+    }
+}
+
 /// The module of the methods of the integer types.
 fn num() -> String {
     let mut out = String::from(
         "//! The methods of the integer types.\n\
-         import pkg.sys\n",
+         import pkg.sys\n\
+         import pkg.mem.FromBytes\n\
+         import pkg.mem.IntoBytes\n\
+         import pkg.mem.TryFromBytes\n\
+         import pkg.mem.Unaligned\n",
     );
     for op in ["Add", "Sub", "Mul"] {
         write!(
@@ -178,6 +193,7 @@ fn num() -> String {
     }
     for (name, signed, width) in INTEGERS {
         integer(&mut out, name, signed, width);
+        markers(&mut out, name, width);
     }
     out
 }
@@ -193,6 +209,17 @@ fn extend(out: &mut String, arity: usize, name: &str, methods: &str) {
     writeln!(out, "\nextend<{bounded}> {this}: {name} {{\n{methods}}}").unwrap();
 }
 
+/// The block that gives a tuple the marker its elements have.
+fn marker_block(out: &mut String, arity: usize, name: &str) {
+    let bounded = list(arity, |i| format!("A{i}: {name}"));
+    let params = list(arity, |i| format!("A{i}"));
+    writeln!(
+        out,
+        "unsafe extend<{bounded}> Tuple{arity}<{params}>: {name} {{}}"
+    )
+    .expect("writing to a string");
+}
+
 /// The comparison of the elements from the first that is not equal.
 fn ordered(arity: usize, method: &str, equal: &str) -> String {
     let mut out = format!("self.{0}.{method}(other.{0})", arity - 1);
@@ -206,7 +233,18 @@ fn ordered(arity: usize, method: &str, equal: &str) -> String {
 
 fn main() {
     println!("cargo::rerun-if-changed=build.rs");
-    let mut out = String::from("//! Tuples.\n");
+    let mut out = String::from(
+        "//! Tuples.\n\
+         import pkg.mem.FromBytes\n\
+         import pkg.mem.IntoBytes\n\
+         import pkg.mem.TryFromBytes\n\
+         import pkg.mem.Unaligned\n",
+    );
+    for arity in 1..=CONFORMING {
+        for marker in ["FromBytes", "IntoBytes", "TryFromBytes", "Unaligned"] {
+            marker_block(&mut out, arity, marker);
+        }
+    }
     for arity in 1..=LONGEST {
         let fields = list(arity, |i| format!("pub A{i}"));
         let moved = list(arity, |i| format!("A{i}: ?Copyable"));

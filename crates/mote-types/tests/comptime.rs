@@ -233,3 +233,51 @@ fn a_constant_argument_has_the_type_of_its_parameter() {
         "{define}fn same(x: I<-1>) -> I<{{ 1 - 2 }}> {{\n    x\n}}\nfn main() {{}}\n"
     ));
 }
+
+/// A constant that runs `body`, which uses raw memory.
+fn raw_memory(body: &str) -> String {
+    format!(
+        "import std.mem\n\
+         import std.mem.Layout\n\
+         import std.mem.MaybeUninit\n\
+         import std.mem.UnsafeMutablePointer\n\n\
+         fn value() -> Int {{\n// SAFETY: the case says what is wrong.\nunsafe {{\n{body}\n}}\n}}\n\n\
+         const VALUE: Int = value()\nfn main() {{}}\n"
+    )
+}
+
+#[test]
+fn raw_memory_that_is_used_rightly_runs_while_compiling() {
+    let found = check(&raw_memory(
+        "let p = UnsafeMutablePointer<Int>.alloc(2)\np.initialize(1)\np.add(1).initialize(2)\n\
+         let sum = p.read() + p.add(1).read()\np.free(2)\nsum",
+    ));
+    assert!(found.iter().all(|code| code.starts_with('W')), "{found:?}");
+}
+
+#[test]
+fn every_wrong_use_of_memory_is_reported_while_compiling() {
+    for body in [
+        // A use after free.
+        "let p = UnsafeMutablePointer<Int>.alloc(1)\np.initialize(1)\np.free(1)\np.read()",
+        // An access outside the allocation.
+        "let p = UnsafeMutablePointer<Int>.alloc(1)\np.add(1).read()",
+        // A pointer past the end of the allocation.
+        "let p = UnsafeMutablePointer<Int>.alloc(1)\nlet _ = p.add(100000)\n0",
+        // A read of bytes that were never written.
+        "let p = UnsafeMutablePointer<Int>.alloc(1)\np.read()",
+        "let slot: MaybeUninit<[Int; 2]> = MaybeUninit.uninit()\nslot.assume_init()[0]",
+        // A misaligned access.
+        "let p = mem.alloc(Layout { size: 16, align: 16 })\np.add(1).bind_memory<Int>().read()",
+        // A second free.
+        "let p = UnsafeMutablePointer<Int>.alloc(1)\np.free(1)\np.free(1)\n0",
+        // A write to the bytes of a literal.
+        "let text = \"abc\"\nlet p = text.as_ptr() as UnsafeMutablePointer<UInt8>\np.write(1)\n0",
+        // A free with another layout.
+        "let p = UnsafeMutablePointer<Int>.alloc(1)\np.free(100000)\n0",
+    ] {
+        let mut found = check(&raw_memory(body));
+        found.retain(|code| !code.starts_with('W'));
+        assert_eq!(found, ["E6021"], "{body}");
+    }
+}

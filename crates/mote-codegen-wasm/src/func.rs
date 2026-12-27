@@ -57,9 +57,6 @@ pub(crate) fn unsupported(f: &Function) -> Option<WasmError> {
             _ => {}
         }
     }
-    if f.slots.iter().any(|s| s.align > 16) {
-        return Some(fail("a stack slot aligned to more than 16 bytes"));
-    }
     None
 }
 
@@ -158,10 +155,12 @@ impl<'a> Emitter<'a> {
         }
         let mut offset = 0;
         let mut slot_offset = Vec::new();
+        // The frame is 16-byte aligned. A slot that asks for more has extra room,
+        // and its address is rounded up where it is taken.
         for slot in &f.slots {
             offset = align_up(offset, slot.align.max(1) as u32);
             slot_offset.push(offset);
-            offset += slot.size as u32;
+            offset += slot.size as u32 + slot.align.saturating_sub(16) as u32;
         }
         let frame_size = align_up(offset, 16);
         let frame_local = (frame_size > 0).then(|| {
@@ -566,6 +565,13 @@ impl<'a> Emitter<'a> {
                 self.out
                     .push(I::I32Const(self.slot_offset[slot.index()] as i32));
                 self.out.push(I::I32Add);
+                let align = self.f.slots[slot.index()].align as i32;
+                if align > 16 {
+                    self.out.push(I::I32Const(align - 1));
+                    self.out.push(I::I32Add);
+                    self.out.push(I::I32Const(-align));
+                    self.out.push(I::I32And);
+                }
                 self.set(results[0]);
             }
             Op::PtrAdd { ptr, offset, .. } => {
@@ -585,6 +591,119 @@ impl<'a> Emitter<'a> {
                     });
                 }
             }
+            Op::Call {
+                callee: Callee::Intrinsic(Intrinsic::PageMap),
+                args,
+            } => {
+                // Whole 64 KiB pages; too many for the memory gives 0.
+                let pages = self.temp(ValType::I64);
+                self.get(args[0]);
+                self.out.push(I::I64Const(0xFFFF));
+                self.out.push(I::I64Add);
+                self.out.push(I::I64Const(16));
+                self.out.push(I::I64ShrU);
+                self.out.push(I::LocalSet(pages));
+                let grown = self.temp(ValType::I32);
+                self.out.push(I::I64Const(0x1_0000));
+                self.out.push(I::LocalGet(pages));
+                self.out.push(I::LocalGet(pages));
+                self.out.push(I::I64Const(0xFFFF));
+                self.out.push(I::I64GtU);
+                self.out.push(I::Select);
+                self.out.push(I::I32WrapI64);
+                self.out.push(I::MemoryGrow(0));
+                self.out.push(I::LocalSet(grown));
+                self.out.push(I::I32Const(0));
+                self.out.push(I::LocalGet(grown));
+                self.out.push(I::I32Const(16));
+                self.out.push(I::I32Shl);
+                self.out.push(I::LocalGet(grown));
+                self.out.push(I::I32Const(-1));
+                self.out.push(I::I32Eq);
+                self.out.push(I::Select);
+                self.set(results[0]);
+            }
+            // Linear memory is not given back.
+            Op::Call {
+                callee: Callee::Intrinsic(Intrinsic::PageUnmap),
+                ..
+            } => {}
+            Op::Call {
+                callee: Callee::Intrinsic(Intrinsic::PageDecommit),
+                args,
+            } => {
+                self.get(args[0]);
+                self.out.push(I::I32Const(0));
+                self.get(args[1]);
+                self.out.push(I::I32WrapI64);
+                self.out.push(I::MemoryFill(0));
+            }
+            Op::Call {
+                callee: Callee::Intrinsic(Intrinsic::PageCommit),
+                ..
+            } => {
+                self.out.push(I::I64Const(1));
+                self.set(results[0]);
+            }
+            Op::Call {
+                callee: Callee::Intrinsic(Intrinsic::MarkUninit),
+                ..
+            } => {}
+            Op::Call {
+                callee: Callee::Intrinsic(Intrinsic::Misalignment),
+                args,
+            } => {
+                self.get(args[0]);
+                self.out.push(I::I64ExtendI32U);
+                self.get(args[1]);
+                self.out.push(I::I64Const(-1));
+                self.out.push(I::I64Add);
+                self.out.push(I::I64And);
+                self.set(results[0]);
+            }
+            Op::Call {
+                callee: Callee::Intrinsic(Intrinsic::PtrDistance),
+                args,
+            } => {
+                self.get(args[1]);
+                self.get(args[0]);
+                self.out.push(I::I32Sub);
+                self.out.push(I::I64ExtendI32S);
+                self.set(results[0]);
+            }
+            Op::Call {
+                callee: Callee::Intrinsic(access),
+                args,
+            } if access.volatile().is_some() => {
+                let at = MemArg {
+                    ordering: None,
+                    offset: 0,
+                    align: 0,
+                    target: MemArgTarget::Memory(0),
+                };
+                self.get(args[0]);
+                match access.volatile() {
+                    Some((ty, false)) => {
+                        self.out.push(match ty {
+                            Type::I8 => I::I32Load8U(at),
+                            Type::I16 => I::I32Load16U(at),
+                            Type::I32 => I::I32Load(at),
+                            _ => I::I64Load(at),
+                        });
+                        self.set(results[0]);
+                    }
+                    Some((ty, true)) => {
+                        self.get(args[1]);
+                        self.out.push(match ty {
+                            Type::I8 => I::I32Store8(at),
+                            Type::I16 => I::I32Store16(at),
+                            Type::I32 => I::I32Store(at),
+                            _ => I::I64Store(at),
+                        });
+                    }
+                    None => ice!("an access that is not volatile"),
+                }
+            }
             Op::Call { callee, args } => {
                 // The address of an indirect call is used after the arguments.
                 let skipped = usize::from(matches!(callee, Callee::Indirect(_)));
@@ -602,6 +721,23 @@ impl<'a> Emitter<'a> {
                     },
                     Callee::Intrinsic(Intrinsic::SysWrite) => Some(SYS_WRITE),
                     Callee::Intrinsic(Intrinsic::SysExit) => Some(SYS_EXIT),
+                    Callee::Intrinsic(
+                        Intrinsic::PtrDistance
+                        | Intrinsic::PageMap
+                        | Intrinsic::PageUnmap
+                        | Intrinsic::PageDecommit
+                        | Intrinsic::PageCommit
+                        | Intrinsic::VolatileLoad8
+                        | Intrinsic::VolatileLoad16
+                        | Intrinsic::VolatileLoad32
+                        | Intrinsic::VolatileLoad64
+                        | Intrinsic::VolatileStore8
+                        | Intrinsic::VolatileStore16
+                        | Intrinsic::VolatileStore32
+                        | Intrinsic::VolatileStore64
+                        | Intrinsic::MarkUninit
+                        | Intrinsic::Misalignment,
+                    ) => ice!("an intrinsic of one instruction sequence is not a call"),
                     Callee::Indirect(_) => None,
                 };
                 match target {

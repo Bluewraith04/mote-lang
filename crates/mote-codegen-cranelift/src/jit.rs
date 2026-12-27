@@ -345,6 +345,13 @@ pub(crate) fn new_module(opt: Opt) -> Result<JITModule, CodegenError> {
     let mut builder = JITBuilder::with_isa(isa, names);
     builder.symbol("mote_sys_write", runtime::mote_sys_write as *const u8);
     builder.symbol("mote_sys_exit", runtime::mote_sys_exit as *const u8);
+    builder.symbol("mote_page_map", runtime::mote_page_map as *const u8);
+    builder.symbol("mote_page_unmap", runtime::mote_page_unmap as *const u8);
+    builder.symbol(
+        "mote_page_decommit",
+        runtime::mote_page_decommit as *const u8,
+    );
+    builder.symbol("mote_page_commit", runtime::mote_page_commit as *const u8);
     builder.symbol("mote_fault", runtime::mote_fault as *const u8);
     builder.symbol("mote_memcpy", runtime::mote_memcpy as *const u8);
     builder.symbol(
@@ -372,6 +379,11 @@ pub(crate) fn declare_imports<M: cranelift_module::Module>(
         intrinsic_symbol(mote_ir::Intrinsic::SysExit),
         intrinsic(mote_ir::Intrinsic::SysExit),
     )?;
+    let mut page = |i: mote_ir::Intrinsic| import(intrinsic_symbol(i), intrinsic(i));
+    let page_map = page(mote_ir::Intrinsic::PageMap)?;
+    let page_unmap = page(mote_ir::Intrinsic::PageUnmap)?;
+    let page_decommit = page(mote_ir::Intrinsic::PageDecommit)?;
+    let page_commit = page(mote_ir::Intrinsic::PageCommit)?;
     let int = |ty| ir::AbiParam::new(ty);
     let mut fault = ir::Signature::new(call_conv);
     fault.params = vec![int(pointer), int(ir::types::I64), int(ir::types::I64)];
@@ -389,6 +401,10 @@ pub(crate) fn declare_imports<M: cranelift_module::Module>(
     Ok(Imports {
         sys_write,
         sys_exit,
+        page_map,
+        page_unmap,
+        page_decommit,
+        page_commit,
         fault,
         int128_divrem,
     })

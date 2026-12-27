@@ -134,6 +134,32 @@ pub fn unsupported(span: Span, what: &str) -> Diag {
     )
 }
 
+/// E4203 for `unsafe` on an `extend` block that does not take it.
+pub(crate) fn misplaced_unsafe(span: Span) -> Diag {
+    error(
+        Code::E4203,
+        span,
+        "`unsafe` is not expected on this `extend` block",
+        "Only a conformance to an `unsafe trait` is written `unsafe extend`.",
+        "remove `unsafe`",
+    )
+}
+
+/// Whether a `// SAFETY:` comment stands in the comment lines right above the
+/// line `node` starts on.
+pub(crate) fn has_safety_comment(node: &SyntaxNode) -> bool {
+    let start = node.text_range().start as usize;
+    let root = std::iter::successors(Some(node.clone()), SyntaxNode::parent).last();
+    let text = root.unwrap_or_else(|| node.clone()).text();
+    let Some(before) = text.get(..start) else {
+        return false;
+    };
+    let above = before.rsplit('\n').skip(1).map(str::trim);
+    above
+        .take_while(|line| line.starts_with("//"))
+        .any(|line| line.starts_with("// SAFETY:"))
+}
+
 /// One diagnostic for each attribute on a node.
 pub fn attributes(file: FileId, node: &impl HasAttrs) -> Vec<Diag> {
     node.attrs().map(|attr| attribute(file, &attr)).collect()

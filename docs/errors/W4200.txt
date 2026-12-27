@@ -1,0 +1,34 @@
+TITLE
+    unsafe block without SAFETY comment (undocumented-unsafe)
+
+RULE
+    A `// SAFETY:` comment stands above an `unsafe` block. The lint is of the
+    pedantic group, off unless asked for.
+
+WHY
+    A reader checks the reason the block is valid.
+
+WRONG
+        unsafe fn trusted() {}
+
+        fn main() {
+            unsafe {
+                trusted()
+            }
+        }
+
+RIGHT
+        unsafe fn trusted() {}
+
+        fn main() {
+            // SAFETY: `trusted` asks for nothing.
+            unsafe {
+                trusted()
+            }
+        }
+
+FIXES
+    1. Write `// SAFETY:` and the reason on the lines above.
+
+SEE ALSO
+    W4201

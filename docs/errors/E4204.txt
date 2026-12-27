@@ -1,0 +1,32 @@
+TITLE
+    address 0 cast to a pointer
+
+RULE
+    A pointer is never the address 0.
+
+WHY
+    A pointer that may be absent has the type `Pointer?`, whose empty value
+    is `null`.
+
+WRONG
+        import std.mem.UnsafeRawPointer
+
+        fn main() {
+            // SAFETY: nothing is read.
+            unsafe {
+                let _ = 0 as UnsafeRawPointer
+            }
+        }
+
+RIGHT
+        import std.mem.UnsafeRawPointer
+
+        fn main() {
+            let _: UnsafeRawPointer? = null
+        }
+
+FIXES
+    1. Use an optional pointer and `null`.
+
+SEE ALSO
+    E4200

@@ -1,0 +1,7 @@
+unsafe fn trusted() {}
+
+fn main() {
+    trusted() //~ E4201
+    let held: unsafe fn() = trusted
+    held() //~ E4201
+}

@@ -29,6 +29,7 @@ pub fn fault_message(kind: FaultKind, operand: u64) -> String {
             format!("shift out of range: shift amount {operand} out of range")
         }
         FaultKind::UnwrapNull => "unwrapped null".to_string(),
+        FaultKind::NullAddress => "null address cast".to_string(),
         FaultKind::BrokenPipe => "explicit fault: broken pipe on stdout".to_string(),
         FaultKind::ContractViolated => "contract violated".to_string(),
         FaultKind::Reported => String::new(),
@@ -100,7 +101,8 @@ pub fn fault_record(site: &FaultSite) -> Vec<u8> {
 mod tests {
     use super::*;
 
-    const KINDS: [FaultKind; 14] = [
+    const KINDS: [FaultKind; 15] = [
+        FaultKind::NullAddress,
         FaultKind::BrokenPipe,
         FaultKind::ContractViolated,
         FaultKind::Reported,

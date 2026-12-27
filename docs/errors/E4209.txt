@@ -1,0 +1,43 @@
+TITLE
+    "into_init" on a type with drop glue
+
+RULE
+    `InitBuf.into_init` gives back storage of elements that are not dropped.
+
+WHY
+    The storage is the caller's, which drops nothing that was written to it.
+
+WRONG
+        import std.mem.InitBuf
+        import std.mem.MaybeUninit
+
+        @move_only
+        struct Token {}
+
+        extend Token: Drop {
+            fn drop(var self) {}
+        }
+
+        fn fill(var storage: MutSlice<MaybeUninit<Token>>) {
+            var buf: InitBuf<Token> = InitBuf.from_uninit(var storage)
+            let _ = buf.into_init()
+        }
+
+        fn main() {}
+
+RIGHT
+        import std.mem.InitBuf
+        import std.mem.MaybeUninit
+
+        fn fill(var storage: MutSlice<MaybeUninit<Int>>) {
+            var buf: InitBuf<Int> = InitBuf.from_uninit(var storage)
+            let _ = buf.into_init()
+        }
+
+        fn main() {}
+
+FIXES
+    1. Keep the `InitBuf`, which drops its elements.
+
+SEE ALSO
+    E3010

@@ -39,6 +39,18 @@ query! {
     }
 }
 
+query! {
+    /// Whether a trait or an `extend` block is written `unsafe`.
+    pub struct DeclaredUnsafe as fn declared_unsafe(cx, def: DefId) -> bool {
+        let map = def_map(cx, ());
+        let Some((_, node)) = declaration(cx, &map, def) else {
+            return false;
+        };
+        node.children_with_tokens()
+            .any(|e| e.kind() == mote_syntax::SyntaxKind::KW_UNSAFE)
+    }
+}
+
 /// Whether `ty` as written is a borrow type: a `StrSlice`, a `@borrow` type or
 /// a type given one as an argument.
 pub fn names_borrow(cx: &Cx<'_>, ty: Ty) -> bool {
@@ -96,23 +108,32 @@ fn mentions(
         let mut inner = list.as_slice().iter().copied();
         inner.any(|t| mote_base::stack_guard(|| mentions(cx, map, t, seen, found)))
     });
-    written || contains(cx, map, ty, seen, found)
+    written || contains(cx, map, ty, None, seen, found)
 }
 
 /// Whether using a place of `ty` moves it. `params` are the type parameters in
 /// scope.
 pub fn is_move_only(cx: &Cx<'_>, map: &DefMap, params: &[GenericParam], ty: Ty) -> bool {
-    contains(cx, map, ty, &mut FxHashSet::default(), &mut |ty| match ty {
-        Ty::Param(at) => params.get(at as usize).is_some_and(|p| p.maybe_copy),
-        Ty::Adt(def, _) => declared_move_only(cx, def),
-        _ => false,
-    })
+    let skip = map.std_item("mem", "MaybeUninit");
+    contains(
+        cx,
+        map,
+        ty,
+        skip,
+        &mut FxHashSet::default(),
+        &mut |ty| match ty {
+            Ty::Param(at) => params.get(at as usize).is_some_and(|p| p.maybe_copy),
+            Ty::Adt(def, _) => declared_move_only(cx, def),
+            _ => false,
+        },
+    )
 }
 
 /// Whether dropping a value of `ty`, which names no parameter, runs code of the
 /// program.
 pub fn needs_drop(cx: &Cx<'_>, map: &DefMap, ty: Ty) -> bool {
-    contains(cx, map, ty, &mut FxHashSet::default(), &mut |ty| {
+    let skip = map.std_item("mem", "MaybeUninit");
+    contains(cx, map, ty, skip, &mut FxHashSet::default(), &mut |ty| {
         implements_drop(cx, map, ty)
     })
 }
@@ -126,11 +147,13 @@ pub fn implements_drop(cx: &Cx<'_>, map: &DefMap, ty: Ty) -> bool {
         && holds(cx, &[], &Predicate::new(drop, &[ty]))
 }
 
-/// Whether `found` holds for `ty` or for a type it holds a value of.
+/// Whether `found` holds for `ty` or for a type it holds a value of. What a
+/// value of `skip` holds is not looked at.
 fn contains(
     cx: &Cx<'_>,
     map: &DefMap,
     ty: Ty,
+    skip: Option<DefId>,
     seen: &mut FxHashSet<Ty>,
     found: &mut dyn FnMut(Ty) -> bool,
 ) -> bool {
@@ -143,7 +166,10 @@ fn contains(
     let Ty::Adt(def, args) = ty else {
         return false;
     };
-    let mut inner = |ty: Ty| mote_base::stack_guard(|| contains(cx, map, ty, seen, found));
+    let mut inner = |ty: Ty| mote_base::stack_guard(|| contains(cx, map, ty, skip, seen, found));
+    if Some(def) == skip {
+        return false;
+    }
     if Some(def) == map.array_def() {
         return args
             .as_slice()

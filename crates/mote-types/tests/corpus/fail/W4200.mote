@@ -1,0 +1,7 @@
+unsafe fn trusted() {}
+
+fn main() {
+    unsafe { //~ W4200
+        trusted()
+    }
+}

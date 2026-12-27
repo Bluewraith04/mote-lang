@@ -117,7 +117,7 @@ impl Checker<'_, '_> {
             E::WithExpr(e) => return self.with_expr(e, span, expected),
             E::ScopeExpr(_) | E::SpawnExpr(_) => "tasks",
             E::ComptimeExpr(e) => return self.comptime_expr(e, span, expected),
-            E::UnsafeExpr(_) => "`unsafe`",
+            E::UnsafeExpr(e) => return self.unsafe_expr(e, span, expected),
             E::BuiltinCall(e) => return self.builtin_call(e, span, expected),
             E::TryExpr(e) => return self.try_expr(e, span),
             E::UnwrapExpr(e) => return self.unwrap(e, span, expected),

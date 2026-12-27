@@ -1,0 +1,37 @@
+TITLE
+    unsafe operation outside an unsafe block
+
+RULE
+    Reading, writing and moving through a pointer, and reinterpreting a value,
+    are written inside an `unsafe` block, also in an `unsafe fn`.
+
+WHY
+    The compiler cannot check these operations. The block marks where a
+    person has.
+
+WRONG
+        import std.mem.UnsafePointer
+
+        fn first(p: UnsafePointer<Int>) -> Int {
+            p.read()
+        }
+
+        fn main() {}
+
+RIGHT
+        import std.mem.UnsafePointer
+
+        fn first(p: UnsafePointer<Int>) -> Int {
+            // SAFETY: the caller gives a pointer to an Int.
+            unsafe {
+                p.read()
+            }
+        }
+
+        fn main() {}
+
+FIXES
+    1. Wrap the operation in `unsafe { }` and say why it is valid.
+
+SEE ALSO
+    E4201

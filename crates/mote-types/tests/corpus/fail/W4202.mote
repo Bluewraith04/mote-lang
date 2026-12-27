@@ -1,0 +1,6 @@
+fn main() {
+    // SAFETY: nothing here is unsafe.
+    unsafe { //~ W4202
+        println(1)
+    }
+}

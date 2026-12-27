@@ -1,7 +1,7 @@
 //! The bytes compile time code works on: blocks of bytes that remember which
 //! of them hold pointers.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 /// An allocation and a byte in it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -15,6 +15,8 @@ pub struct Ptr {
 pub struct Blob {
     pub bytes: Vec<u8>,
     pub ptrs: BTreeMap<u64, Ptr>,
+    /// The offsets of the bytes that hold nothing.
+    pub holes: BTreeSet<u64>,
     /// The widest pointer stored, in bytes.
     pub width: u64,
 }
@@ -24,6 +26,7 @@ impl Blob {
         Blob {
             bytes: vec![0; size as usize],
             ptrs: BTreeMap::new(),
+            holes: BTreeSet::new(),
             width: 0,
         }
     }
@@ -44,6 +47,7 @@ impl Blob {
     }
 
     pub fn set_int(&mut self, offset: u64, size: u64, value: u128) {
+        self.fill(offset, size);
         self.forget(offset, size);
         let at = offset as usize;
         self.bytes[at..at + size as usize].copy_from_slice(&value.to_le_bytes()[..size as usize]);
@@ -55,6 +59,27 @@ impl Blob {
         self.set_int(offset, size, u128::from(u32::MAX));
         self.ptrs.insert(offset, ptr);
         self.width = self.width.max(size);
+    }
+
+    /// Whether every one of `size` bytes at `offset` holds something.
+    pub fn is_filled(&self, offset: u64, size: u64) -> bool {
+        self.holes.range(offset..offset + size).next().is_none()
+    }
+
+    /// Makes `size` bytes at `offset` hold nothing.
+    pub fn empty(&mut self, offset: u64, size: u64) {
+        self.forget(offset, size);
+        self.holes.extend(offset..offset + size);
+    }
+
+    fn fill(&mut self, offset: u64, size: u64) {
+        if self.holes.is_empty() {
+            return;
+        }
+        let filled: Vec<u64> = self.holes.range(offset..offset + size).copied().collect();
+        for at in filled {
+            self.holes.remove(&at);
+        }
     }
 
     /// Drops the pointers that overlap a range.
@@ -75,6 +100,11 @@ impl Blob {
         let at = offset as usize;
         Blob {
             width: self.width,
+            holes: self
+                .holes
+                .range(offset..offset + size)
+                .map(|&p| p - offset)
+                .collect(),
             bytes: self.bytes[at..at + size as usize].to_vec(),
             ptrs: self
                 .ptrs
@@ -87,6 +117,8 @@ impl Blob {
     pub fn write(&mut self, offset: u64, from: &Blob) {
         let size = from.bytes.len() as u64;
         self.forget(offset, size);
+        self.fill(offset, size);
+        self.holes.extend(from.holes.iter().map(|&p| offset + p));
         let at = offset as usize;
         self.bytes[at..at + from.bytes.len()].copy_from_slice(&from.bytes);
         self.width = self.width.max(from.width);

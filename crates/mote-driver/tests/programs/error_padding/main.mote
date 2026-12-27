@@ -1,0 +1,13 @@
+import std.mem
+import std.mem.IntoBytes
+
+struct Gap<T> {
+    a: UInt8
+    b: T
+}
+
+unsafe extend<T: IntoBytes> Gap<T>: IntoBytes {}
+
+fn main() {
+    let _ = mem.bitcast<Gap<UInt32>, UInt64>(Gap { a: 1, b: 2 })
+}

@@ -42,7 +42,22 @@ const EINVAL: i64 = 22;
 
 /// The Linux system call numbers of x86_64.
 const SYS_WRITE: i64 = 1;
+const SYS_MMAP: i64 = 9;
+const SYS_MUNMAP: i64 = 11;
+const SYS_MADVISE: i64 = 28;
 const SYS_EXIT_GROUP: i64 = 231;
+
+/// The arguments of the memory calls on Linux.
+const READ_WRITE: i64 = 3;
+const PRIVATE_ANONYMOUS: i64 = 0x22;
+const DONT_NEED: i64 = 4;
+
+/// The arguments of the memory calls on Windows.
+const COMMIT: i64 = 0x1000;
+const COMMIT_AND_RESERVE: i64 = 0x3000;
+const DECOMMIT: i64 = 0x4000;
+const RELEASE: i64 = 0x8000;
+const PAGE_READWRITE: i64 = 4;
 
 /// The largest count handed to one `WriteFile`.
 const WRITE_CHUNK: i64 = 1 << 30;
@@ -51,6 +66,14 @@ const WRITE_CHUNK: i64 = 1 << 30;
 struct Decl {
     id: FuncId,
     sig: ir::Signature,
+}
+
+/// The functions that get and give back memory.
+struct Pages {
+    map: Decl,
+    unmap: Decl,
+    decommit: Decl,
+    commit: Decl,
 }
 
 /// What the generated functions know about the target.
@@ -125,10 +148,20 @@ pub(crate) fn define_runtime<M: Module>(
     )?;
     let start = declare(module, "mote_start", Linkage::Export, cx.sig(&[], &[]))?;
     let main = declare(module, main, Linkage::Import, cx.sig(&[], &[]))?;
+    let mut page = |i: Intrinsic| {
+        let name = intrinsic_symbol(i);
+        declare(module, name, Linkage::Export, intrinsic(i))
+    };
 
+    let pages = Pages {
+        map: page(Intrinsic::PageMap)?,
+        unmap: page(Intrinsic::PageUnmap)?,
+        decommit: page(Intrinsic::PageDecommit)?,
+        commit: page(Intrinsic::PageCommit)?,
+    };
     match system {
-        System::Windows => define_windows(module, &cx, &write, &exit)?,
-        System::Linux => define_linux(module, &cx, &write, &exit)?,
+        System::Windows => define_windows(module, &cx, &write, &exit, &pages)?,
+        System::Linux => define_linux(module, &cx, &write, &exit, &pages)?,
     }
     define_fault(module, &cx, &fault, &write, &exit)?;
     define_memcpy(module, &cx, &memcpy)?;
@@ -188,6 +221,7 @@ fn define_windows<M: Module>(
     cx: &Cx,
     write: &Decl,
     exit: &Decl,
+    pages: &Pages,
 ) -> Result<(), CodegenError> {
     let (i64t, i32t, ptr) = (types::I64, types::I32, cx.pointer);
     let mut import = |name: &str, sig: ir::Signature| {
@@ -198,6 +232,55 @@ fn define_windows<M: Module>(
     let get_std_handle = import("GetStdHandle", cx.sig(&[i32t], &[i64t]))?;
     let write_file = import("WriteFile", cx.sig(&[i64t, ptr, i32t, ptr, ptr], &[i32t]))?;
     let exit_process = import("ExitProcess", cx.sig(&[i32t], &[]))?;
+    let virtual_alloc = import("VirtualAlloc", cx.sig(&[ptr, i64t, i32t, i32t], &[ptr]))?;
+    let virtual_free = import("VirtualFree", cx.sig(&[ptr, i64t, i32t], &[i32t]))?;
+
+    define(module, cx, &pages.map, |b, m, entry| {
+        let size = b.block_params(entry)[0];
+        let any = int(b, ptr, 0);
+        let how = int(b, i32t, COMMIT_AND_RESERVE);
+        let protection = int(b, i32t, PAGE_READWRITE);
+        let target = func_ref(b, m, virtual_alloc);
+        let call = b.ins().call(target, &[any, size, how, protection]);
+        let at = b.inst_results(call)[0];
+        b.ins().return_(&[at]);
+    })?;
+
+    define(module, cx, &pages.unmap, |b, m, entry| {
+        let at = b.block_params(entry)[0];
+        // A release takes the whole mapping and no size.
+        let none = int(b, i64t, 0);
+        let how = int(b, i32t, RELEASE);
+        let target = func_ref(b, m, virtual_free);
+        b.ins().call(target, &[at, none, how]);
+        b.ins().return_(&[]);
+    })?;
+
+    define(module, cx, &pages.decommit, |b, m, entry| {
+        let (at, size) = {
+            let p = b.block_params(entry);
+            (p[0], p[1])
+        };
+        let how = int(b, i32t, DECOMMIT);
+        let target = func_ref(b, m, virtual_free);
+        b.ins().call(target, &[at, size, how]);
+        b.ins().return_(&[]);
+    })?;
+
+    define(module, cx, &pages.commit, |b, m, entry| {
+        let (at, size) = {
+            let p = b.block_params(entry);
+            (p[0], p[1])
+        };
+        let how = int(b, i32t, COMMIT);
+        let protection = int(b, i32t, PAGE_READWRITE);
+        let target = func_ref(b, m, virtual_alloc);
+        let call = b.ins().call(target, &[at, size, how, protection]);
+        let got = b.inst_results(call)[0];
+        let done = b.ins().icmp_imm_s(IntCC::NotEqual, got, 0);
+        let done = b.ins().uextend(i64t, done);
+        b.ins().return_(&[done]);
+    })?;
 
     define(module, cx, exit, |b, m, entry| {
         let code = b.block_params(entry)[0];
@@ -285,6 +368,7 @@ fn define_linux<M: Module>(
     cx: &Cx,
     write: &Decl,
     exit: &Decl,
+    pages: &Pages,
 ) -> Result<(), CodegenError> {
     let i64t = types::I64;
     let syscall3 = module
@@ -301,6 +385,22 @@ fn define_linux<M: Module>(
     module
         .define_function_bytes(syscall3, 16, &SYSCALL3, &[])
         .map_err(|e| compile_error("mote_syscall3", &e))?;
+    let syscall6 = module
+        .declare_function(
+            "mote_syscall6",
+            Linkage::Export,
+            &cx.sig(&[i64t; 7], &[i64t]),
+        )
+        .map_err(|e| compile_error("mote_syscall6", &e))?;
+    // mov rax, rdi; mov rdi, rsi; mov rsi, rdx; mov rdx, rcx; mov r10, r8;
+    // mov r8, r9; mov r9, [rsp+8]; syscall; ret
+    const SYSCALL6: [u8; 26] = [
+        0x48, 0x89, 0xF8, 0x48, 0x89, 0xF7, 0x48, 0x89, 0xD6, 0x48, 0x89, 0xCA, 0x4D, 0x89, 0xC2,
+        0x4D, 0x89, 0xC8, 0x4C, 0x8B, 0x4C, 0x24, 0x08, 0x0F, 0x05, 0xC3,
+    ];
+    module
+        .define_function_bytes(syscall6, 16, &SYSCALL6, &[])
+        .map_err(|e| compile_error("mote_syscall6", &e))?;
     let start = module
         .declare_function("_start", Linkage::Export, &cx.sig(&[], &[]))
         .map_err(|e| compile_error("_start", &e))?;
@@ -376,6 +476,51 @@ fn define_linux<M: Module>(
 
         b.switch_to_block(done);
         b.ins().return_(&[result]);
+    })?;
+
+    define(module, cx, &pages.map, |b, m, entry| {
+        let size = b.block_params(entry)[0];
+        let number = int(b, i64t, SYS_MMAP);
+        let any = int(b, i64t, 0);
+        let protection = int(b, i64t, READ_WRITE);
+        let kind = int(b, i64t, PRIVATE_ANONYMOUS);
+        let file = int(b, i64t, -1);
+        let offset = int(b, i64t, 0);
+        let call = func_ref(b, m, syscall6);
+        let call = b
+            .ins()
+            .call(call, &[number, any, size, protection, kind, file, offset]);
+        let at = b.inst_results(call)[0];
+        // An error is a negated number of at most 4095.
+        let failed = b
+            .ins()
+            .icmp_imm_s(IntCC::UnsignedGreaterThanOrEqual, at, -4095);
+        let null = int(b, i64t, 0);
+        let at = b.ins().select(failed, null, at);
+        b.ins().return_(&[at]);
+    })?;
+
+    for (decl, number, last) in [
+        (&pages.unmap, SYS_MUNMAP, 0),
+        (&pages.decommit, SYS_MADVISE, DONT_NEED),
+    ] {
+        define(module, cx, decl, |b, m, entry| {
+            let (at, size) = {
+                let p = b.block_params(entry);
+                (p[0], p[1])
+            };
+            let number = int(b, i64t, number);
+            let last = int(b, i64t, last);
+            let call = func_ref(b, m, syscall3);
+            b.ins().call(call, &[number, at, size, last]);
+            b.ins().return_(&[]);
+        })?;
+    }
+
+    // Anonymous pages are usable when mapped and after they are discarded.
+    define(module, cx, &pages.commit, |b, _, _| {
+        let done = int(b, i64t, 1);
+        b.ins().return_(&[done]);
     })?;
     Ok(())
 }

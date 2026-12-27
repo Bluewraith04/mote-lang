@@ -1,0 +1,27 @@
+TITLE
+    unsafe block with no unsafe operation (unused-unsafe)
+
+RULE
+    An `unsafe` block holds an unsafe operation.
+
+WHY
+    A block that marks nothing sends a reader looking for one.
+
+WRONG
+        fn main() {
+            // SAFETY: nothing here is unsafe.
+            unsafe {
+                println(1)
+            }
+        }
+
+RIGHT
+        fn main() {
+            println(1)
+        }
+
+FIXES
+    1. Remove `unsafe` and its braces.
+
+SEE ALSO
+    E4200

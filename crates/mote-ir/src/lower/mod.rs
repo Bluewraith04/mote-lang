@@ -7,6 +7,7 @@ mod constant;
 mod drop;
 mod expr;
 mod intrinsic;
+mod memory;
 mod ops;
 mod pat;
 mod slice;
@@ -493,6 +494,7 @@ impl Lowerer<'_, '_> {
             self.get(declared);
         } else if self.map.std_item("mem", "set") == written {
             self.set(declared);
+        } else if self.memory_body(declared) {
         } else if self.map.std_item("list", "element") == written {
             self.element();
         } else if let Ok(value) = self.lower_expr(root) {

@@ -1,0 +1,17 @@
+import std.mem.UnsafeMutablePointer
+import std.mem.UnsafePointer
+import std.mem
+
+fn read(p: UnsafePointer<Int>) -> Int {
+    p.read() //~ E4200
+}
+
+unsafe fn write(p: UnsafeMutablePointer<Int>) {
+    p.write(1) //~ E4200
+}
+
+fn main() {
+    let _ = mem.transmute<Int, UInt64>(1) //~ E4200
+    let _ = read
+    let _ = write
+}

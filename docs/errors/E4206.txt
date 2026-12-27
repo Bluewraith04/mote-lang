@@ -1,0 +1,29 @@
+TITLE
+    reinterpretation between types of different size
+
+RULE
+    `transmute`, `bitcast` and `try_bitcast` read a value as a type of its own
+    size.
+
+WHY
+    A larger type would read bytes that are not there.
+
+WRONG
+        import std.mem
+
+        fn main() {
+            let _ = mem.bitcast<UInt32, UInt64>(1)
+        }
+
+RIGHT
+        import std.mem
+
+        fn main() {
+            let _ = mem.bitcast<UInt32, Float32>(1)
+        }
+
+FIXES
+    1. Use types of the same size.
+
+SEE ALSO
+    E4205

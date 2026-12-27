@@ -14,6 +14,7 @@ import pkg.reflect.DeriveVariant
 import pkg.reflect.ItemKind
 import pkg.reflect.MetaValue
 import pkg.reflect.VariantShape
+import pkg.reflect.Vis
 import pkg.text.same_text
 
 fn digit(value: Int) -> Char {
@@ -631,5 +632,240 @@ pub fn Display(input: DeriveInput) -> DeriveOutput {
         out.push_str("),\n")
     }
     out.push_str("}\n}\n}\n")
+    done(out)
+}
+
+/// An empty block that gives a layout marker.
+fn marker(var out: String, input: DeriveInput, name: StrSlice) {
+    out.push_str("unsafe ")
+    open(var out, input, name)
+    out.push_str("}\n")
+}
+
+@derive_fn
+pub fn FromBytes(input: DeriveInput) -> DeriveOutput {
+    var out = String.new()
+    marker(var out, input, "std.mem.FromBytes")
+    done(out)
+}
+
+@derive_fn
+pub fn IntoBytes(input: DeriveInput) -> DeriveOutput {
+    var out = String.new()
+    marker(var out, input, "std.mem.IntoBytes")
+    done(out)
+}
+
+@derive_fn
+pub fn TryFromBytes(input: DeriveInput) -> DeriveOutput {
+    var out = String.new()
+    marker(var out, input, "std.mem.TryFromBytes")
+    done(out)
+}
+
+@derive_fn
+pub fn Unaligned(input: DeriveInput) -> DeriveOutput {
+    var out = String.new()
+    marker(var out, input, "std.mem.Unaligned")
+    done(out)
+}
+
+/// `FromBytes` with `IntoBytes`.
+@derive_fn
+pub fn Pod(input: DeriveInput) -> DeriveOutput {
+    var out = String.new()
+    marker(var out, input, "std.mem.FromBytes")
+    marker(var out, input, "std.mem.IntoBytes")
+    done(out)
+}
+
+fn refused(message: String) -> DeriveOutput {
+    var errors: List<DeriveError> = List.new()
+    errors.push(DeriveError { message: message, field: null })
+    DeriveOutput { items: String.new(), errors: errors }
+}
+
+/// The number of bits of an unsigned integer type on every target, or zero.
+fn flag_bits(ty: StrSlice) -> Int {
+    if same_text(ty, "UInt8") {
+        8
+    } else if same_text(ty, "UInt16") {
+        16
+    } else if same_text(ty, "UInt32") || same_text(ty, "USize") {
+        32
+    } else if same_text(ty, "UInt64") {
+        64
+    } else if same_text(ty, "UInt128") {
+        128
+    } else {
+        0
+    }
+}
+
+/// One operator on the bits of two sets.
+fn bit_operator(var out: String, name: StrSlice, trait_: StrSlice, method: StrSlice, op: StrSlice) {
+    out.push_str("extend ")
+    out.push_str(name)
+    out.push_str(": std.ops.")
+    out.push_str(trait_)
+    out.push_str(" {\ntype Output = ")
+    out.push_str(name)
+    out.push_str("\nfn ")
+    out.push_str(method)
+    out.push_str("(self, rhs: ")
+    out.push_str(name)
+    out.push_str(") -> ")
+    out.push_str(name)
+    out.push_str(" {\n")
+    out.push_str(name)
+    out.push_str("(self.0 ")
+    out.push_str(op)
+    out.push_str(" rhs.0)\n}\n}\n")
+}
+
+/// The names that `@meta(flags = [...])` lists.
+fn flag_names(input: DeriveInput) -> List<String> {
+    var names: List<String> = List.new()
+    for entry in input.meta {
+        if same_text(entry.key, "flags") {
+            match entry.value {
+                MetaValue.List(values) => {
+                    for value in values {
+                        match value {
+                            MetaValue.Str(name) => names.push(name),
+                            _ => {}
+                        }
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+    names
+}
+
+/// A set of named bits, the name at position `n` being bit `n`.
+@derive_fn
+pub fn Flags(input: DeriveInput) -> DeriveOutput {
+    var width = 0
+    var bits_type = String.new()
+    if !is_enum(input) && input.generics.is_empty() && input.fields.len() == 1 {
+        for field in input.fields {
+            if same_text(field.name, "0") {
+                width = flag_bits(field.ty_text)
+                bits_type.push_str(field.ty_text)
+            }
+        }
+    }
+    if width == 0 {
+        return refused("`Flags` is derived for a tuple struct of one unsigned integer")
+    }
+    let names = flag_names(input)
+    if names.is_empty() {
+        return refused("`Flags` needs `@meta(flags = [\"NAME\", ...])`")
+    }
+    if names.len() > width {
+        return refused("more flags are named than the integer has bits")
+    }
+    let visible = match input.vis {
+        Vis.Pub => "pub ",
+        Vis.Pkg => "pub(pkg) ",
+        Vis.Private => "",
+    }
+    let name = input.name
+
+    var out = String.new()
+    out.push_str("extend ")
+    out.push_str(name)
+    out.push_str(" {\n")
+    var at = 0
+    for flag in names {
+        out.push_str(visible)
+        out.push_str("const ")
+        out.push_str(flag)
+        out.push_str(": ")
+        out.push_str(name)
+        out.push_str(" = ")
+        out.push_str(name)
+        out.push_str("(1 << ")
+        number(var out, at)
+        out.push_str(")\n")
+        at += 1
+    }
+    // The bits that have a name.
+    var named = String.new()
+    var flag_at = 0
+    for flag in names {
+        either(var named, flag_at == 0, "", " | ")
+        named.push_str("(1 << ")
+        number(var named, flag_at)
+        named.push(')')
+        flag_at += 1
+    }
+    out.push_str(visible)
+    out.push_str("fn contains(self, other: ")
+    out.push_str(name)
+    out.push_str(") -> Bool {\nself.0 & other.0 == other.0\n}\n")
+    out.push_str(visible)
+    out.push_str("fn insert(var self, other: ")
+    out.push_str(name)
+    out.push_str(") {\nself.0 = self.0 | other.0\n}\n")
+    out.push_str(visible)
+    out.push_str("fn remove(var self, other: ")
+    out.push_str(name)
+    out.push_str(") {\nself.0 = self.0 & ~other.0\n}\n")
+    out.push_str(visible)
+    out.push_str("fn toggle(var self, other: ")
+    out.push_str(name)
+    out.push_str(") {\nself.0 = self.0 ^ other.0\n}\n")
+    out.push_str(visible)
+    out.push_str("fn bits(self) -> ")
+    out.push_str(bits_type)
+    out.push_str(" {\nself.0\n}\n")
+    out.push_str(visible)
+    out.push_str("fn from_bits(bits: ")
+    out.push_str(bits_type)
+    out.push_str(") -> ")
+    out.push_str(name)
+    out.push_str("? {\nif bits & ~(")
+    out.push_str(named)
+    out.push_str(") != 0 {\nreturn null\n}\nSome(")
+    out.push_str(name)
+    out.push_str("(bits))\n}\n}\n")
+
+    bit_operator(var out, name, "BitOr", "bitor", "|")
+    bit_operator(var out, name, "BitAnd", "bitand", "&")
+    bit_operator(var out, name, "BitXor", "bitxor", "^")
+    out.push_str("extend ")
+    out.push_str(name)
+    out.push_str(": std.ops.BitNot {\ntype Output = ")
+    out.push_str(name)
+    out.push_str("\nfn bitnot(self) -> ")
+    out.push_str(name)
+    out.push_str(" {\n")
+    out.push_str(name)
+    out.push_str("(~self.0 & (")
+    out.push_str(named)
+    out.push_str("))\n}\n}\n")
+
+    out.push_str("extend ")
+    out.push_str(name)
+    out.push_str(": std.fmt.Debug {\n")
+    out.push_str("fn fmt(self, var f: std.fmt.Formatter) -> Result<Null, std.fmt.FmtError> {\n")
+    out.push_str("var written = false\n")
+    var shown = 0
+    for flag in names {
+        out.push_str("if self.0 & (1 << ")
+        number(var out, shown)
+        out.push_str(") != 0 {\nif written {\n")
+        write(var out, " | ")
+        out.push_str("}\n")
+        write(var out, flag)
+        out.push_str("written = true\n}\n")
+        shown += 1
+    }
+    out.push_str("if !written {\n")
+    write(var out, "0")
+    out.push_str("}\nOk(null)\n}\n}\n")
     done(out)
 }

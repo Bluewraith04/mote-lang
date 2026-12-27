@@ -15,6 +15,14 @@ use crate::sig::{Convention, item_signature};
 use crate::traits::Predicate;
 use crate::ty::{DefId, Ty, TyList};
 
+/// The function type `ty` with the `unsafe` bit that `wanted` has.
+fn as_unsafe(ty: Ty, wanted: u64) -> Ty {
+    match ty {
+        Ty::Fn(shape, list) => Ty::Fn(shape | (wanted & callable::UNSAFE), list),
+        other => other,
+    }
+}
+
 /// What a value that is called takes and gives.
 pub(super) struct CalledAs {
     pub params: Vec<(Convention, Ty)>,
@@ -266,6 +274,7 @@ impl Checker<'_, '_> {
         bound: Option<(LocalId, Ty)>,
         params: &[(Convention, Ty)],
         ret: Ty,
+        unsafety: u64,
         span: Span,
     ) -> ExprId {
         let index = self.reserve_closure();
@@ -285,7 +294,7 @@ impl Checker<'_, '_> {
         };
         let root = self.push(ret, span, call);
         let types: Vec<Ty> = params.iter().map(|&(_, ty)| ty).collect();
-        let shape = callable::shape(params.iter().map(|&(convention, _)| convention));
+        let shape = callable::shape(params.iter().map(|&(convention, _)| convention)) | unsafety;
         let signature = callable::function_type(shape, &types, ret);
         let captured: Vec<Ty> = bound.iter().map(|&(_, ty)| ty).collect();
         let ty = self.closure_ty(index, signature, false, &captured);
@@ -318,7 +327,10 @@ impl Checker<'_, '_> {
             return self.push(ty, span, kind);
         }
         let params: Vec<(Convention, Ty)> = params.iter().map(|p| (p.convention, p.ty)).collect();
-        let id = self.forwarding(callee, None, &params, ret, span);
+        let is_unsafe = matches!(callee, Callee::Function(def, _)
+            if item_signature(self.cx, def).as_fn().is_some_and(|s| s.is_unsafe));
+        let unsafety = if is_unsafe { callable::UNSAFE } else { 0 };
+        let id = self.forwarding(callee, None, &params, ret, unsafety, span);
         if shared {
             self.named.push((callee, id));
         }
@@ -389,7 +401,12 @@ impl Checker<'_, '_> {
             },
         );
         let callee = Callee::Function(method, TyList::new(&type_args));
-        let value = self.forwarding(callee, Some((held, ty)), &params, ret, span);
+        let unsafety = if signature.is_unsafe {
+            callable::UNSAFE
+        } else {
+            0
+        };
+        let value = self.forwarding(callee, Some((held, ty)), &params, ret, unsafety, span);
         let stmts = vec![Stmt::Let {
             pat,
             init: Some(base),
@@ -407,9 +424,9 @@ impl Checker<'_, '_> {
     pub(super) fn closure_as_function(&mut self, id: ExprId, expected: Ty) -> Option<ExprId> {
         let found = self.ty_of(id);
         let closure = callable::closure(found)?;
-        if !matches!(expected, Ty::Fn(..)) {
+        let Ty::Fn(wanted, _) = expected else {
             return None;
-        }
+        };
         let span = self.body.expr(self.value_of(id)).span;
         if closure.mutates {
             self.report(
@@ -431,14 +448,9 @@ impl Checker<'_, '_> {
             );
             return Some(self.poison(span));
         }
-        if !self.table.unify(expected, closure.signature) {
-            self.mismatch(
-                id,
-                expected,
-                closure.signature,
-                Code::E2001,
-                "mismatched types",
-            );
+        let signature = as_unsafe(closure.signature, wanted);
+        if !self.table.unify(expected, signature) {
+            self.mismatch(id, expected, signature, Code::E2001, "mismatched types");
         }
         let span = self.body.expr(id).span;
         Some(self.push(expected, span, ExprKind::FnValue(id)))
@@ -498,6 +510,18 @@ impl Checker<'_, '_> {
         }
     }
 
+    /// Whether `found` is a safe function type where `expected` is the `unsafe`
+    /// one of the same signature. Both have one representation.
+    pub(super) fn safe_as_unsafe(&mut self, found: Ty, expected: Ty) -> bool {
+        let found = self.table.resolve(found);
+        let (Ty::Fn(given, _), Ty::Fn(wanted, _)) = (found, expected) else {
+            return false;
+        };
+        given & callable::UNSAFE == 0
+            && wanted & callable::UNSAFE != 0
+            && self.table.unify(expected, as_unsafe(found, wanted))
+    }
+
     /// `f(a, b)` where `f` is a value.
     pub(super) fn value_call(
         &mut self,
@@ -511,6 +535,10 @@ impl Checker<'_, '_> {
         let Some(called) = self.called_as(ty) else {
             return Err(args);
         };
+        if matches!(self.table.resolve(ty), Ty::Fn(shape, _) if shape & callable::UNSAFE != 0) {
+            let at = self.body.expr(callee).span;
+            self.unsafe_operation(Code::E4201, at, "calling a value of an `unsafe fn` type");
+        }
         if called.changes {
             self.require_callable_place(callee);
         }

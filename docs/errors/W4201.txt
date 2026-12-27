@@ -1,0 +1,28 @@
+TITLE
+    pub unsafe fn without "# Safety" (missing-safety-doc)
+
+RULE
+    The doc comment of a `pub unsafe fn` has a `# Safety` section.
+
+WHY
+    A caller cannot uphold a contract that is not written.
+
+WRONG
+        pub unsafe fn trusted() {}
+
+        fn main() {}
+
+RIGHT
+        /// Does nothing.
+        ///
+        /// # Safety
+        /// Any caller may call it.
+        pub unsafe fn trusted() {}
+
+        fn main() {}
+
+FIXES
+    1. Add `/// # Safety` and what the caller upholds.
+
+SEE ALSO
+    W4200

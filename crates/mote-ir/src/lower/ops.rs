@@ -294,9 +294,12 @@ impl Lowerer<'_, '_> {
     }
 
     /// A value converted by `as`.
-    pub(crate) fn cast(&mut self, value: Option<ValueId>, from: Ty, to: Ty) -> Lowered {
+    pub(crate) fn cast(&mut self, value: Option<ValueId>, from: Ty, to: Ty, span: Span) -> Lowered {
         if from == to {
             return Ok(value);
+        }
+        if self.is_pointer(from) || self.is_pointer(to) {
+            return Ok(value.map(|v| self.pointer_cast(v, from, to, span)));
         }
         let source = match from {
             Ty::Adt(adt, _) => {
@@ -352,6 +355,33 @@ impl Lowerer<'_, '_> {
             self.convert_int(v, src, signed, dst)
         };
         Ok(Some(result))
+    }
+
+    fn is_pointer(&self, ty: Ty) -> bool {
+        matches!(ty, Ty::Adt(def, _) if self.map.pointer(def).is_some())
+    }
+
+    /// A pointer to another pointer or to its address, or an address to a
+    /// pointer. The address 0 faults.
+    fn pointer_cast(&mut self, value: ValueId, from: Ty, to: Ty, span: Span) -> ValueId {
+        let Some(dst) = self.value_type(to) else {
+            mote_base::ice!("a conversion to {to:?} reached lowering");
+        };
+        let src = self.b.ty(value);
+        if self.is_pointer(from) && self.is_pointer(to) {
+            return value;
+        }
+        if dst == Type::Ptr {
+            let zero = self.b.iconst(src, 0);
+            let null = self.b.icmp(IntPred::Eq, value, zero);
+            let loc = self.loc(span);
+            let fault = self.fault_block(FaultKind::NullAddress, loc, &[]);
+            let goes_on = self.b.create_block();
+            self.b.cond_br(null, fault, goes_on);
+            self.b.seal(goes_on);
+            self.b.switch_to(goes_on);
+        }
+        self.b.emit1(Op::Cast(CastOp::Bitcast, value), dst, None)
     }
 }
 

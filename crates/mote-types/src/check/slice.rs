@@ -63,17 +63,26 @@ impl Checker<'_, '_> {
             .map_or(Ty::Error, |def| Ty::Adt(def, TyList::new(&[element])))
     }
 
-    /// The type a `MutRef<T>` names the place of.
+    /// The type a `Ref<T>` or `MutRef<T>` names the place of.
     pub(super) fn referred(&self, ty: Ty) -> Option<Ty> {
         match self.table.resolve(ty) {
-            Ty::Adt(def, args) if Some(def) == self.map.std_item("list", "MutRef") => {
+            Ty::Adt(def, args)
+                if Some(def) == self.map.std_item("list", "MutRef")
+                    || Some(def) == self.map.std_item("list", "Ref") =>
+            {
                 args.as_slice().first().copied()
             }
             _ => None,
         }
     }
 
-    /// What `id` of type `ty` is read through: the place, for a `MutRef`.
+    /// Whether `ty` names a place that is only read.
+    pub(super) fn is_read_reference(&self, ty: Ty) -> bool {
+        let def = self.map.std_item("list", "Ref");
+        matches!(self.table.resolve(ty), Ty::Adt(found, _) if Some(found) == def)
+    }
+
+    /// What `id` of type `ty` is read through: the place, for a reference.
     pub(super) fn dereferenced(&mut self, id: ExprId, ty: Ty) -> (ExprId, Ty) {
         let Some(referred) = self.referred(ty) else {
             return (id, ty);

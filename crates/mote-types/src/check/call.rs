@@ -206,6 +206,9 @@ impl Checker<'_, '_> {
                         self.stray(args);
                         return self.poison(span);
                     };
+                    if signature.is_unsafe {
+                        self.unsafe_call(def, at);
+                    }
                     let type_args = self.item_arguments(def, &item.generics, &target);
                     // `Type.method(value, ..)` passes the receiver first.
                     let mut params = params_of(signature, true);
@@ -469,11 +472,24 @@ impl Checker<'_, '_> {
                 help,
             );
         }
+        if signature.is_unsafe {
+            self.unsafe_call(method, name_span);
+        }
         let generics = &item.generics;
         let from = generics.inherited;
         let type_args = self.instantiate(generics, from, &written.own, name_span, name);
         if let Some(self_ty) = generics.self_ty {
             self.table.unify(self_ty.substitute(&type_args), ty);
+        }
+        if self.drops_in_storage(method, ty) {
+            self.report(
+                Code::E4209,
+                name_span,
+                "`into_init` would leave elements that are never dropped".to_string(),
+                "The elements of storage that is given back are copied values.",
+                "keep the `InitBuf`, which drops them",
+            );
+            return self.poison(span);
         }
         self.register(method, &type_args, name_span);
         let mut params = params_of(signature, false);
@@ -507,6 +523,9 @@ impl Checker<'_, '_> {
         }
         let item = item_signature(self.cx, member);
         let signature = item.as_fn()?;
+        if signature.is_unsafe {
+            self.unsafe_call(member, span);
+        }
         let generics = &item.generics;
         let type_args = self.instantiate(generics, generics.inherited, &[], span, name);
         self.table.unify(*type_args.first()?, ty);
@@ -549,6 +568,9 @@ impl Checker<'_, '_> {
         }
         let item = item_signature(self.cx, member);
         let signature = item.as_fn()?;
+        if signature.is_unsafe {
+            self.unsafe_call(member, span);
+        }
         let generics = &item.generics;
         let type_args = self.instantiate(generics, generics.inherited, &[], span, name);
         self.table.unify(*type_args.first()?, ty);
@@ -911,7 +933,9 @@ impl Checker<'_, '_> {
         match (param.convention, marker) {
             // A `MutRef` names a place that may change, whatever holds it.
             (Convention::Var, Some(marker))
-                if marker.var && self.referred(self.ty_of(id)).is_some() => {}
+                if marker.var
+                    && self.referred(self.ty_of(id)).is_some()
+                    && !self.is_read_reference(self.ty_of(id)) => {}
             (Convention::Var, Some(marker)) if marker.var => self.require_mutable(id),
             (Convention::Var, None) if written_here => {}
             (Convention::Var, _) => {

@@ -1,0 +1,11 @@
+unsafe trait Plain {}
+
+trait Named {}
+
+struct Id(Int)
+
+extend Id: Plain {} //~ E4203
+
+unsafe extend Id: Named {} //~ E4203
+
+fn main() {}

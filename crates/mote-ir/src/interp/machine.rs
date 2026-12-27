@@ -15,6 +15,7 @@ use mote_types::comptime::{CompileOp, ConstValue};
 use super::memory::{Blob, Ptr};
 use super::value::{Heap, STRING_BYTES, string_object};
 use crate::fault::fault_message;
+use crate::ir::Intrinsic;
 use crate::ir::{
     AggId, BinOp, BlockId, CastOp, Edge, FieldKind, FloatPred, Function, IntPred, Op, OvfOp, Tag,
     Type, UnOp, ValueId,
@@ -134,12 +135,44 @@ impl Memory {
         Some(self.add(Blob::zeroed(size), false))
     }
 
+    /// A page call: new zeroed memory, or a change to what a call gave.
+    fn pages(&mut self, call: Intrinsic, args: &[V]) -> Result<Option<V>, Stop> {
+        if let (Intrinsic::PageMap, [V::Int(size)]) = (call, args) {
+            let size = u64::try_from(*size).map_err(|_| Stop::Memory)?;
+            return Ok(Some(V::Ptr(self.allocate(size).ok_or(Stop::Memory)?)));
+        }
+        let [V::Ptr(at), V::Int(size)] = *args else {
+            return Err(Stop::Invalid("a page call of a null or made up pointer"));
+        };
+        let size = u64::try_from(size).map_err(|_| Stop::Memory)?;
+        match call {
+            Intrinsic::PageUnmap => {
+                if at.offset != 0 || self.at(at, size)?.blob.bytes.len() as u64 != size {
+                    return Err(Stop::Invalid("a free with another layout"));
+                }
+                self.free(at);
+                Ok(None)
+            }
+            Intrinsic::PageDecommit => {
+                self.at_mut(at, size)?.write(at.offset, &Blob::zeroed(size));
+                Ok(None)
+            }
+            _ => Ok(Some(V::Int(1))),
+        }
+    }
+
     fn free(&mut self, ptr: Ptr) {
         if let Some(a) = self.allocations.get_mut(ptr.alloc as usize) {
             a.live = false;
             self.used -= a.blob.bytes.len() as u64;
             a.blob = Blob::default();
         }
+    }
+
+    /// The bytes of the allocation of `ptr`; any length for a pointer to none.
+    fn length(&self, ptr: Ptr) -> u64 {
+        let found = self.allocations.get(ptr.alloc as usize);
+        found.map_or(u64::MAX, |a| a.blob.bytes.len() as u64)
     }
 
     fn at(&self, ptr: Ptr, size: u64) -> Result<&Allocation, Stop> {
@@ -176,6 +209,7 @@ impl Heap for Memory {
                 bytes,
                 ptrs: Default::default(),
                 width: 0,
+                holes: Default::default(),
             },
             true,
         );
@@ -381,6 +415,64 @@ impl Machine<'_, '_> {
                             };
                             name.clone()
                         }
+                        crate::ir::Callee::Intrinsic(crate::ir::Intrinsic::PtrDistance) => {
+                            let [V::Ptr(from), V::Ptr(to)] = args[..] else {
+                                return Err(Stop::Invalid("a use of a null or made up pointer"));
+                            };
+                            if from.alloc != to.alloc {
+                                return Err(Stop::Invalid("a distance between two allocations"));
+                            }
+                            let bytes = i128::from(to.offset) - i128::from(from.offset);
+                            let bytes = bytes as u128 & mask(64);
+                            self.give(&function, id.index(), Some(V::Int(bytes)));
+                            continue;
+                        }
+                        crate::ir::Callee::Intrinsic(
+                            intrinsic @ (crate::ir::Intrinsic::PageMap
+                            | crate::ir::Intrinsic::PageUnmap
+                            | crate::ir::Intrinsic::PageDecommit
+                            | crate::ir::Intrinsic::PageCommit),
+                        ) => {
+                            let value = self.memory.pages(*intrinsic, &args)?;
+                            self.give(&function, id.index(), value);
+                            continue;
+                        }
+                        crate::ir::Callee::Intrinsic(crate::ir::Intrinsic::MarkUninit) => {
+                            let [V::Ptr(at), V::Int(size)] = args[..] else {
+                                return Err(Stop::Invalid("a use of a null or made up pointer"));
+                            };
+                            let size = u64::try_from(size).map_err(|_| Stop::Memory)?;
+                            self.memory.at_mut(at, size)?.empty(at.offset, size);
+                            continue;
+                        }
+                        crate::ir::Callee::Intrinsic(crate::ir::Intrinsic::Misalignment) => {
+                            let [V::Ptr(at), V::Int(align)] = args[..] else {
+                                return Err(Stop::Invalid("a use of a null or made up pointer"));
+                            };
+                            // Every allocation is aligned for any type.
+                            let past = u128::from(at.offset) & align.wrapping_sub(1);
+                            self.give(&function, id.index(), Some(V::Int(past)));
+                            continue;
+                        }
+                        crate::ir::Callee::Intrinsic(access) if access.volatile().is_some() => {
+                            let [V::Ptr(at), ..] = args[..] else {
+                                return Err(Stop::Invalid("a use of a null or made up pointer"));
+                            };
+                            let Some((ty, store)) = access.volatile() else {
+                                return Err(Stop::Invalid("an access that is not volatile"));
+                            };
+                            let size = ty.size(function.pointer_bits).unwrap_or(0);
+                            let value = if store {
+                                let blob = self.memory.at_mut(at, size)?;
+                                put(blob, at.offset, size, &args[1]);
+                                None
+                            } else {
+                                let blob = &self.memory.at(at, size)?.blob;
+                                Some(scalar(blob, at.offset, size)?)
+                            };
+                            self.give(&function, id.index(), value);
+                            continue;
+                        }
                         crate::ir::Callee::Intrinsic(intrinsic) => {
                             // Standard error is kept for the fault that
                             // follows; nothing else leaves the sandbox.
@@ -537,6 +629,7 @@ impl Machine<'_, '_> {
                             bytes: global.bytes.clone(),
                             ptrs: Default::default(),
                             width: 0,
+                            holes: Default::default(),
                         };
                         let ptr = self.memory.add(blob, true);
                         self.globals.insert(global.symbol.clone(), ptr);
@@ -573,7 +666,12 @@ impl Machine<'_, '_> {
             Op::ICmp(pred, a, b) => {
                 let holds = match (frame.get(*a), frame.get(*b)) {
                     (V::Int(x), V::Int(y)) => compare(*pred, *x, *y, width(function.ty(*a))),
-                    // Pointers and null are told apart, never ordered.
+                    // Pointers and null are told apart, never ordered. Two
+                    // pointers into one allocation are; of two allocations,
+                    // neither is below the other.
+                    (V::Ptr(x), V::Ptr(y)) if *pred == IntPred::Ult => {
+                        x.alloc == y.alloc && x.offset < y.offset
+                    }
                     (V::Ptr(x), V::Ptr(y)) if *pred == IntPred::Eq => x == y,
                     (V::Ptr(x), V::Ptr(y)) if *pred == IntPred::Ne => x != y,
                     (V::Ptr(_), V::Int(0)) | (V::Int(0), V::Ptr(_))
@@ -603,16 +701,25 @@ impl Machine<'_, '_> {
                     _ => Some(V::Int(cast(*op, frame.int(*a)?, from, to, width))),
                 }
             }
-            Op::Load { ptr, .. } => {
+            Op::Load { ptr, align } => {
                 let from = frame.ptr(*ptr)?;
                 let size = size_of(result_ty.unwrap_or(Type::I8));
                 let blob = &self.memory.at(from, size)?.blob;
+                if from.offset % (*align).max(1) != 0 {
+                    return Err(Stop::Invalid("a misaligned access"));
+                }
+                if !blob.is_filled(from.offset, size) {
+                    return Err(Stop::Invalid("a read of uninitialized bytes"));
+                }
                 Some(scalar(blob, from.offset, size)?)
             }
-            Op::Store { value, ptr, .. } => {
+            Op::Store { value, ptr, align } => {
                 let to = frame.ptr(*ptr)?;
                 let size = size_of(function.ty(*value));
                 let value = frame.get(*value).clone();
+                if to.offset % (*align).max(1) != 0 {
+                    return Err(Stop::Invalid("a misaligned access"));
+                }
                 let blob = self.memory.at_mut(to, size)?;
                 put(blob, to.offset, size, &value);
                 None
@@ -636,12 +743,19 @@ impl Machine<'_, '_> {
                 frame.slots.push(ptr);
                 Some(V::Ptr(ptr))
             }
-            Op::PtrAdd { ptr, offset, .. } => {
+            Op::PtrAdd {
+                ptr,
+                offset,
+                inbounds,
+            } => {
                 let from = frame.ptr(*ptr)?;
                 let by = signed(frame.int(*offset)?, width(function.ty(*offset)));
                 let offset = i128::from(from.offset) + by;
                 let offset = u64::try_from(offset)
                     .map_err(|_| Stop::Invalid("a pointer before its allocation"))?;
+                if *inbounds && offset > self.memory.length(from) {
+                    return Err(Stop::Invalid("a pointer past the end of its allocation"));
+                }
                 Some(V::Ptr(Ptr { offset, ..from }))
             }
             Op::FieldAddr {

@@ -1,0 +1,315 @@
+//! Pointers, raw allocation and the types of `std.mem` over them.
+
+import std.mem
+import std.mem.Buffer
+import std.mem.CacheAligned
+import std.mem.CastError
+import std.mem.InitBuf
+import std.mem.Layout
+import std.mem.MaybeUninit
+import std.mem.Pod
+import std.mem.TryFromBytes
+import std.mem.UnsafeMutablePointer
+import std.mem.UnsafePointer
+import std.mem.Volatile
+import std.sys
+
+fn check(passed: Bool) {
+    if !passed {
+        let zero = 0
+        let unused = 1 / zero
+    }
+}
+
+@derive(Pod)
+struct Header {
+    kind: UInt16
+    len: UInt16
+    id: UInt32
+}
+
+struct Triple {
+    a: UInt8
+    b: UInt8
+    c: UInt8
+}
+
+unsafe extend Triple: Pod {}
+
+struct Flag(Bool)
+
+unsafe extend Flag: TryFromBytes {}
+
+enum Shape {
+    Dot,
+    Line(Bool),
+}
+
+unsafe extend Shape: TryFromBytes {}
+
+@derive(Flags)
+@meta(flags = ["READ", "WRITE", "EXEC"])
+struct Perm(UInt32)
+
+fn digits(values: Slice<Int>) -> Int {
+    var line = 0
+    for v in values {
+        line = line * 10 + v
+    }
+    line
+}
+
+fn pointers() {
+    // SAFETY: each pointer is inside the block and is read after it is written.
+    unsafe {
+        let p = UnsafeMutablePointer<Int>.alloc(4)
+        p.initialize(1)
+        p.add(1).initialize(2)
+        p.add(2).initialize(3)
+        p.add(3).initialize(4)
+        check(p.read() + p.add(3).read() == 5)
+        check(p.distance(p.add(3)) == 3)
+        check(p < p.add(1) && p != p.add(1) && p.add(1).add(0) == p.add(1))
+        p.add(1).write(20)
+        check(p.add(1).read() == 20)
+        p.free(4)
+    }
+    let text = "abc"
+    // SAFETY: the string is borrowed while the pointer is read.
+    unsafe {
+        let first = text.as_ptr()
+        check(first.add(2).read() == 99)
+    }
+    let missing: UnsafePointer<Int>? = null
+    check(missing == null)
+    check(Layout.of<UnsafePointer<Int>?>().size == Layout.of<UnsafePointer<Int>>().size)
+}
+
+fn allocation() {
+    // SAFETY: each block is freed once with the layout it has.
+    unsafe {
+        let layout = Layout { size: 32, align: 256 }
+        let block = mem.alloc_zeroed(layout)
+        check(block as USize % 256 == 0)
+        let bigger = mem.realloc(block, layout, 8192)
+        check(bigger as USize % 256 == 0)
+        mem.free(bigger, Layout { size: 8192, align: 256 })
+        let nothing = Layout { size: 0, align: 8 }
+        let empty = mem.alloc(nothing)
+        mem.free(empty, nothing)
+    }
+}
+
+fn views() {
+    let header = Header { kind: 1, len: 2, id: 3 }
+    let one: [Header; 1] = [header]
+    let bytes = one[..].as_bytes()
+    check(bytes.len() == 8)
+    match bytes.view_prefix<Header>() {
+        Ok((place, rest)) => check(place.id == 3 && rest.len() == 0),
+        Err(_) => check(false),
+    }
+    match bytes[1..].view_as<UInt32>() {
+        Err(CastError.BadSize { elem_size: _, byte_len: length }) => check(length == 7),
+        _ => check(false),
+    }
+    match bytes[1..5].view_as<UInt32>() {
+        Err(CastError.Misaligned { required: required, actual: _ }) => check(required == 4),
+        _ => check(false),
+    }
+    match bytes.view_as<UInt32>() {
+        Ok(words) => check(words.len() == 2),
+        Err(_) => check(false),
+    }
+    let bools: [UInt8; 2] = [1, 2]
+    match bools[..].try_view_as<Bool>() {
+        Err(CastError.InvalidBits) => {}
+        _ => check(false),
+    }
+    var buffer: [UInt8; 8] = [0; 8]
+    write(var buffer)
+    check(buffer[0] == 99)
+}
+
+fn write(var window: MutSlice<UInt8>) {
+    check(window.write_unaligned<UInt32>(1, 0x01020304))
+    check(!window.write_unaligned<UInt32>(5, 1))
+    check(window[1] == 4)
+    match window.view_prefix_mut<UInt16>() {
+        Ok((var first, rest)) => {
+            mem.set(var first, 99)
+            check(rest.len() == 6)
+        }
+        Err(_) => check(false),
+    }
+}
+
+fn casts() {
+    check(mem.bitcast<Float32, UInt32>(1.0) == 1065353216)
+    check(mem.try_bitcast<UInt8, Bool>(1) != null)
+    check(mem.try_bitcast<UInt8, Bool>(2) == null)
+    check(mem.try_bitcast<UInt8, Flag>(2) == null)
+    check(mem.try_bitcast<UInt32, Char>(65) != null)
+    check(mem.try_bitcast<UInt32, Char>(0xD800) == null)
+    check(mem.try_bitcast<UInt32, Char>(0x110000) == null)
+    check(mem.try_bitcast<UInt8, Shape>(0) != null)
+    check(mem.try_bitcast<UInt8, Shape>(2) != null)
+    check(mem.try_bitcast<UInt8, Shape>(3) == null)
+}
+
+fn flags() {
+    var p = Perm.READ | Perm.WRITE
+    check(p.contains(Perm.READ) && !p.contains(Perm.EXEC))
+    p.remove(Perm.READ)
+    p.toggle(Perm.EXEC)
+    check(p.bits() == 6 && (~p).bits() == 1)
+    p.insert(Perm.READ)
+    check((p & Perm.READ ^ Perm.READ).bits() == 0)
+    check(Perm.from_bits(8) == null && Perm.from_bits(3) != null)
+}
+
+fn places(var values: MutSlice<Int>) {
+    values.reverse()
+    check(digits(values[..]) == 54321)
+    values.rotate(2)
+    check(digits(values[..]) == 32154)
+    values.swap(0, 4)
+    check(digits(values[..]) == 42153)
+    var (left, right) = values.split_at_mut(2)
+    left.fill(7)
+    right[0] = 9
+    check(digits(values[..]) == 77953)
+    var number = 0
+    for part in values.chunks_mut(2) {
+        var chunk = part
+        number += 1
+        chunk.fill(number)
+    }
+    check(digits(values[..]) == 11223)
+    let source: [Int; 5] = [5, 4, 3, 2, 1]
+    values.copy_from_slice(source[..])
+    check(digits(values[..]) == 54321)
+}
+
+@move_only
+struct Token {
+    text: String
+}
+
+extend Token: Drop {
+    fn drop(var self) {
+        let _ = sys.write(1, self.text[..])
+    }
+}
+
+fn tokens(var storage: MutSlice<MaybeUninit<Token>>) {
+    var buf: InitBuf<Token> = InitBuf.from_uninit(var storage)
+    check(buf.capacity() == 3)
+    let _ = buf.push(Token { text: "first\n" })
+    let _ = buf.push(Token { text: "second\n" })
+    check(buf.len() == 2 && buf.remaining() == 1 && !buf.is_full())
+}
+
+fn numbers(var storage: MutSlice<MaybeUninit<Int>>) {
+    var buf: InitBuf<Int> = InitBuf.from_uninit(var storage)
+    let source: [Int; 2] = [1, 2]
+    check(buf.extend_from_slice(source[..]) == 2)
+    check(buf.write_with(1, |i| i + 3) == 1)
+    buf.fill_remaining(4)
+    check(buf.is_full() && digits(buf.as_init()) == 1234)
+    var done = buf.into_init()
+    done[0] = 8
+    check(digits(done[..]) == 8234)
+}
+
+fn storage() {
+    var a = 1
+    var b = 2
+    mem.swap(var a, var b)
+    check(a == 2 && b == 1)
+    var five: [Int; 5] = [1, 2, 3, 4, 5]
+    places(var five)
+
+    var room: [MaybeUninit<Token>; 3] = MaybeUninit.array<3>()
+    tokens(var room)
+    var ints: [MaybeUninit<Int>; 4] = MaybeUninit.array<4>()
+    numbers(var ints)
+
+    var slot: MaybeUninit<Int> = MaybeUninit.uninit()
+    slot.write(42)
+    // SAFETY: the slot was written.
+    unsafe {
+        check(slot.assume_init() == 42)
+    }
+
+    var block: Buffer<UInt32> = Buffer.new(4)
+    block[1] = 11
+    var copy = block.clone()
+    copy[2] = 5
+    check(block[1] == 11 && block[2] == 0 && copy[1] == 11 && copy[2] == 5)
+    check(block.len() == 4)
+
+    var word: UInt32 = 0xFFFF_FFFF
+    mem.zeroize<UInt32>(var word)
+    check(word == 0)
+    var bytes: [UInt8; 3] = [1, 2, 3]
+    mem.zeroize_bytes(var bytes)
+    check(bytes[0] == 0 && bytes[2] == 0)
+
+    let aligned = CacheAligned { value: 3 }
+    check(aligned.value == 3)
+    check(Layout.of<CacheAligned<Int>>().size == 64)
+    check(Layout.of<CacheAligned<Int>>().align == 64)
+}
+
+fn volatile() {
+    // SAFETY: the address is a block that only the handle reaches.
+    unsafe {
+        let at = UnsafeMutablePointer<UInt32>.alloc(1)
+        at.initialize(5)
+        var register: Volatile<UInt32> = Volatile.at(at as USize)
+        register.write(register.read() + 1)
+        register.update(|v| v * 2)
+        check(register.read() == 12)
+        let three = UnsafeMutablePointer<Triple>.alloc(1)
+        three.write_volatile(Triple { a: 1, b: 2, c: 3 })
+        check(three.read_volatile().c == 3)
+        at.free(1)
+        three.free(1)
+    }
+}
+
+/// Raw memory and the types over it, run while the program is compiled.
+fn compiled() -> Int {
+    var block: Buffer<UInt32> = Buffer.new(4)
+    block[1] = 11
+    var slot: MaybeUninit<Int> = MaybeUninit.uninit()
+    slot.write(31)
+    var a = 1
+    var b = 2
+    mem.swap(var a, var b)
+    // SAFETY: the block is initialized before it is read and freed once.
+    unsafe {
+        let p = UnsafeMutablePointer<Int>.alloc(2)
+        p.initialize(100)
+        p.add(1).initialize(200)
+        let sum = p.read() + p.add(1).read()
+        p.free(2)
+        sum + block[1] as Int + slot.assume_init() + a
+    }
+}
+
+const COMPILED: Int = compiled()
+
+fn main() {
+    check(COMPILED == 344)
+    check(compiled() == 344)
+    pointers()
+    allocation()
+    views()
+    casts()
+    flags()
+    storage()
+    volatile()
+    let _ = sys.write(1, "unsafe ok\n")
+}

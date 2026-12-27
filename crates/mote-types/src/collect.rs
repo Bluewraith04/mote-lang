@@ -453,13 +453,9 @@ impl Collector<'_, '_> {
     }
 
     fn function_qualifiers(&mut self, file: FileId, f: &FnItem) {
-        if f.abi().is_some() || f.unsafe_token().is_some() {
+        if f.abi().is_some() {
             let span = name_of(file, f).map_or_else(|| node_span(file, f.syntax()), |(_, s)| s);
-            let what = match f.abi() {
-                Some(_) => "`extern` functions",
-                None => "`unsafe` functions",
-            };
-            self.emit(unsupported(span, what));
+            self.emit(unsupported(span, "`extern` functions"));
         }
     }
 
@@ -494,10 +490,6 @@ impl Collector<'_, '_> {
     }
 
     fn declare_trait(&mut self, module: usize, file: FileId, t: &TraitItem, entry: &Item) {
-        if let Some(token) = t.unsafe_token() {
-            let span = crate::report::token_span(file, &token);
-            self.emit(unsupported(span, "`unsafe` traits"));
-        }
         self.declare_def(module, file, t, DefKind::Trait, entry, &[]);
         let Some((name, _)) = name_of(file, t) else {
             return;
@@ -1155,9 +1147,11 @@ impl Collector<'_, '_> {
                 members,
                 ast,
             } = extend;
-            if let Some(token) = item.unsafe_token() {
+            if item.trait_type().is_none()
+                && let Some(token) = item.unsafe_token()
+            {
                 let span = crate::report::token_span(file, &token);
-                self.emit(unsupported(span, "`unsafe` blocks of functions"));
+                self.emit(crate::report::misplaced_unsafe(span));
             }
             // Only a function has a condition on its const parameters.
             let conditions = item
@@ -1173,37 +1167,50 @@ impl Collector<'_, '_> {
                 self.conformance_block(module, file, ast, listed, &members);
                 continue;
             }
-            let Some(ty) = item.self_type() else {
+            self.inherent_block(module, file, ast, &item, &members);
+        }
+    }
+
+    /// Declares the members of an `extend` block that names no trait.
+    fn inherent_block(
+        &mut self,
+        module: usize,
+        file: FileId,
+        ast: AstId,
+        item: &ExtendItem,
+        members: &[Item],
+    ) {
+        let listed = item.members().into_iter().flat_map(|l| l.members());
+        let Some(ty) = item.self_type() else {
+            return;
+        };
+        if self.names_parameter(item, &ty) {
+            self.foreign_extend(node_span(file, ty.syntax()));
+            return;
+        }
+        let Some(owner) = self.extended(module, file, &ty) else {
+            return;
+        };
+        self.map.extends.push((module, ast));
+        let mut entries = members.iter();
+        for member in listed {
+            let Some(entry) = entries.find(|i| i.kind == member.syntax().kind()) else {
                 continue;
             };
-            if self.names_parameter(&item, &ty) {
-                self.foreign_extend(node_span(file, ty.syntax()));
+            if !self.admits(file, member.syntax()) {
                 continue;
             }
-            let Some(owner) = self.extended(module, file, &ty) else {
-                continue;
+            let (kind, found, vis) = match &member {
+                Member::FnItem(f) => {
+                    self.function_qualifiers(file, f);
+                    (DefKind::Function, name_of(file, f), visibility(f))
+                }
+                Member::AssocConst(c) => (DefKind::Const, name_of(file, c), visibility(c)),
+                // A type with a name of its own is an alias the type owns.
+                Member::AssocType(t) => (DefKind::Alias, name_of(file, t), visibility(t)),
             };
-            self.map.extends.push((module, ast));
-            let mut entries = members.iter();
-            for member in listed {
-                let Some(entry) = entries.find(|i| i.kind == member.syntax().kind()) else {
-                    continue;
-                };
-                if !self.admits(file, member.syntax()) {
-                    continue;
-                }
-                let (kind, found, vis) = match &member {
-                    Member::FnItem(f) => {
-                        self.function_qualifiers(file, f);
-                        (DefKind::Function, name_of(file, f), visibility(f))
-                    }
-                    Member::AssocConst(c) => (DefKind::Const, name_of(file, c), visibility(c)),
-                    // A type with a name of its own is an alias the type owns.
-                    Member::AssocType(t) => (DefKind::Alias, name_of(file, t), visibility(t)),
-                };
-                if let Some(found) = found {
-                    self.member(module, owner, kind, found, vis, entry.id);
-                }
+            if let Some(found) = found {
+                self.member(module, owner, kind, found, vis, entry.id);
             }
         }
     }
@@ -1299,6 +1306,10 @@ impl Collector<'_, '_> {
             let AstItem::ExtendItem(block) = item else {
                 continue;
             };
+            if block.trait_type().is_none() {
+                self.inherent_block(module, file, entry.id, &block, &entry.members);
+                continue;
+            }
             let listed = block.members().into_iter().flat_map(|l| l.members());
             let extend = self.conformance_block(module, file, entry.id, listed, &entry.members);
             self.map.derives.push(Derived {

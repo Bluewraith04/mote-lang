@@ -107,8 +107,13 @@ impl TypeScope<'_, '_> {
         let mut conventions = Vec::new();
         let mut params = Vec::new();
         let mut convention = Convention::Read;
+        let mut unsafety = 0;
         for element in written.syntax().children_with_tokens() {
             let what = match element.kind() {
+                SyntaxKind::KW_UNSAFE => {
+                    unsafety = callable::UNSAFE;
+                    continue;
+                }
                 SyntaxKind::KW_VAR => {
                     convention = Convention::Var;
                     continue;
@@ -141,7 +146,7 @@ impl TypeScope<'_, '_> {
             Some(ty) => self.lower(&ty),
             None => Ty::Null,
         };
-        Some((callable::shape(conventions), params, ret))
+        Some((callable::shape(conventions) | unsafety, params, ret))
     }
 
     /// `F: fn(A) -> R`, which is `F: Call<(A,), Output = R>`.

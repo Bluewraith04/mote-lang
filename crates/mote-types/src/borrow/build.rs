@@ -192,6 +192,12 @@ impl Builder<'_, '_> {
         }
     }
 
+    /// Whether `ty` is a thin pointer. It borrows nothing, but while one is
+    /// held it keeps what it was made from borrowed.
+    fn is_address(&self, ty: Ty) -> bool {
+        matches!(ty, Ty::Adt(def, _) if self.map.pointer(def).is_some())
+    }
+
     fn borrows(&self, ty: Ty) -> bool {
         is_borrow(self.cx, self.map, ty) || self.assumed.is_some_and(|at| mentions(ty, at))
     }
@@ -291,7 +297,7 @@ impl Builder<'_, '_> {
         let ty = self.body.expr(arg).ty;
         let at = self.body.expr(arg).span;
         let place = self.place_of(arg);
-        if self.borrows(ty) {
+        if self.borrows(ty) || self.is_address(ty) {
             out.extend_from_slice(held);
             if let Some((place, _)) = &place
                 && is_exclusive_borrow(self.cx, self.map, ty)
@@ -829,7 +835,8 @@ impl Builder<'_, '_> {
         receiver: Option<ExprId>,
         args: &[(u32, ExprId)],
     ) -> Sources {
-        let result = self.borrows(self.body.expr(id).ty);
+        let ty = self.body.expr(id).ty;
+        let result = self.borrows(ty) || self.is_address(ty);
         let mut lent = Vec::new();
         let mut named = None;
         let mut declared = Vec::new();

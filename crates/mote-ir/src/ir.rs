@@ -283,22 +283,154 @@ pub enum Intrinsic {
     SysWrite,
     /// `(code: i64) -> noreturn`: ends the process.
     SysExit,
+    /// `(from: ptr, to: ptr) -> i64`: the bytes from one address of an
+    /// allocation to another.
+    PtrDistance,
+    /// `(size: i64) -> ptr`: new zeroed pages, or the address 0.
+    PageMap,
+    /// `(at: ptr, size: i64)`: gives back what `PageMap` gave.
+    PageUnmap,
+    /// `(at: ptr, size: i64)`: frees the memory of pages and keeps the
+    /// addresses.
+    PageDecommit,
+    /// `(at: ptr, size: i64) -> i64`: makes decommitted pages usable; 0 when
+    /// there is no memory.
+    PageCommit,
+    /// `(at: ptr) -> i8`: one read of a byte that is neither removed nor
+    /// merged; `VolatileLoad16`, `32` and `64` read wider integers.
+    VolatileLoad8,
+    VolatileLoad16,
+    VolatileLoad32,
+    VolatileLoad64,
+    /// `(at: ptr, value: i8)`: one write of a byte that is neither removed
+    /// nor merged; the others write wider integers.
+    VolatileStore8,
+    VolatileStore16,
+    VolatileStore32,
+    VolatileStore64,
+    /// `(at: ptr, size: i64)`: the bytes hold nothing; only compile time code
+    /// tracks it.
+    MarkUninit,
+    /// `(at: ptr, align: i64) -> i64`: how far the address is past a multiple
+    /// of the power of two.
+    Misalignment,
 }
 
 impl Intrinsic {
-    pub const ALL: [Intrinsic; 2] = [Intrinsic::SysWrite, Intrinsic::SysExit];
+    pub const ALL: [Intrinsic; 17] = [
+        Intrinsic::SysWrite,
+        Intrinsic::SysExit,
+        Intrinsic::PtrDistance,
+        Intrinsic::PageMap,
+        Intrinsic::PageUnmap,
+        Intrinsic::PageDecommit,
+        Intrinsic::PageCommit,
+        Intrinsic::VolatileLoad8,
+        Intrinsic::VolatileLoad16,
+        Intrinsic::VolatileLoad32,
+        Intrinsic::VolatileLoad64,
+        Intrinsic::VolatileStore8,
+        Intrinsic::VolatileStore16,
+        Intrinsic::VolatileStore32,
+        Intrinsic::VolatileStore64,
+        Intrinsic::MarkUninit,
+        Intrinsic::Misalignment,
+    ];
 
     pub fn name(self) -> &'static str {
         match self {
             Intrinsic::SysWrite => "sys_write",
             Intrinsic::SysExit => "sys_exit",
+            Intrinsic::PtrDistance => "ptr_distance",
+            Intrinsic::PageMap => "page_map",
+            Intrinsic::PageUnmap => "page_unmap",
+            Intrinsic::PageDecommit => "page_decommit",
+            Intrinsic::PageCommit => "page_commit",
+            Intrinsic::VolatileLoad8 => "volatile_load8",
+            Intrinsic::VolatileLoad16 => "volatile_load16",
+            Intrinsic::VolatileLoad32 => "volatile_load32",
+            Intrinsic::VolatileLoad64 => "volatile_load64",
+            Intrinsic::VolatileStore8 => "volatile_store8",
+            Intrinsic::VolatileStore16 => "volatile_store16",
+            Intrinsic::VolatileStore32 => "volatile_store32",
+            Intrinsic::VolatileStore64 => "volatile_store64",
+            Intrinsic::MarkUninit => "mark_uninit",
+            Intrinsic::Misalignment => "misalignment",
+        }
+    }
+
+    /// The type a volatile access reads or writes, and whether it writes.
+    pub fn volatile(self) -> Option<(Type, bool)> {
+        match self {
+            Intrinsic::VolatileLoad8 => Some((Type::I8, false)),
+            Intrinsic::VolatileLoad16 => Some((Type::I16, false)),
+            Intrinsic::VolatileLoad32 => Some((Type::I32, false)),
+            Intrinsic::VolatileLoad64 => Some((Type::I64, false)),
+            Intrinsic::VolatileStore8 => Some((Type::I8, true)),
+            Intrinsic::VolatileStore16 => Some((Type::I16, true)),
+            Intrinsic::VolatileStore32 => Some((Type::I32, true)),
+            Intrinsic::VolatileStore64 => Some((Type::I64, true)),
+            _ => None,
         }
     }
 
     pub fn signature(self) -> Signature {
+        if let Some((ty, store)) = self.volatile() {
+            let (params, rets) = if store {
+                (vec![Type::Ptr, ty], Vec::new())
+            } else {
+                (vec![Type::Ptr], vec![ty])
+            };
+            return Signature {
+                params,
+                rets,
+                noreturn: false,
+                memory_ret: None,
+            };
+        }
         match self {
             Intrinsic::SysWrite => Signature {
                 params: vec![Type::I64, Type::I64, Type::Ptr],
+                rets: vec![Type::I64],
+                noreturn: false,
+                memory_ret: None,
+            },
+            Intrinsic::PageMap => Signature {
+                params: vec![Type::I64],
+                rets: vec![Type::Ptr],
+                noreturn: false,
+                memory_ret: None,
+            },
+            Intrinsic::PageUnmap | Intrinsic::PageDecommit | Intrinsic::MarkUninit => Signature {
+                params: vec![Type::Ptr, Type::I64],
+                rets: Vec::new(),
+                noreturn: false,
+                memory_ret: None,
+            },
+            Intrinsic::PageCommit => Signature {
+                params: vec![Type::Ptr, Type::I64],
+                rets: vec![Type::I64],
+                noreturn: false,
+                memory_ret: None,
+            },
+            Intrinsic::VolatileLoad8
+            | Intrinsic::VolatileLoad16
+            | Intrinsic::VolatileLoad32
+            | Intrinsic::VolatileLoad64
+            | Intrinsic::VolatileStore8
+            | Intrinsic::VolatileStore16
+            | Intrinsic::VolatileStore32
+            | Intrinsic::VolatileStore64 => {
+                mote_base::ice!("a volatile access has its own signature")
+            }
+            Intrinsic::Misalignment => Signature {
+                params: vec![Type::Ptr, Type::I64],
+                rets: vec![Type::I64],
+                noreturn: false,
+                memory_ret: None,
+            },
+            Intrinsic::PtrDistance => Signature {
+                params: vec![Type::Ptr, Type::Ptr],
                 rets: vec![Type::I64],
                 noreturn: false,
                 memory_ret: None,
@@ -437,6 +569,8 @@ pub enum FaultKind {
     ShiftOutOfRange,
     /// `!` on `null`.
     UnwrapNull,
+    /// The address 0 was cast to a pointer.
+    NullAddress,
     /// An index outside an array of this length; the operand is the index.
     IndexOutOfBounds(u32),
     /// `print` could not write to standard output.

@@ -118,7 +118,7 @@ impl Lowerer<'_, '_> {
             ExprKind::Cast(operand) => {
                 let from = self.ty_of(*operand);
                 let value = self.lower_expr(*operand)?;
-                self.cast(value, from, expr.ty)
+                self.cast(value, from, expr.ty, span)
             }
             ExprKind::Slice {
                 base,

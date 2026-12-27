@@ -1,5 +1,13 @@
 //! Fixed arrays, `[T; N]`.
 
+import pkg.mem.FromBytes
+import pkg.mem.IntoBytes
+import pkg.mem.TryFromBytes
+import pkg.mem.Unaligned
+import pkg.mem.UnsafeMutablePointer
+import pkg.mem.UnsafePointer
+import pkg.mem.slice_data
+
 struct Array<T: ?Copyable, const N: USize>
 
 /// The elements of an array, in order.
@@ -114,3 +122,21 @@ extend<T: Default, const N: USize> Array<T, N>: Default {
         [T.default(); N]
     }
 }
+
+extend<T, const N: USize> Array<T, N> {
+    pub fn as_ptr(self) -> UnsafePointer<T> {
+        slice_data(self[..])
+    }
+
+    pub fn as_mut_ptr(var self) -> UnsafeMutablePointer<T> {
+        // SAFETY: a `var` array may be written.
+        unsafe {
+            slice_data(self[..]) as UnsafeMutablePointer<T>
+        }
+    }
+}
+
+unsafe extend<T: FromBytes, const N: USize> Array<T, N>: FromBytes {}
+unsafe extend<T: IntoBytes, const N: USize> Array<T, N>: IntoBytes {}
+unsafe extend<T: TryFromBytes, const N: USize> Array<T, N>: TryFromBytes {}
+unsafe extend<T: Unaligned, const N: USize> Array<T, N>: Unaligned {}

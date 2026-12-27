@@ -6,7 +6,7 @@ use mote_db::Cx;
 use mote_syntax::ast::{self, AstNode, HasBody};
 
 use crate::constcode::{has_no_value, no_value};
-use crate::copy::{declared_move_only, is_move_only, refused_arguments};
+use crate::copy::{declared_move_only, declared_unsafe, is_move_only, refused_arguments};
 use crate::defs::{DefData, DefMap, Entity};
 use crate::generics::{default_at, generics_of, mentions};
 use crate::infer::{InferTable, VarKind};
@@ -290,6 +290,21 @@ fn members(cx: &Cx<'_>, map: &DefMap, block: &DefData, diags: &mut Vec<Diag>) {
     else {
         return;
     };
+    crate::markers::check_block(cx, map, block, &header, span, diags);
+    let needs = declared_unsafe(cx, header.trait_);
+    if needs != declared_unsafe(cx, block.def) {
+        diags.push(if needs {
+            error(
+                Code::E4203,
+                span,
+                format!("`{}` is an `unsafe trait`", trait_.name),
+                "A conformance to an `unsafe trait` is written `unsafe extend`.",
+                "write `unsafe` in front",
+            )
+        } else {
+            crate::report::misplaced_unsafe(span)
+        });
+    }
     let generics = generics_of(cx, block.def);
     for (at, param) in generics.params.iter().enumerate() {
         let used = header.args.as_slice().iter();
@@ -554,6 +569,8 @@ fn compare(
     let receivers = |sig: &FnSig| sig.receiver.map(|(convention, _)| convention);
     let problem = if mine.generics.params.len() - block_count != own {
         Some("the number of type parameters")
+    } else if expected.is_unsafe != found.is_unsafe {
+        Some("`unsafe`")
     } else if receivers(expected) != receivers(found) {
         Some("the receiver")
     } else if expected.params.len() != found.params.len() {

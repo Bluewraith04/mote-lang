@@ -17,6 +17,7 @@ mod optional;
 mod pat;
 mod reflect;
 mod slice;
+pub(crate) mod unsafety;
 
 use std::sync::Arc;
 
@@ -199,6 +200,8 @@ pub(crate) struct Checker<'a, 'db> {
     walking: bool,
     /// How many bindings name the place of a `MutRef`.
     aliased: usize,
+    /// For each `unsafe` block around, whether it holds an unsafe operation.
+    unsafe_blocks: Vec<bool>,
 }
 
 /// The body of a function and what it took to check it.
@@ -361,6 +364,7 @@ impl<'a, 'db> Checker<'a, 'db> {
             links: Vec::new(),
             walking: false,
             aliased: 0,
+            unsafe_blocks: Vec::new(),
             changed: Vec::new(),
             named: Vec::new(),
             stages: Vec::new(),
@@ -667,6 +671,7 @@ impl Checker<'_, '_> {
                 };
                 let prefix = match ty {
                     Ty::Closure(..) => "closure ",
+                    _ if callable.shape & callable::UNSAFE != 0 => "unsafe ",
                     _ => "",
                 };
                 format!("{prefix}fn({}){ret}", params.join(", "))
@@ -706,7 +711,7 @@ impl Checker<'_, '_> {
         if let Some(function) = self.closure_as_function(id, expected) {
             return function;
         }
-        if !self.table.unify(expected, found) {
+        if !self.safe_as_unsafe(found, expected) && !self.table.unify(expected, found) {
             self.mismatch(id, expected, found, code, message);
         }
         id

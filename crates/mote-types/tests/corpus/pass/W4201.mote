@@ -1,0 +1,9 @@
+/// Does nothing.
+///
+/// # Safety
+/// Any caller may call it.
+pub unsafe fn trusted() {}
+
+unsafe fn private() {}
+
+fn main() {}
