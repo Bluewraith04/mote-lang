@@ -1,0 +1,15 @@
+import std.mem.Layout
+import std.mem.alloc
+import std.rt.object.init
+import std.rt.object.retain
+
+fn main() {
+    // SAFETY: the block has room for a header, whose count is set to the most.
+    unsafe {
+        let block = alloc(Layout { size: 16, align: 8 })
+        init(block.address())
+        block.write<UInt32>(0, UInt32.MAX)
+        retain(block.address())
+    }
+    print("unreached")
+}

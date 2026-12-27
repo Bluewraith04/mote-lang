@@ -81,6 +81,7 @@ pub(crate) struct Settings<'c> {
     pub target: Target,
     pub profile: Profile,
     pub check_unsafe: bool,
+    pub std_internals: bool,
     pub levels: Vec<(String, Level)>,
     pub deny_warnings: bool,
     pub error_limit: Option<usize>,
@@ -201,6 +202,7 @@ fn load(root: &Path, s: &Settings<'_>) -> Result<Loaded, Rendered> {
                 target: s.target,
                 profile: s.profile,
                 check_unsafe: s.check_unsafe,
+                std_internals: s.std_internals,
             },
         );
         set_engine(w, mote_ir::interp::engine);
@@ -263,6 +265,7 @@ fn lowered_key(inputs: &[(String, Vec<u8>)], s: &Settings<'_>) -> mote_base::Fin
         .text(s.target.spec().triple)
         .text(s.profile.name())
         .text(&format!("{}", s.check_unsafe))
+        .text(&format!("{}", s.std_internals))
         .text(&format!("{}", s.deny_warnings))
         .text(&format!("{:?}", s.comptime_steps));
     for (name, level) in &s.levels {

@@ -36,6 +36,7 @@ pub(crate) fn settings<'c>(
             Opt::Size => Profile::Size,
         },
         check_unsafe: flags.check_unsafe,
+        std_internals: flags.std_internals,
         levels: flags.levels.clone(),
         deny_warnings: flags.deny_warnings,
         error_limit: flags.error_limit,

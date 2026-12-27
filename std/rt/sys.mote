@@ -52,6 +52,15 @@ pub(pkg) unsafe fn commit(at: UnsafeMutableRawPointer, size: USize) -> Bool {
     }
 }
 
+/// Adds `value` to the word at `at` in one step, and gives what it held.
+///
+/// # Safety
+/// `at` is a word of 4 bytes, aligned.
+pub(pkg) unsafe fn atomic_add32(at: UnsafeMutableRawPointer, value: UInt32) -> UInt32 {
+    // The compiler writes this body.
+    sys.contract_violated()
+}
+
 /// The milliseconds of a clock that never goes back; never 0.
 pub(pkg) fn milliseconds() -> UInt64 {
     // The compiler writes this body.

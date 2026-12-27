@@ -7,8 +7,8 @@ use std::collections::BTreeMap;
 
 use cranelift_codegen::ir::condcodes::{FloatCC, IntCC};
 use cranelift_codegen::ir::{
-    self, AbiParam, BlockArg, InstBuilder, MemFlagsData, Signature as ClifSignature, StackSlotData,
-    StackSlotKind, TrapCode, Value, types,
+    self, AbiParam, AtomicRmwOp, BlockArg, InstBuilder, MemFlagsData, Signature as ClifSignature,
+    StackSlotData, StackSlotKind, TrapCode, Value, types,
 };
 use cranelift_codegen::isa::{CallConv, TargetFrontendConfig};
 use cranelift_frontend::{FunctionBuilder, FunctionBuilderContext};
@@ -103,6 +103,7 @@ pub(crate) fn intrinsic_symbol(intrinsic: Intrinsic) -> &'static str {
         Intrinsic::PageCommit => "mote_page_commit",
         Intrinsic::HeapState => "mote_heap_state",
         Intrinsic::Clock => "mote_clock",
+        Intrinsic::AtomicAdd32 => mote_base::ice!("`atomic_add32` has no runtime function"),
         Intrinsic::PtrDistance => mote_base::ice!("`ptr_distance` has no runtime function"),
         _ => mote_base::ice!("a volatile access has no runtime function"),
     }
@@ -424,6 +425,16 @@ impl<M: Module> Translator<'_, '_, M> {
                 let mask = self.b.ins().iadd_imm_s(align, -1);
                 let past = self.b.ins().band(at, mask);
                 self.set(results[0], past);
+            }
+            Op::Call {
+                callee: Callee::Intrinsic(Intrinsic::AtomicAdd32),
+                args,
+            } => {
+                let (at, value) = (self.value(args[0]), self.value(args[1]));
+                let flags = MemFlagsData::new().with_notrap();
+                let ins = self.b.ins();
+                let old = ins.atomic_rmw(types::I32, flags, AtomicRmwOp::Add, at, value);
+                self.set(results[0], old);
             }
             Op::Call {
                 callee: Callee::Intrinsic(Intrinsic::PtrDistance),

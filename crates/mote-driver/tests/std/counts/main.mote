@@ -1,0 +1,163 @@
+import std.mem.Layout
+import std.mem.UnsafeMutableRawPointer
+import std.mem.alloc
+import std.mem.alloc_stats
+import std.mem.free
+import std.rt.object.IMMORTAL
+import std.rt.object.MAIN_OWNER
+import std.rt.object.Pending
+import std.rt.object.SHARED
+import std.rt.object.destroy
+import std.rt.object.init
+import std.rt.object.release
+import std.rt.object.retain
+import std.rt.object.share
+
+/// A header and the address of the object it refers to, or 0.
+const NODE: Layout = Layout { size: 24, align: 8 }
+const NEXT: Int = 16
+const DEEP: Int = 100000
+
+fn check(passed: Bool) {
+    if !passed {
+        print("wrong\n")
+        let none: Int? = null
+        let _ = none!
+    }
+}
+
+unsafe fn node(next: USize) -> USize {
+    // SAFETY: the block has room for the header and the address.
+    unsafe {
+        let block = alloc(NODE)
+        init(block.address())
+        block.write<USize>(NEXT, next)
+        block.address()
+    }
+}
+
+unsafe fn next_of(object: USize) -> USize {
+    // SAFETY: the object is a node.
+    unsafe {
+        (object as UnsafeMutableRawPointer).read<USize>(NEXT)
+    }
+}
+
+unsafe fn word(object: USize, at: Int) -> UInt64 {
+    // SAFETY: the object starts with a header.
+    unsafe {
+        (object as UnsafeMutableRawPointer).read<UInt64>(at)
+    }
+}
+
+/// The flags and owner of the first word, above the count of the owner.
+fn owned(flags: UInt32) -> UInt64 {
+    (((MAIN_OWNER << 2) | flags) as UInt64) << 32
+}
+
+fn children(_kind: USize, object: USize, var pending: Pending) {
+    // SAFETY: every object here is a node.
+    let next = unsafe { next_of(object) }
+    if next != 0 {
+        pending.push(next, 0)
+    }
+}
+
+fn drop_node(_kind: USize, object: USize, var pending: Pending) {
+    // SAFETY: the object is a node that no reference is left to.
+    unsafe {
+        let next = next_of(object)
+        if next != 0 && release(next) {
+            pending.push(next, 0)
+        }
+        free(object as UnsafeMutableRawPointer, NODE)
+    }
+}
+
+fn counts() {
+    // SAFETY: the node is used until its last reference is dropped.
+    unsafe {
+        let object = node(0)
+        check(word(object, 0) == (owned(0) | 1) && word(object, 8) == 0)
+        retain(object)
+        check(word(object, 0) == (owned(0) | 2))
+        check(!release(object))
+        check(release(object))
+        destroy(object, 0, drop_node)
+    }
+}
+
+fn shared_counts() {
+    // SAFETY: the node is used until its last reference is dropped.
+    unsafe {
+        let object = node(0)
+        retain(object)
+        share(object, 0, children)
+        check(word(object, 0) == owned(SHARED) && word(object, 8) == 2)
+        retain(object)
+        check(word(object, 8) == 3)
+        check(!release(object))
+        check(!release(object))
+        check(release(object))
+        destroy(object, 0, drop_node)
+    }
+}
+
+fn immortal() {
+    // SAFETY: the node is freed by hand, as nothing counts it.
+    unsafe {
+        let object = node(0)
+        (object as UnsafeMutableRawPointer).write<UInt32>(4, IMMORTAL)
+        let before = word(object, 0)
+        retain(object)
+        check(!release(object) && !release(object))
+        share(object, 0, children)
+        check(word(object, 0) == before)
+        free(object as UnsafeMutableRawPointer, NODE)
+    }
+}
+
+fn cycle() {
+    // SAFETY: the two nodes refer to each other and are freed by hand.
+    unsafe {
+        let first = node(0)
+        let second = node(first)
+        (first as UnsafeMutableRawPointer).write<USize>(NEXT, second)
+        share(first, 0, children)
+        check(word(first, 0) == owned(SHARED) && word(second, 0) == owned(SHARED))
+        check(word(first, 8) == 1 && word(second, 8) == 1)
+        free(first as UnsafeMutableRawPointer, NODE)
+        free(second as UnsafeMutableRawPointer, NODE)
+    }
+}
+
+fn deep() {
+    // SAFETY: each node holds the one reference to the node after it.
+    unsafe {
+        var head: USize = 0
+        var i = 0
+        while i < DEEP {
+            head = node(head)
+            i += 1
+        }
+        share(head, 0, children)
+        var at = head
+        while at != 0 {
+            check(word(at, 0) == owned(SHARED) && word(at, 8) == 1)
+            at = next_of(at)
+        }
+        check(release(head))
+        destroy(head, 0, drop_node)
+    }
+}
+
+fn main() {
+    counts()
+    shared_counts()
+    immortal()
+    cycle()
+    deep()
+    let stats = alloc_stats()
+    check(stats.live_blocks == 0)
+    print("counts ok\n")
+}

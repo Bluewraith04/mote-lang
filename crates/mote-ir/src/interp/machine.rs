@@ -438,7 +438,9 @@ impl Machine<'_, '_> {
                             continue;
                         }
                         crate::ir::Callee::Intrinsic(
-                            crate::ir::Intrinsic::HeapState | crate::ir::Intrinsic::Clock,
+                            crate::ir::Intrinsic::HeapState
+                            | crate::ir::Intrinsic::Clock
+                            | crate::ir::Intrinsic::AtomicAdd32,
                         ) => return Err(Stop::Outside("the heap of the running program")),
                         crate::ir::Callee::Intrinsic(crate::ir::Intrinsic::MarkUninit) => {
                             let [V::Ptr(at), V::Int(size)] = args[..] else {

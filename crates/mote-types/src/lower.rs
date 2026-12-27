@@ -610,8 +610,8 @@ impl TypeScope<'_, '_> {
                 Code::E1030,
                 span,
                 format!("`{name}` is private"),
-                "A private name is visible in its module and the modules below it.",
-                "make it `pub(pkg)` or `pub`",
+                "A private name is visible in its module and below, a `pub(pkg)` one in its package.",
+                "make it visible to this module, or use what is `pub`",
             )
             .note(format!(
                 "it is declared in `{}`",

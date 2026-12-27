@@ -431,6 +431,8 @@ pub struct CompileFlags {
     pub opt: Option<Opt>,
     /// Whether unsafe code is checked at every level.
     pub check_unsafe: bool,
+    /// Set by the tests of `std`; no flag does.
+    pub std_internals: bool,
     pub emit_ir: Option<IrLevel>,
     pub deny_warnings: bool,
     pub levels: Vec<(String, Level)>,
@@ -1011,6 +1013,7 @@ pub fn parse(args: &[String]) -> Result<Invocation, UsageError> {
         db_cache: !has("no-db-cache"),
         object_cache: !has("no-object-cache"),
         check_unsafe: has("check-unsafe"),
+        std_internals: false,
         output: value_of("output")
             .and_then(|g| g.value.clone())
             .map(PathBuf::from),

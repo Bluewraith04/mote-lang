@@ -45,7 +45,8 @@ impl Lowerer<'_, '_> {
             "slice_at",
             "mut_slice_at",
         ];
-        const SYS: [&str; 7] = [
+        const SYS: [&str; 8] = [
+            "atomic_add32",
             "page_map",
             "page_unmap",
             "page_decommit",
@@ -157,6 +158,10 @@ impl Lowerer<'_, '_> {
             }
             "page_size" => Some(self.page_size()),
             "milliseconds" => self.page_call(Intrinsic::Clock, Vec::new(), Some(Type::I64)),
+            "atomic_add32" => {
+                let args = vec![self.argument(0), self.argument(1)];
+                self.page_call(Intrinsic::AtomicAdd32, args, Some(Type::I32))
+            }
             "state" => self.page_call(Intrinsic::HeapState, Vec::new(), Some(Type::Ptr)),
             "interpreted" => {
                 let comptime = self.refs.is_some();

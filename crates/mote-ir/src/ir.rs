@@ -318,10 +318,13 @@ pub enum Intrinsic {
     HeapState,
     /// `() -> i64`: milliseconds of a clock that never goes back; never 0.
     Clock,
+    /// `(ptr, i32) -> i32`: adds to the word at an address in one step that no
+    /// thread interrupts, and gives what it held.
+    AtomicAdd32,
 }
 
 impl Intrinsic {
-    pub const ALL: [Intrinsic; 19] = [
+    pub const ALL: [Intrinsic; 20] = [
         Intrinsic::SysWrite,
         Intrinsic::SysExit,
         Intrinsic::PtrDistance,
@@ -341,6 +344,7 @@ impl Intrinsic {
         Intrinsic::Misalignment,
         Intrinsic::HeapState,
         Intrinsic::Clock,
+        Intrinsic::AtomicAdd32,
     ];
 
     pub fn name(self) -> &'static str {
@@ -364,6 +368,7 @@ impl Intrinsic {
             Intrinsic::Misalignment => "misalignment",
             Intrinsic::HeapState => "heap_state",
             Intrinsic::Clock => "clock",
+            Intrinsic::AtomicAdd32 => "atomic_add32",
         }
     }
 
@@ -434,6 +439,12 @@ impl Intrinsic {
             Intrinsic::HeapState => Signature {
                 params: Vec::new(),
                 rets: vec![Type::Ptr],
+                noreturn: false,
+                memory_ret: None,
+            },
+            Intrinsic::AtomicAdd32 => Signature {
+                params: vec![Type::Ptr, Type::I32],
+                rets: vec![Type::I32],
                 noreturn: false,
                 memory_ret: None,
             },

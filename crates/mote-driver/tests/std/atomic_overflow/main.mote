@@ -1,0 +1,17 @@
+import std.mem.Layout
+import std.mem.alloc
+import std.rt.object.SHARED
+import std.rt.object.init
+import std.rt.object.retain
+
+fn main() {
+    // SAFETY: the block has room for a header, made shared with the most count.
+    unsafe {
+        let block = alloc(Layout { size: 16, align: 8 })
+        init(block.address())
+        block.write<UInt32>(4, SHARED)
+        block.write<UInt32>(8, 2147483647)
+        retain(block.address())
+    }
+    print("unreached")
+}

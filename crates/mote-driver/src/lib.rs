@@ -25,7 +25,17 @@ pub use crate::args::UsageError;
 /// `args` are the arguments after the program name. Diagnostics and
 /// records go to `out` and `err` as the flags choose.
 pub fn run(args: &[String], out: &mut dyn Write, err: &mut dyn Write) -> u8 {
-    let invocation = match parse(args) {
+    run_as(args, out, err, false)
+}
+
+/// `run` for a package that may use what `std` declares `pub(pkg)`, as the
+/// tests of `std` do.
+pub fn run_with_std_internals(args: &[String], out: &mut dyn Write, err: &mut dyn Write) -> u8 {
+    run_as(args, out, err, true)
+}
+
+fn run_as(args: &[String], out: &mut dyn Write, err: &mut dyn Write, std_internals: bool) -> u8 {
+    let mut invocation = match parse(args) {
         Ok(invocation) => invocation,
         Err(error) => {
             let _ = err.write_all(error.render(RenderOptions::default()).as_bytes());
@@ -36,6 +46,11 @@ pub fn run(args: &[String], out: &mut dyn Write, err: &mut dyn Write) -> u8 {
             return USAGE;
         }
     };
+    if let Command::Check(flags) | Command::Build(flags) | Command::Run(flags) =
+        &mut invocation.command
+    {
+        flags.std_internals = std_internals;
+    }
     let mut output = Output::new(invocation.global, out, err);
     match invocation.command {
         Command::Help(topic) => match args::help(topic.as_deref()) {
