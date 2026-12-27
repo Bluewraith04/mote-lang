@@ -10,6 +10,14 @@ publish = false
 [workspace.lints.rust]
 unsafe_code = "deny"
 
+# Line tables keep file and line numbers in backtraces and link far less.
+[profile.dev]
+debug = "line-tables-only"
+
+# Dependencies carry no debug info.
+[profile.dev.package."*"]
+debug = false
+
 # The parser tests run thousands of parses.
 [profile.dev.package.mote-syntax]
 opt-level = 2
