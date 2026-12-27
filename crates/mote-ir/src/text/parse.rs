@@ -837,6 +837,11 @@ impl Parser {
                 }
             }
             "call" => self.call(c)?,
+            "own" | "disown" => Op::Own {
+                cell: c.u32()?,
+                owned: name == "own",
+            },
+            "drop_value" => self.drop_value(c)?,
             "br" => Op::Br(self.edge(c)?),
             "cond_br" => {
                 let cond = self.value(c)?;
@@ -928,6 +933,24 @@ impl Parser {
         let args = self.values_until(c, ')')?;
         let callee = Callee::Indirect(Self::signature(c)?);
         Ok(Op::Call { callee, args })
+    }
+
+    fn drop_value(&self, c: &mut Cursor<'_>) -> Res<Op> {
+        let Op::Call {
+            callee: Callee::Direct(glue),
+            args,
+        } = self.call(c)?
+        else {
+            return Err("a function name expected".to_string());
+        };
+        let &[ptr] = args.as_slice() else {
+            return Err("one value to drop expected".to_string());
+        };
+        let mut cells = Vec::new();
+        while c.eat_word("if") {
+            cells.push(c.u32()?);
+        }
+        Ok(Op::DropValue { ptr, glue, cells })
     }
 
     fn call(&self, c: &mut Cursor<'_>) -> Res<Op> {

@@ -348,3 +348,53 @@ b0():
         Rule::Level,
     );
 }
+
+#[test]
+fn a_value_that_is_neither_moved_nor_dropped_is_an_ownership_error() {
+    rejects(
+        "
+func @f(i64) -> () level=L0 ptr=64 {
+b0(%0: i64):
+  own 0
+  %2: i1 = icmp eq %0, %0
+  cond_br %2, b1(), b2()
+b1():
+  disown 0
+  br b2()
+b2():
+  ret
+}
+",
+        Rule::Ownership,
+    );
+}
+
+#[test]
+fn a_value_given_over_a_held_one_is_an_ownership_error() {
+    rejects(
+        "
+func @f() -> () level=L0 ptr=64 {
+b0():
+  own 0
+  own 0
+  disown 0
+  ret
+}
+",
+        Rule::Ownership,
+    );
+}
+
+#[test]
+fn an_ownership_cell_after_level_l0_is_a_level_error() {
+    rejects(
+        "
+func @f() -> () level=L1 ptr=64 {
+b0():
+  own 0
+  ret
+}
+",
+        Rule::Level,
+    );
+}

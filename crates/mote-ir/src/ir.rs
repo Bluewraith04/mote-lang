@@ -715,6 +715,19 @@ pub enum Op {
         callee: Callee,
         args: Vec<ValueId>,
     },
+    /// The ownership cell, a local or a part of one, is given a value or has
+    /// given it away. Level L0 only.
+    Own {
+        cell: u32,
+        owned: bool,
+    },
+    /// Runs `glue` on the value at `ptr`. At level L0 it runs only if every
+    /// one of `cells` holds its value; later levels have no cells.
+    DropValue {
+        ptr: ValueId,
+        glue: CalleeRef,
+        cells: Vec<u32>,
+    },
     Br(Edge),
     CondBr {
         cond: ValueId,
@@ -761,7 +774,8 @@ impl Op {
         match self {
             Op::Iconst(_) | Op::Fconst(_) | Op::Null | Op::Slot(_) => {}
             Op::GlobalAddr(_) | Op::FuncAddr(_) => {}
-            Op::Unreachable => {}
+            Op::Unreachable | Op::Own { .. } => {}
+            Op::DropValue { ptr, .. } => f(ptr),
             Op::Unary(_, a) | Op::Cast(_, a) | Op::TagOf(a) => f(a),
             Op::Binary(_, a, b) | Op::Overflow(_, a, b) | Op::ICmp(_, a, b) | Op::FCmp(_, a, b) => {
                 f(a);

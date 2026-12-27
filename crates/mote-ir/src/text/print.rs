@@ -296,6 +296,22 @@ impl Printer<'_> {
                     rets_text(sig),
                 ),
             },
+            Op::Own { cell, owned } => {
+                format!("{} {cell}", if *owned { "own" } else { "disown" })
+            }
+            Op::DropValue { ptr, glue, cells } => {
+                let mut text = format!(
+                    "drop_value @{}({}) : ({}) -> {}",
+                    glue.name,
+                    v(ptr),
+                    types_text(&glue.sig.params),
+                    rets_text(&glue.sig),
+                );
+                for cell in cells {
+                    let _ = write!(text, " if {cell}");
+                }
+                text
+            }
             Op::Br(edge) => format!("br {}", self.edge(edge)),
             Op::CondBr { cond, then, other } => {
                 format!(

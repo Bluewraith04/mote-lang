@@ -458,6 +458,15 @@ impl State<'_> {
                 }
                 out.inst(self.f, Op::Call { callee, args }, new_results);
             }
+            // The machine drops a value by calling its glue.
+            Op::DropValue { ptr, mut glue, .. } => {
+                glue.sig = self.flat_sig(&glue.sig);
+                let call = Op::Call {
+                    callee: Callee::Direct(glue),
+                    args: vec![ptr],
+                };
+                out.inst(self.f, call, results);
+            }
             Op::FuncAddr(mut target) => {
                 target.sig = self.flat_sig(&target.sig);
                 out.inst(self.f, Op::FuncAddr(target), results);

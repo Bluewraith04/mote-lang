@@ -498,40 +498,11 @@ impl Machine<'_, '_> {
                             continue;
                         }
                     };
-                    let target = match self.functions.get(&name) {
-                        Some(known) => Target::Function(Arc::clone(known)),
-                        None => self.loader.load(&name).ok_or(Stop::Reported)?,
-                    };
-                    match target {
-                        Target::Function(next) => {
-                            self.functions
-                                .entry(name)
-                                .or_insert_with(|| Arc::clone(&next));
-                            self.enter(next, args)?;
-                        }
-                        Target::Operation {
-                            op,
-                            size,
-                            aggregate,
-                        } => {
-                            let pointer = u64::from(function.pointer_bits / 8);
-                            let element = Element {
-                                size,
-                                aggregate,
-                                pointer,
-                            };
-                            let value = self.memory.operate(op, &args, element)?;
-                            self.give(&function, id.index(), value);
-                        }
-                        Target::Value(value, ty) => {
-                            let value = self.loader.make(&value, ty, &mut self.memory);
-                            if self.memory.over {
-                                return Err(Stop::Memory);
-                            }
-                            let value = value.ok_or(Stop::Reported)?;
-                            self.give(&function, id.index(), Some(value));
-                        }
-                    }
+                    self.call(&function, id.index(), name, args)?;
+                }
+                Op::DropValue { ptr, glue, .. } => {
+                    let args = vec![frame.get(*ptr).clone()];
+                    self.call(&function, id.index(), glue.name.clone(), args)?;
                 }
                 Op::Ret(values) => {
                     let value = values.first().map(|&v| frame.get(v).clone());
@@ -583,6 +554,51 @@ impl Machine<'_, '_> {
                 _ => self.step(&function, id.index())?,
             }
         }
+    }
+
+    /// Runs what `name` stands for, for the instruction `inst` of `function`.
+    fn call(
+        &mut self,
+        function: &Function,
+        inst: usize,
+        name: String,
+        args: Vec<V>,
+    ) -> Result<(), Stop> {
+        let target = match self.functions.get(&name) {
+            Some(known) => Target::Function(Arc::clone(known)),
+            None => self.loader.load(&name).ok_or(Stop::Reported)?,
+        };
+        match target {
+            Target::Function(next) => {
+                self.functions
+                    .entry(name)
+                    .or_insert_with(|| Arc::clone(&next));
+                self.enter(next, args)?;
+            }
+            Target::Operation {
+                op,
+                size,
+                aggregate,
+            } => {
+                let pointer = u64::from(function.pointer_bits / 8);
+                let element = Element {
+                    size,
+                    aggregate,
+                    pointer,
+                };
+                let value = self.memory.operate(op, &args, element)?;
+                self.give(function, inst, value);
+            }
+            Target::Value(value, ty) => {
+                let value = self.loader.make(&value, ty, &mut self.memory);
+                if self.memory.over {
+                    return Err(Stop::Memory);
+                }
+                let value = value.ok_or(Stop::Reported)?;
+                self.give(function, inst, Some(value));
+            }
+        }
+        Ok(())
     }
 
     /// Sets the result of an instruction of the top frame.
@@ -842,6 +858,8 @@ impl Machine<'_, '_> {
             | Op::Ret(_)
             | Op::Fault { .. }
             | Op::Unreachable => mote_base::ice!("a transfer of control run as a step"),
+            Op::DropValue { .. } => mote_base::ice!("a drop run as a step"),
+            Op::Own { .. } => mote_base::ice!("an ownership marker after level L0"),
         };
         if let (Some(result), Some(value)) = (result, value) {
             frame.values[result.index()] = value;

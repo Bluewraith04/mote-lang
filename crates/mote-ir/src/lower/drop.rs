@@ -13,7 +13,7 @@ use mote_types::ty::IntTy;
 use mote_types::{DefMap, Ty, TyList, adt_instance, item_signature, normalize_concrete, resolve};
 
 use super::{Lowered, Lowerer, Ref, Storage, Val, concrete, instance_name};
-use crate::ir::{BinOp, BlockId, Callee, CalleeRef, IntPred, Op, Type, ValueId};
+use crate::ir::{BinOp, BlockId, CalleeRef, IntPred, Op, Type, ValueId};
 use crate::mono::Instance;
 
 /// The fields that lead to a part of a value.
@@ -25,7 +25,7 @@ enum Cleanup {
     Local(LocalId),
     /// A part of a matched value that no binding took, and the flag that says
     /// whether it is there.
-    Part(ValueId, Ty, Option<ValueId>),
+    Part(ValueId, Ty, Option<u32>),
     /// The `close` call of a `with` binding.
     Close(ExprId),
 }
@@ -45,8 +45,12 @@ pub(crate) struct Drops {
     facts: Ownership,
     scopes: Vec<Vec<Cleanup>>,
     temps: Vec<Temp>,
-    /// Whether a local, or the part of it at a path, still has its value.
-    flags: FxHashMap<(LocalId, Path), ValueId>,
+    /// The ownership cell of a local, or of the part of it at a path.
+    cells: FxHashMap<(LocalId, Path), u32>,
+    /// How many ownership cells the body has.
+    made_cells: u32,
+    /// The cells that have to hold their value for what drops now.
+    guards: Vec<u32>,
     /// The parts that are moved somewhere, of each local.
     parts: FxHashMap<LocalId, Vec<Path>>,
     /// Which alternative of an `|` pattern matched.
@@ -222,10 +226,11 @@ impl Lowerer<'_, '_> {
             }
             match cleanup {
                 Cleanup::Local(local) => self.drop_local(local),
-                Cleanup::Part(address, ty, flag) => {
-                    let done = flag.map(|flag| self.only_if(flag, Type::I8, 0, IntPred::Ne));
-                    self.drop_at(Some(address), ty, None, &[]);
-                    self.join(done);
+                Cleanup::Part(address, ty, cell) => {
+                    self.guarded(cell, |this| this.drop_at(Some(address), ty, None, &[]));
+                    if let Some(cell) = cell {
+                        self.mark_cell(cell, false);
+                    }
                 }
                 Cleanup::Close(call) => {
                     // A call of a `close` that returns cannot diverge.
@@ -344,45 +349,60 @@ impl Lowerer<'_, '_> {
         drops.temps.iter().rev().find(|t| t.expr == id)?.slot
     }
 
-    fn flag(&mut self, local: LocalId, path: &[u32]) -> Option<ValueId> {
-        self.drops
-            .as_ref()?
-            .flags
-            .get(&(local, path.to_vec()))
-            .copied()
+    fn cell(&self, local: LocalId, path: &[u32]) -> Option<u32> {
+        let cells = &self.drops.as_ref()?.cells;
+        cells.get(&(local, path.to_vec())).copied()
     }
 
-    fn store_flag(&mut self, slot: ValueId, set: bool) {
-        let value = self.b.iconst(Type::I8, u128::from(set));
-        self.b.emit(
-            Op::Store {
-                value,
-                ptr: slot,
-                align: 1,
-            },
-            &[],
-            None,
-        );
+    fn new_cell(&mut self) -> u32 {
+        let Some(drops) = &mut self.drops else {
+            mote_base::ice!("a cell in a body that drops nothing");
+        };
+        drops.made_cells += 1;
+        drops.made_cells - 1
     }
 
-    /// Sets the flags of the part at `path` and of the parts inside it.
-    pub(super) fn set_flag(&mut self, local: LocalId, path: &[u32], set: bool) {
+    fn mark_cell(&mut self, cell: u32, owned: bool) {
+        self.b.emit(Op::Own { cell, owned }, &[], None);
+    }
+
+    /// Runs `drop` for what it drops only where `cell` holds its value.
+    fn guarded(&mut self, cell: Option<u32>, drop: impl FnOnce(&mut Self)) {
+        let before = self.drops.as_ref().map_or(0, |d| d.guards.len());
+        if let Some(drops) = &mut self.drops {
+            drops.guards.extend(cell);
+        }
+        drop(self);
+        if let Some(drops) = &mut self.drops {
+            drops.guards.truncate(before);
+        }
+    }
+
+    /// The cells of a local whose path `wanted` accepts, in the order of
+    /// their paths.
+    fn mark_cells(&mut self, local: LocalId, owned: bool, wanted: impl Fn(&[u32]) -> bool) {
         let Some(drops) = &self.drops else {
             return;
         };
         #[allow(clippy::disallowed_methods)] // sorted below
-        let mut found: Vec<(Path, ValueId)> = drops
-            .flags
+        let mut found: Vec<(Path, u32)> = drops
+            .cells
             .iter()
-            .filter(|((l, p), _)| {
-                *l == local && (if set { p.starts_with(path) } else { p == path })
-            })
-            .map(|((_, p), &slot)| (p.clone(), slot))
+            .filter(|((l, p), _)| *l == local && wanted(p))
+            .map(|((_, p), &cell)| (p.clone(), cell))
             .collect();
         found.sort_unstable();
-        for (_, slot) in found {
-            self.store_flag(slot, set);
+        for (_, cell) in found {
+            self.mark_cell(cell, owned);
         }
+    }
+
+    /// Gives the part at `path` and the parts inside it their value, or says
+    /// that the part at `path` has gone.
+    pub(super) fn set_flag(&mut self, local: LocalId, path: &[u32], set: bool) {
+        self.mark_cells(local, set, |p| {
+            if set { p.starts_with(path) } else { p == path }
+        });
     }
 
     /// Gives a local that now has its value, or none yet, to the innermost
@@ -398,11 +418,11 @@ impl Lowerer<'_, '_> {
         let mut paths = vec![Path::new()];
         paths.extend(drops.parts.get(&local).into_iter().flatten().cloned());
         for path in paths {
-            let known = self.flag(local, &path);
-            let slot = known.unwrap_or_else(|| self.new_slot(Ty::Bool));
-            self.store_flag(slot, has_value);
+            let known = self.cell(local, &path);
+            let cell = known.unwrap_or_else(|| self.new_cell());
+            self.mark_cell(cell, has_value);
             if let Some(drops) = &mut self.drops {
-                drops.flags.insert((local, path), slot);
+                drops.cells.insert((local, path), cell);
             }
         }
         if let Some(scope) = self.drops.as_mut().and_then(|d| d.scopes.last_mut()) {
@@ -423,7 +443,7 @@ impl Lowerer<'_, '_> {
         self.drop_at(address, ty, Some(local), &[]);
     }
 
-    /// Drops the value of type `ty` at `address`. `local` says whose flags
+    /// Drops the value of type `ty` at `address`. `local` says whose cells
     /// guard it, and `skip` which parts it no longer has.
     pub(super) fn drop_at(
         &mut self,
@@ -435,8 +455,23 @@ impl Lowerer<'_, '_> {
         self.drop_part(address, ty, local, &mut Vec::new(), skip);
     }
 
-    /// [`Self::drop_at`] of the part of an owner at `path`.
+    /// [`Self::drop_at`] of the part of an owner at `path`. The owner no
+    /// longer has that part, or any inside it.
     pub(super) fn drop_part(
+        &mut self,
+        address: Option<ValueId>,
+        ty: Ty,
+        local: Option<LocalId>,
+        path: &mut Path,
+        skip: &[Path],
+    ) {
+        self.drop_walk(address, ty, local, path, skip);
+        if let Some(local) = local {
+            self.mark_cells(local, false, |p| p.starts_with(path));
+        }
+    }
+
+    fn drop_walk(
         &mut self,
         address: Option<ValueId>,
         ty: Ty,
@@ -447,11 +482,11 @@ impl Lowerer<'_, '_> {
         if !needs_drop(self.cx, &self.map, ty) || skip.contains(path) {
             return;
         }
-        let guard = local.and_then(|local| self.flag(local, path));
-        let done = guard.map(|slot| self.only_if(slot, Type::I8, 0, IntPred::Ne));
-        self.call_drop(address, ty);
-        self.drop_held(address, ty, local, path, skip);
-        self.join(done);
+        let cell = local.and_then(|local| self.cell(local, path));
+        self.guarded(cell, |this| {
+            this.call_drop(address, ty);
+            this.drop_held(address, ty, local, path, skip);
+        });
     }
 
     /// Goes on only where the number in `slot` compares to `value` as `pred`
@@ -498,19 +533,18 @@ impl Lowerer<'_, '_> {
         let name = instance_name(self.cx, &map, method, args);
         self.refer(name.clone(), Ref::Function((method, args)));
         let address = address.unwrap_or_else(|| self.b.emit1(Op::Null, Type::Ptr, None));
-        let callee = Callee::Direct(CalleeRef {
+        let glue = CalleeRef {
             name,
-            sig: ir_sig.clone(),
+            sig: ir_sig,
             suspends: false,
-        });
-        self.b.emit(
-            Op::Call {
-                callee,
-                args: vec![address],
-            },
-            &ir_sig.rets,
-            None,
-        );
+        };
+        let cells = self.drops.as_ref().map(|d| d.guards.clone());
+        let op = Op::DropValue {
+            ptr: address,
+            glue,
+            cells: cells.unwrap_or_default(),
+        };
+        self.b.emit(op, &[], None);
     }
 
     fn drop_held(
@@ -543,7 +577,7 @@ impl Lowerer<'_, '_> {
             for (field, &inner) in types.first().into_iter().flatten().enumerate() {
                 let at = self.part_address(address, ty, 0, field as u32);
                 path.push(field as u32);
-                mote_base::stack_guard(|| self.drop_part(at, inner, local, path, skip));
+                mote_base::stack_guard(|| self.drop_walk(at, inner, local, path, skip));
                 path.pop();
             }
             return;
@@ -878,21 +912,21 @@ impl Lowerer<'_, '_> {
 
     fn keep(&mut self, address: Option<ValueId>, ty: Ty, when: &[(ValueId, usize)]) {
         let address = address.unwrap_or_else(|| self.b.emit1(Op::Null, Type::Ptr, None));
-        let flag = (!when.is_empty()).then(|| {
-            let flag = self.new_slot(Ty::Bool);
-            self.store_flag(flag, false);
+        let cell = (!when.is_empty()).then(|| {
+            let cell = self.new_cell();
+            self.mark_cell(cell, false);
             let ends: Vec<BlockId> = when
                 .iter()
                 .map(|&(chosen, index)| self.only_if(chosen, Type::I32, index as u128, IntPred::Eq))
                 .collect();
-            self.store_flag(flag, true);
+            self.mark_cell(cell, true);
             for &done in ends.iter().rev() {
                 self.join(Some(done));
             }
-            flag
+            cell
         });
         if let Some(scope) = self.drops.as_mut().and_then(|d| d.scopes.last_mut()) {
-            scope.push(Cleanup::Part(address, ty, flag));
+            scope.push(Cleanup::Part(address, ty, cell));
         }
     }
 

@@ -548,9 +548,11 @@ impl<M: Module> Translator<'_, '_, M> {
             | Op::Insert { .. }
             | Op::VariantMake { .. }
             | Op::TagOf(_)
-            | Op::VariantField { .. } => {
+            | Op::VariantField { .. }
+            | Op::Own { .. }
+            | Op::DropValue { .. } => {
                 ice!(
-                    "an aggregate operation reaches the code generator in `{}`",
+                    "an operation of an earlier level reaches the code generator in `{}`",
                     self.f.name
                 )
             }
