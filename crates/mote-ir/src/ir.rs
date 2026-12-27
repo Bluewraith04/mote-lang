@@ -591,6 +591,7 @@ pub enum FaultKind {
     UnwrapNull,
     /// The address 0 was cast to a pointer.
     NullAddress,
+    Misaligned,
     /// An index outside an array of this length; the operand is the index.
     IndexOutOfBounds(u32),
     /// `print` could not write to standard output.

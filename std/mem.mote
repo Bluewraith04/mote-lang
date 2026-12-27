@@ -23,11 +23,14 @@ import pkg.list.index_fault
 import pkg.ops.Drop
 import pkg.ops.Index
 import pkg.ops.IndexMut
+import pkg.rt.alloc.checked
 import pkg.rt.alloc.counts
 import pkg.rt.alloc.hand_back
+import pkg.rt.alloc.heap_fault
 import pkg.rt.alloc.interpreted
 import pkg.rt.alloc.last_zeroed
 import pkg.rt.alloc.obtain
+import pkg.rt.alloc.within
 import pkg.rt.sys.map
 import pkg.rt.sys.unmap
 import pkg.sys
@@ -122,6 +125,19 @@ unsafe fn offset(at: UnsafeRawPointer, bytes: Int) -> UnsafeRawPointer {
 unsafe fn distance_bytes(from: UnsafeRawPointer, to: UnsafeRawPointer) -> Int {
     // The compiler writes this body.
     sys.contract_violated()
+}
+
+/// `offset` for a pointer of the program, which checked mode keeps in its
+/// block.
+unsafe fn inside(at: UnsafeRawPointer, bytes: Int) -> UnsafeRawPointer {
+    // SAFETY: the caller states the range.
+    unsafe {
+        let result = offset(at, bytes)
+        if checked() && !within(at.address(), result.address()) {
+            heap_fault("fault: pointer arithmetic out of its allocation\n")
+        }
+        result
+    }
 }
 
 /// Whether `a` is at a lower address than `b`.
@@ -587,7 +603,7 @@ pub unsafe fn free(block: UnsafeMutableRawPointer, layout: Layout) {
         if interpreted() {
             unmap(block, layout.size)
         } else {
-            hand_back(block.address())
+            hand_back(block.address(), layout.size, layout.align)
         }
     }
 }
@@ -720,7 +736,7 @@ extend<T: ?Copyable> UnsafePointer<T> {
     pub unsafe fn add(self, n: Int) -> UnsafePointer<T> {
         // SAFETY: the caller states the range.
         unsafe {
-            typed<T>(offset(self.raw(), n * (size<T>() as Int))) as UnsafePointer<T>
+            typed<T>(inside(self.raw(), n * (size<T>() as Int))) as UnsafePointer<T>
         }
     }
 
@@ -875,7 +891,7 @@ extend<T: ?Copyable> UnsafeMutablePointer<T> {
     pub unsafe fn add(self, n: Int) -> UnsafeMutablePointer<T> {
         // SAFETY: the caller states the range.
         unsafe {
-            typed<T>(offset(self as UnsafeRawPointer, n * (size<T>() as Int)))
+            typed<T>(inside(self as UnsafeRawPointer, n * (size<T>() as Int)))
         }
     }
 
@@ -1010,7 +1026,7 @@ extend UnsafeRawPointer {
     pub unsafe fn add(self, bytes: Int) -> UnsafeRawPointer {
         // SAFETY: the caller states the range.
         unsafe {
-            offset(self, bytes)
+            inside(self, bytes)
         }
     }
 }
@@ -1065,7 +1081,7 @@ extend UnsafeMutableRawPointer {
     pub unsafe fn add(self, bytes: Int) -> UnsafeMutableRawPointer {
         // SAFETY: the permission to write is that of `self`.
         unsafe {
-            offset(self as UnsafeRawPointer, bytes) as UnsafeMutableRawPointer
+            inside(self as UnsafeRawPointer, bytes) as UnsafeMutableRawPointer
         }
     }
 
@@ -1180,6 +1196,9 @@ extend<T> UnsafeBufferPointer<T> {
     /// # Safety
     /// The buffer is valid and `at` is inside it.
     pub unsafe fn get_unchecked(self, at: Int) -> T {
+        if checked() {
+            check_index(at, self.count)
+        }
         // SAFETY: the caller states the index.
         unsafe {
             self.start.add(at).read()
@@ -1263,6 +1282,9 @@ extend<T> UnsafeMutableBufferPointer<T> {
     /// # Safety
     /// The buffer is valid and `at` is inside it.
     pub unsafe fn get_unchecked(self, at: Int) -> T {
+        if checked() {
+            check_index(at, self.count)
+        }
         // SAFETY: the caller states the index.
         unsafe {
             self.start.add(at).read()
@@ -1545,11 +1567,18 @@ unsafe fn volatile_store64(at: UnsafeMutableRawPointer, value: UInt64) {
     sys.contract_violated()
 }
 
+/// Faults in a checked program when `at` is not aligned for a `T`.
+unsafe fn check_aligned<T: ?Copyable>(at: UnsafeRawPointer) {
+    // The compiler writes this body.
+    sys.contract_violated()
+}
+
 /// A volatile read of a `T`, in one access when its size is that of an integer.
 unsafe fn volatile_read<T: ?Copyable>(at: UnsafeRawPointer) -> T {
     let width = size<T>()
     // SAFETY: the caller states a `T` is at `at`; each read is of its size.
     unsafe {
+        check_aligned<T>(at)
         if width == 1 {
             transmute<UInt8, T>(volatile_load8(at))
         } else if width == 2 {
@@ -1576,6 +1605,7 @@ unsafe fn volatile_write<T: ?Copyable>(at: UnsafeMutableRawPointer, move value: 
     let width = size<T>()
     // SAFETY: the caller states a `T` fits at `at`; each write is of its size.
     unsafe {
+        check_aligned<T>(at as UnsafeRawPointer)
         if width == 1 {
             volatile_store8(at, transmute<T, UInt8>(value))
         } else if width == 2 {

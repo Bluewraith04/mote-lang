@@ -1,6 +1,6 @@
-//! The function a program starts at when `main` returns a `Result`: it calls
-//! `main` and gives what it returned to the function of `std` that reports an
-//! error.
+//! The function a program starts at when something follows `main`: it gives
+//! what `main` returned to the function of `std` that reports an error, and
+//! reports the blocks a checked program did not free.
 
 use mote_base::{Span, Target};
 use mote_db::Cx;
@@ -13,13 +13,13 @@ use crate::ir::{Callee, CalleeRef, Function, Op, ValueId};
 /// The name of the function.
 pub const START: &str = "pkg.main|start";
 
-/// The function that calls `main` and then `finish`, at level L0; `None` when
-/// either has no signature.
+/// The function that calls `main`, then `finish` with what it gave, then
+/// `report`, at level L0; `None` when one has no signature.
 pub fn lower_start(
     cx: &Cx<'_>,
     main: DefId,
-    finish: DefId,
-    error: Ty,
+    finish: Option<(DefId, Ty)>,
+    report: Option<DefId>,
     target: Target,
 ) -> Option<Function> {
     let map = def_map(cx, ());
@@ -33,7 +33,12 @@ pub fn lower_start(
     let span = lowerer.body.typed.expr(lowerer.body.typed.root).span;
     let loc = lowerer.loc(span);
     let mut passed: Vec<ValueId> = Vec::new();
-    for (def, args) in [(main, TyList::EMPTY), (finish, TyList::new(&[error]))] {
+    let finish = finish.map(|(def, error)| (def, TyList::new(&[error])));
+    let report = report.map(|def| (def, TyList::EMPTY));
+    for (def, args) in [Some((main, TyList::EMPTY)), finish, report]
+        .into_iter()
+        .flatten()
+    {
         let signature = item_signature(cx, def);
         let SigKind::Fn(sig) = &signature.kind else {
             return None;

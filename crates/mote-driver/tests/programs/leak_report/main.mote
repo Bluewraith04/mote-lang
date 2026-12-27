@@ -1,0 +1,12 @@
+import std.mem.Layout
+import std.mem.alloc
+
+fn main() {
+    let layout = Layout { size: 24, align: 8 }
+    // SAFETY: the blocks are kept to check the report.
+    unsafe {
+        let _ = alloc(layout)
+        let _ = alloc(layout)
+    }
+    print("done")
+}

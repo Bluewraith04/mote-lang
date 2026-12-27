@@ -1,0 +1,14 @@
+import std.mem.Layout
+import std.mem.alloc
+import std.mem.free
+
+fn main() {
+    let layout = Layout { size: 16, align: 8 }
+    // SAFETY: a pointer past the block to check the fault.
+    unsafe {
+        let block = alloc(layout)
+        let _ = block.add(100)
+        free(block, layout)
+    }
+    print("unreached")
+}

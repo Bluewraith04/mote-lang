@@ -5,6 +5,8 @@
 //! its first span to the header; a huge block has a segment of its own. One
 //! thread uses the heap.
 
+import pkg.fmt.Formatter
+import pkg.fmt.stderr
 import pkg.mem.UnsafeMutablePointer
 import pkg.mem.UnsafeMutableRawPointer
 import pkg.mem.UnsafePointer
@@ -37,6 +39,33 @@ const ZEROED: USize = 5
 
 /// One list of spans with room for each size bucket.
 const BINS: USize = 8
+
+// The words of the heap that checked unsafe mode uses.
+/// The blocks and bytes of the heap that the program does not hold.
+const HELD_BLOCKS: USize = 6
+
+const HELD_BYTES: USize = 7
+
+/// The blocks given back that are not reused yet, and the next of them.
+const RING: USize = 48
+
+const RING_AT: USize = 49
+
+/// The bytes the program asked for and holds.
+const ASKED: USize = 50
+
+/// How many blocks given back wait before reuse.
+const QUARANTINE: USize = 1024
+
+/// The bytes before a checked block that hold its size and state, and after it
+/// that hold the guard.
+const PAD: USize = 16
+
+const GUARD: USize = 16
+const GUARD_BYTE: UInt8 = 202
+const FREED_BYTE: UInt8 = 221
+const LIVE: UInt64 = 0x5AFEB10C5AFEB10C
+const FREED: UInt64 = 0x7EEDB10C7EEDB10C
 
 // The words of a segment header.
 const KIND: USize = 0
@@ -93,6 +122,12 @@ const PERIOD: USize = 256
 
 /// Whether the code runs at compile time, where each block is its own pages.
 pub(pkg) fn interpreted() -> Bool {
+    // The compiler writes this body.
+    sys.contract_violated()
+}
+
+/// Whether the build checks unsafe code.
+pub(pkg) fn checked() -> Bool {
     // The compiler writes this body.
     sys.contract_violated()
 }
@@ -480,8 +515,8 @@ pub(pkg) unsafe fn usable_size(block: USize) -> USize {
     }
 }
 
-/// A block of `size` bytes, not 0, aligned to `align`, or 0 without memory.
-pub(pkg) unsafe fn obtain(size: USize, align: USize) -> USize {
+/// A block of the heap, or 0 without memory.
+unsafe fn raw_obtain(size: USize, align: USize) -> USize {
     // SAFETY: the sizes are checked against the kinds of block.
     unsafe {
         tick()
@@ -509,8 +544,8 @@ pub(pkg) unsafe fn last_zeroed() -> Bool {
     }
 }
 
-/// Gives back a block that `obtain` gave.
-pub(pkg) unsafe fn hand_back(block: USize) {
+/// Gives back a block that `raw_obtain` gave.
+unsafe fn raw_return(block: USize) {
     let segment = segment_of(block)
     // SAFETY: the caller states a live block, whose segment has its header.
     unsafe {
@@ -587,13 +622,204 @@ unsafe fn purge(segment: USize, now: UInt64) {
     }
 }
 
-/// The blocks and bytes in use, and the bytes mapped.
+/// Writes what went wrong with a block and ends the program.
+pub(pkg) fn heap_fault(message: StrSlice) -> Never {
+    var out = stderr()
+    let _ = out.write(message)
+    sys.reported_fault()
+}
+
+fn padding(align: USize) -> USize {
+    if align > PAD {
+        align
+    } else {
+        PAD
+    }
+}
+
+unsafe fn get_byte(at: USize) -> UInt8 {
+    // SAFETY: the caller states the byte.
+    unsafe {
+        (at as UnsafePointer<UInt8>).read()
+    }
+}
+
+unsafe fn put_byte(at: USize, value: UInt8) {
+    // SAFETY: the caller states the byte.
+    unsafe {
+        (at as UnsafeMutablePointer<UInt8>).initialize(value)
+    }
+}
+
+/// A block of `size` bytes, not 0, aligned to `align`, or 0 without memory.
+/// In checked mode its size and state are before it and a guard is after it.
+pub(pkg) unsafe fn obtain(size: USize, align: USize) -> USize {
+    // SAFETY: the padding and guard are inside the larger block.
+    unsafe {
+        if !checked() {
+            return raw_obtain(size, align)
+        }
+        let pad = padding(align)
+        if size > USize.MAX - pad - GUARD {
+            return null_block()
+        }
+        let raw = raw_obtain(size + pad + GUARD, pad)
+        if raw == 0 {
+            return null_block()
+        }
+        let block = raw + pad
+        put_bits(block - PAD, size as UInt64)
+        put_bits(block - WORD, LIVE ^ align as UInt64)
+        var i: USize = 0
+        while i < GUARD {
+            put_byte(block + size + i, GUARD_BYTE)
+            i += 1
+        }
+        put(heap(ASKED), get(heap(ASKED)) + size)
+        block
+    }
+}
+
+/// Gives back the block that `obtain` gave for `size` and `align`. In checked
+/// mode a block of another layout or one given back faults.
+pub(pkg) unsafe fn hand_back(block: USize, size: USize, align: USize) {
+    // SAFETY: the caller states the block; checked mode reads what is before it.
+    unsafe {
+        if !checked() {
+            raw_return(block)
+            return
+        }
+        let state = get_bits(block - WORD)
+        if state == FREED ^ align as UInt64 {
+            heap_fault("fault: double free\n")
+        }
+        if state != LIVE ^ align as UInt64 || get_bits(block - PAD) != size as UInt64 {
+            heap_fault("fault: invalid free\n")
+        }
+        var i: USize = 0
+        while i < GUARD {
+            if get_byte(block + size + i) != GUARD_BYTE {
+                heap_fault("fault: invalid free: heap corruption after the block\n")
+            }
+            i += 1
+        }
+        put_bits(block - WORD, FREED ^ align as UInt64)
+        put(heap(ASKED), get(heap(ASKED)) - size)
+        var at: USize = 0
+        while at < size {
+            put_byte(block + at, FREED_BYTE)
+            at += 1
+        }
+        quarantine(block - padding(align))
+    }
+}
+
+/// Keeps `raw` from reuse until many more blocks are given back. A block of its
+/// own pages is unmapped at once.
+unsafe fn quarantine(raw: USize) {
+    // SAFETY: the ring holds blocks of the heap or 0.
+    unsafe {
+        if usable_size(raw) > LARGE {
+            raw_return(raw)
+            return
+        }
+        var ring = get(heap(RING))
+        if ring == 0 {
+            ring = raw_obtain(QUARANTINE * WORD, UNIT)
+            if ring == 0 {
+                raw_return(raw)
+                return
+            }
+            var i: USize = 0
+            while i < QUARANTINE {
+                put(word(ring, i), 0)
+                i += 1
+            }
+            put(heap(RING), ring)
+            hold(ring)
+        }
+        let at = get(heap(RING_AT))
+        let oldest = get(word(ring, at))
+        put(word(ring, at), raw)
+        put(heap(RING_AT), (at + 1) % QUARANTINE)
+        hold(raw)
+        if oldest != 0 {
+            put(heap(HELD_BLOCKS), get(heap(HELD_BLOCKS)) - 1)
+            put(heap(HELD_BYTES), get(heap(HELD_BYTES)) - usable_size(oldest))
+            raw_return(oldest)
+        }
+    }
+}
+
+/// Counts a block as one the program does not hold.
+unsafe fn hold(raw: USize) {
+    // SAFETY: the caller states a live block of the heap.
+    unsafe {
+        put(heap(HELD_BLOCKS), get(heap(HELD_BLOCKS)) + 1)
+        put(heap(HELD_BYTES), get(heap(HELD_BYTES)) + usable_size(raw))
+    }
+}
+
+/// Whether `result` is inside the block that `base` is inside, or one past its
+/// end. Only small blocks are known.
+pub(pkg) fn within(base: USize, result: USize) -> Bool {
+    if interpreted() {
+        return true
+    }
+    // SAFETY: only the headers of listed segments are read.
+    unsafe {
+        var segment = get(heap(FIRST_SEGMENT))
+        while segment != 0 && segment != segment_of(base) {
+            segment = get(word(segment, NEXT))
+        }
+        if segment == 0 {
+            return true
+        }
+        let index = (base - segment) / SPAN
+        if index == 0 || get_bits(word(segment, USED)) & bit(index) == 0 {
+            return true
+        }
+        let size = get(word(descriptor(segment, index), BLOCK))
+        if size == 0 || size > SMALL {
+            return true
+        }
+        let start = base - base % SPAN
+        let block = base - (base - start) % size
+        result >= block && result <= block + size
+    }
+}
+
+/// The blocks and bytes the program holds, and the bytes mapped. In checked
+/// mode the bytes are those it asked for.
 pub(pkg) fn counts() -> (USize, USize, USize) {
     if interpreted() {
         return (0, 0, 0)
     }
     // SAFETY: the words are of the heap.
     unsafe {
-        (get(heap(LIVE_BLOCKS)), get(heap(LIVE_BYTES)), get(heap(MAPPED_BYTES)))
+        let blocks = get(heap(LIVE_BLOCKS)) - get(heap(HELD_BLOCKS))
+        let bytes = if checked() { get(heap(ASKED)) } else { get(heap(LIVE_BYTES)) }
+        (blocks, bytes, get(heap(MAPPED_BYTES)))
     }
+}
+
+fn write_number(var out: Formatter, number: USize) {
+    if number >= 10 {
+        write_number(var out, number / 10)
+    }
+    let _ = out.write_char((48 + (number % 10) as UInt8) as Char)
+}
+
+/// Says on standard error what the program ends without freeing.
+pub(pkg) fn report_leaks() {
+    let (blocks, bytes, _) = counts()
+    if blocks == 0 {
+        return
+    }
+    var out = stderr()
+    let _ = out.write("leak: ")
+    write_number(var out, blocks)
+    let _ = out.write(" raw blocks, ")
+    write_number(var out, bytes)
+    let _ = out.write(" bytes\n")
 }

@@ -10,6 +10,7 @@ use mote_ir::queries::{IrOfInstance, OwnedIr, ir_of_instance, owned_ir};
 use mote_ir::{Function, Module};
 use mote_legalize::{LegalizedIr, legalized_ir};
 
+use mote_types::config::{BuildConfig, Profile, set_build_config};
 use mote_types::{PackageSources, def_map, set_package};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -37,6 +38,12 @@ impl Package {
                 },
             );
             mote_types::comptime::set_engine(writer, mote_ir::interp::engine);
+            // Built for speed, so that nothing of `std` is added to check it.
+            let config = BuildConfig {
+                profile: Profile::Speed,
+                ..BuildConfig::default()
+            };
+            set_build_config(writer, config);
         });
         Package { db }
     }

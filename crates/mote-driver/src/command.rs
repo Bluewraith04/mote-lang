@@ -35,6 +35,7 @@ pub(crate) fn settings<'c>(
             Opt::Speed => Profile::Speed,
             Opt::Size => Profile::Size,
         },
+        check_unsafe: flags.check_unsafe,
         levels: flags.levels.clone(),
         deny_warnings: flags.deny_warnings,
         error_limit: flags.error_limit,

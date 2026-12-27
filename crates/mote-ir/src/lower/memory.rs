@@ -1,19 +1,21 @@
 //! The bodies of the functions of `std.mem` that the compiler writes.
 
 use mote_base::{Code, Diag, Span};
+use mote_types::config::build_config;
 use mote_types::markers::Marker;
 use mote_types::sig::Convention;
 use mote_types::ty::{DefId, IntTy};
 use mote_types::{Ty, TyList, adt_instance, holds, item_signature};
 
 use super::{Diverged, Lowerer, Val};
-use crate::ir::{BinOp, Callee, CastOp, IntPred, Intrinsic, Op, Tag, Type, ValueId};
+use crate::ir::{BinOp, Callee, CastOp, FaultKind, IntPred, Intrinsic, Op, Tag, Type, ValueId};
 
 impl Lowerer<'_, '_> {
     /// Writes the body being lowered, if it is one of the functions of pointers
     /// and raw memory.
     pub(super) fn memory_body(&mut self, declared: &[(Convention, Ty)]) -> bool {
-        const MEM: [&str; 28] = [
+        const MEM: [&str; 29] = [
+            "check_aligned",
             "misalignment",
             "forget_bytes",
             "place",
@@ -52,7 +54,7 @@ impl Lowerer<'_, '_> {
             "milliseconds",
             "is_null",
         ];
-        const ALLOC: [&str; 2] = ["state", "interpreted"];
+        const ALLOC: [&str; 3] = ["state", "interpreted", "checked"];
         let written = Some(self.body_instance.0);
         let modules = [
             ("mem", &MEM[..]),
@@ -90,6 +92,11 @@ impl Lowerer<'_, '_> {
                     let aligned = *name == "store";
                     self.store_at(at, type_argument(0), value, aligned);
                 }
+                None
+            }
+            "check_aligned" => {
+                let at = self.argument(0);
+                self.check_alignment(at, type_argument(0));
                 None
             }
             // A `var` parameter is the address of the caller's value.
@@ -154,6 +161,10 @@ impl Lowerer<'_, '_> {
             "interpreted" => {
                 let comptime = self.refs.is_some();
                 Some(self.b.iconst(Type::I8, u128::from(comptime)))
+            }
+            "checked" => {
+                let checked = self.checks_unsafe();
+                Some(self.b.iconst(Type::I8, u128::from(checked)))
             }
             "is_null" => {
                 let at = self.argument(0);
@@ -499,6 +510,28 @@ impl Lowerer<'_, '_> {
         self.b.emit1(Op::Binary(op, a, b), Type::I8, None)
     }
 
+    /// Whether the code being written checks unsafe accesses while it runs.
+    fn checks_unsafe(&self) -> bool {
+        self.refs.is_none() && build_config(self.cx).checks_unsafe()
+    }
+
+    /// Faults in a checked program when `at` is not aligned for `ty`.
+    fn check_alignment(&mut self, at: ValueId, ty: Ty) {
+        let align = self.types.layout(ty).align;
+        if align <= 1 || !self.checks_unsafe() {
+            return;
+        }
+        let width = Type::I64;
+        let args = vec![at, self.b.iconst(width, u128::from(align))];
+        let Some(past) = self.page_call(Intrinsic::Misalignment, args, Some(width)) else {
+            return;
+        };
+        let zero = self.b.iconst(width, 0);
+        let off = self.b.icmp(IntPred::Ne, past, zero);
+        let loc = self.loc(self.body.typed.expr(self.body.typed.root).span);
+        self.fault_if(off, FaultKind::Misaligned, loc, &[]);
+    }
+
     /// The bytes of a page on the target.
     pub(super) fn page_size(&mut self) -> ValueId {
         let ty = self.address_type();
@@ -578,6 +611,9 @@ impl Lowerer<'_, '_> {
 
     fn load_at(&mut self, at: ValueId, ty: Ty, aligned: bool) -> Val {
         let value_type = self.value_type(ty)?;
+        if aligned {
+            self.check_alignment(at, ty);
+        }
         if aligned || matches!(value_type, Type::Agg(_)) {
             return self.load_from(at, ty);
         }
@@ -586,6 +622,9 @@ impl Lowerer<'_, '_> {
     }
 
     fn store_at(&mut self, at: ValueId, ty: Ty, value: ValueId, aligned: bool) {
+        if aligned {
+            self.check_alignment(at, ty);
+        }
         if aligned || matches!(self.b.ty(value), Type::Agg(_)) {
             self.store_to(at, ty, value);
         } else {

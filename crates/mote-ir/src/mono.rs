@@ -8,7 +8,7 @@ use mote_db::{Cx, query};
 use mote_types::body::{Callee, ExprKind, TypedBody};
 use mote_types::callable;
 use mote_types::comptime::compile_op;
-use mote_types::entry::{MainForm, main_form, main_function};
+use mote_types::entry::{MainForm, leak_report, main_form, main_function};
 use mote_types::sig::declaration_site;
 use mote_types::ty::DefKind;
 use mote_types::{DefId, DefMap, Ty, TyList, def_map, generics_of, instance_body, type_name};
@@ -158,6 +158,11 @@ query! {
             && let MainForm::Reports { finish, error } = main_form(cx, main)
         {
             roots.push((finish, TyList::new(&[error])));
+        }
+        if main_function(&map).is_some()
+            && let Some(report) = leak_report(cx)
+        {
+            roots.push((report, TyList::EMPTY));
         }
         let mut seen: FxHashSet<Instance> = roots.iter().copied().collect();
         let mut found = roots.clone();

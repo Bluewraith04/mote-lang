@@ -29,6 +29,15 @@ impl Profile {
 pub struct BuildConfig {
     pub target: Target,
     pub profile: Profile,
+    /// Unsafe code is checked in a release profile too.
+    pub check_unsafe: bool,
+}
+
+impl BuildConfig {
+    /// Whether unsafe code is checked while the program runs.
+    pub fn checks_unsafe(self) -> bool {
+        self.check_unsafe || self.profile == Profile::Debug
+    }
 }
 
 impl Default for BuildConfig {
@@ -36,6 +45,7 @@ impl Default for BuildConfig {
         BuildConfig {
             target: Target::X86_64LinuxGnu,
             profile: Profile::Debug,
+            check_unsafe: false,
         }
     }
 }
@@ -44,6 +54,7 @@ impl StableHash for BuildConfig {
     fn stable_hash(&self, hasher: &mut StableHasher) {
         self.target.stable_hash(hasher);
         hasher.write_u8(self.profile as u8);
+        hasher.write_u8(u8::from(self.check_unsafe));
     }
 }
 
