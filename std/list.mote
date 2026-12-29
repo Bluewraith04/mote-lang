@@ -931,7 +931,7 @@ extend<T: ?Copyable> List<T> {
         var rest = length
         while rest > 1 {
             rest /= 2
-            depth += 2
+            depth += 1
         }
         self.quick_sort(0, length, depth, var cmp)
     }
@@ -952,8 +952,20 @@ extend<T: ?Copyable> List<T> {
                 self.heap_sort(from, to, var cmp)
                 return
             }
-            depth -= 1
-            let pivot = self.partition(from, to, var cmp)
+            let (pivot, moved) = self.partition(from, to, var cmp)
+            let shorter = if pivot - from < to - pivot { pivot - from } else { to - pivot - 1 }
+            if shorter < (to - from) / 8 {
+                // A lopsided split: move elements about so that the next
+                // choice of pivot sees other ones.
+                depth -= 1
+                self.scatter(from, pivot)
+                self.scatter(pivot + 1, to)
+            } else if !moved &&
+                self.nearly_sort(from, pivot, var cmp) &&
+                self.nearly_sort(pivot + 1, to, var cmp)
+            {
+                return
+            }
             // The shorter side recurses, so the stack stays shallow.
             if pivot - from < to - pivot {
                 self.quick_sort(from, pivot, depth, var cmp)
@@ -964,6 +976,34 @@ extend<T: ?Copyable> List<T> {
             }
         }
         self.insertion_sort(from, to, var cmp)
+    }
+
+    /// Sorts `from..to` if few exchanges do it, and says whether they did.
+    fn nearly_sort<F: var fn(T, T) -> Ordering>(var self, from: Int, to: Int, var cmp: F) -> Bool {
+        var left = 8
+        var i = from + 1
+        while i < to {
+            var j = i
+            while j > from && is_less(cmp(self[j], self[j - 1])) {
+                if left == 0 {
+                    return false
+                }
+                left -= 1
+                self.exchange(j, j - 1)
+                j -= 1
+            }
+            i += 1
+        }
+        true
+    }
+
+    /// Exchanges the ends of `from..to` with elements from inside it.
+    fn scatter(var self, from: Int, to: Int) {
+        if to - from > SHORT_RUN {
+            let quarter = (to - from) / 4
+            self.exchange(from, from + quarter)
+            self.exchange(to - 1, to - quarter)
+        }
     }
 
     /// Orders the elements at three indexes.
@@ -980,8 +1020,12 @@ extend<T: ?Copyable> List<T> {
     }
 
     /// Puts a middling element of `from..to` where all before it are not more
-    /// and all after it not less, and gives its index.
-    fn partition<F: var fn(T, T) -> Ordering>(var self, from: Int, to: Int, var cmp: F) -> Int {
+    /// and all after it not less. Gives its index, and whether the split had to
+    /// exchange elements.
+    fn partition<F: var fn(T, T) -> Ordering>(var self, from: Int, to: Int, var cmp: F) -> (
+        Int,
+        Bool,
+    ) {
         let mid = from + (to - from) / 2
         let last = to - 1
         if to - from > 128 {
@@ -996,6 +1040,7 @@ extend<T: ?Copyable> List<T> {
         self.exchange(from, mid)
         var i = from + 1
         var j = last
+        var moved = false
         loop {
             while i <= j && is_less(cmp(self[i], self[from])) {
                 i += 1
@@ -1007,11 +1052,12 @@ extend<T: ?Copyable> List<T> {
                 break
             }
             self.exchange(i, j)
+            moved = true
             i += 1
             j -= 1
         }
         self.exchange(from, j)
-        j
+        (j, moved)
     }
 
     /// Moves the element `root` of the heap at `from` down to its place.

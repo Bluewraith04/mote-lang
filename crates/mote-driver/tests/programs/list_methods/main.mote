@@ -190,6 +190,20 @@ fn input(shape: Int, count: Int) -> List<Int> {
                 count - i
             } else if shape == 3 {
                 7
+            } else if shape == 4 {
+                if i % 97 == 5 {
+                    0
+                } else {
+                    i
+                }
+            } else if shape == 5 {
+                i % 33
+            } else if shape == 6 {
+                if i < count / 2 {
+                    i
+                } else {
+                    count - i
+                }
             } else {
                 seed % 4
             },
@@ -225,7 +239,7 @@ fn sorting(longest: Int) {
     var count = 0
     while count <= longest {
         var shape = 0
-        while shape < 5 {
+        while shape < 8 {
             let start = input(shape, count)
             var a = start
             a.sort()
@@ -268,7 +282,7 @@ fn main() {
     room()
     looking()
     traits()
-    sorting(1023)
+    sorting(4095)
     check(SORTED == 12345)
     check(alloc_stats().live_blocks == before)
     println("methods ok")
