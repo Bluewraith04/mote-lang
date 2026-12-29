@@ -102,6 +102,28 @@ fn moved() {
     check(inner.id == 2)
 }
 
+/// A box is let go after the statement that uses it last.
+fn last_use() {
+    let a = Box.new(1)
+    let b = a
+    check(b.is_unique())
+    var c = Box.new(2)
+    let d = c
+    var i = 0
+    while i < 3 {
+        check(!d.is_unique() && mem.get(c) == 2)
+        i += 1
+    }
+    check(d.is_unique())
+    let items: [Box<Int>; 1] = [Box.new(5)]
+    let view = items[..]
+    let other = Box.new(9)
+    check(view[0].is_unique() && other.is_unique())
+    check(mem.get(view[0]) == 5)
+    var last = Box.new(6)
+    last = Box.new(7)
+}
+
 fn pair<T>(value: T) -> (T, T) {
     (value, value)
 }
@@ -120,6 +142,7 @@ fn main() {
     chains()
     taken()
     moved()
+    last_use()
     generics()
     check(alloc_stats().live_blocks == before)
     println("boxes ok")

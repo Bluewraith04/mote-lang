@@ -4,7 +4,7 @@
 mod build;
 mod flow;
 
-use mote_base::{Code, Diag, FxHashSet, Span};
+use mote_base::{Code, Diag, FxHashMap, FxHashSet, Span};
 use mote_db::{Cx, Participant, query};
 
 use crate::body::{ExprId, LocalId, PatId, TypedBody};
@@ -22,6 +22,9 @@ pub struct Ownership {
     pub copies: FxHashSet<ExprId>,
     /// The patterns whose bindings take the matched value.
     pub taking: FxHashSet<PatId>,
+    /// For each block, the locals it declares that nothing uses or borrows
+    /// after a statement of it, with the number of that statement.
+    pub released: FxHashMap<ExprId, Vec<(usize, LocalId)>>,
     /// The locals that name a value owned elsewhere.
     pub borrowed: FxHashSet<LocalId>,
 }

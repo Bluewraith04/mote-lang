@@ -130,7 +130,7 @@ impl Lowerer<'_, '_> {
                 let place = self.lower_place(id)?;
                 Ok(self.read_place(&place))
             }
-            ExprKind::Block { stmts, tail } => self.block(stmts, *tail),
+            ExprKind::Block { stmts, tail } => self.block(id, stmts, *tail),
             ExprKind::If {
                 conditions,
                 then,
@@ -816,10 +816,10 @@ impl Lowerer<'_, '_> {
 
     // Control flow ----------------------------------------------------------
 
-    fn block(&mut self, stmts: &[Stmt], tail: Option<ExprId>) -> Lowered {
+    fn block(&mut self, id: ExprId, stmts: &[Stmt], tail: Option<ExprId>) -> Lowered {
         let mark = self.mark();
         self.open_scope();
-        let result = self.statements(stmts, tail);
+        let result = self.statements(id, stmts, tail);
         if result.is_ok() {
             self.close_scope();
         }
@@ -828,8 +828,8 @@ impl Lowerer<'_, '_> {
         result
     }
 
-    fn statements(&mut self, stmts: &[Stmt], tail: Option<ExprId>) -> Lowered {
-        for stmt in stmts {
+    fn statements(&mut self, id: ExprId, stmts: &[Stmt], tail: Option<ExprId>) -> Lowered {
+        for (at, stmt) in stmts.iter().enumerate() {
             let mark = self.mark();
             match stmt {
                 Stmt::Expr(expr) => {
@@ -843,6 +843,7 @@ impl Lowerer<'_, '_> {
             }
             self.drop_temps(mark.temps);
             self.end_temps(mark.temps);
+            self.release(id, at);
         }
         let Some(tail) = tail else {
             return Ok(None);

@@ -5,7 +5,7 @@ use mote_base::{FxHashMap, FxHashSet, intern};
 use mote_db::Cx;
 use mote_types::body::{ExprId, ExprKind, LocalId, PatId, PatKind, TypedBody, WithBinding};
 use mote_types::borrow::Ownership;
-use mote_types::copy::{implements_drop, is_box, is_move_only, needs_drop};
+use mote_types::copy::{implements_drop, is_box, is_move_only, needs_drop, observable_drop};
 use mote_types::lang::Lang;
 use mote_types::sig::SigKind;
 use mote_types::traits::{Predicate, implementation};
@@ -449,6 +449,25 @@ impl Lowerer<'_, '_> {
         }
         if let Some(scope) = self.drops.as_mut().and_then(|d| d.scopes.last_mut()) {
             scope.push(Cleanup::Local(local));
+        }
+    }
+
+    /// Drops what statement `at` of the block `id` used last, where no program
+    /// can tell when it is dropped.
+    pub(super) fn release(&mut self, id: ExprId, at: usize) {
+        let Some(drops) = &self.drops else {
+            return;
+        };
+        let found = drops.facts.released.get(&id).into_iter().flatten();
+        let due: Vec<LocalId> = found.filter(|r| r.0 == at).map(|r| r.1).collect();
+        for local in due.into_iter().rev() {
+            let ty = self.body.typed.local(local).ty;
+            if self.b.current().is_some()
+                && self.cell(local, &[]).is_some()
+                && !observable_drop(self.cx, &self.map, ty)
+            {
+                self.drop_local(local);
+            }
         }
     }
 

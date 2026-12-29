@@ -2,7 +2,7 @@
 //! walk of the tree can tell is reported here: conflicts within a call or a
 //! construct, and moves of what cannot be moved.
 
-use mote_base::{Code, Diag, FxHashSet, Span};
+use mote_base::{Code, Diag, FxHashMap, FxHashSet, Span};
 use mote_db::Cx;
 
 use super::{Block, Escape, Event, How, Loan, LoanKind, Ownership, Place, Step, stores_borrow};
@@ -119,6 +119,10 @@ struct Builder<'a, 'db> {
     changed: FxHashSet<LocalId>,
     /// The locals that the closure being walked changes.
     written: FxHashSet<LocalId>,
+    /// The locals used so far, in the order the walk met them.
+    used: Vec<LocalId>,
+    /// The locals that something borrows beyond the statement that does.
+    pinned: FxHashSet<LocalId>,
     ownership: Ownership,
     reported: FxHashSet<(Code, Span)>,
     diags: &'a mut Vec<Diag>,
@@ -138,6 +142,15 @@ impl Builder<'_, '_> {
     // The graph.
 
     fn emit(&mut self, event: Event) {
+        match &event {
+            Event::Use { place, .. } | Event::Init { place, .. } => self.used.push(place.root),
+            Event::Needed(local) => self.used.push(*local),
+            Event::Hold { loans, .. } | Event::Leaves { loans, .. } => {
+                let roots = loans.iter().map(|&loan| self.loans[loan].place.root);
+                self.pinned.extend(roots);
+            }
+            Event::Declare(_) | Event::End { .. } => {}
+        }
         self.graph[self.at].events.push(event);
     }
 
@@ -719,6 +732,16 @@ impl Builder<'_, '_> {
             let at = self.body.pat(pat).span;
             slice = self.borrow_of(place.clone(), within, false, at);
         }
+        if matches!(binding, Binding::Borrowed | Binding::Matched)
+            && let Some((place, _)) = place
+        {
+            self.pinned.insert(place.root);
+        }
+        if !referred.is_empty()
+            && let Some((place, _)) = place
+        {
+            self.pinned.insert(place.root);
+        }
         for local in bound {
             let declared = self.body.local(local);
             if in_place && declared.mutable {
@@ -1219,10 +1242,10 @@ impl Builder<'_, '_> {
             ExprKind::Closure { index } => self.closure(id, *index),
             ExprKind::Block { stmts, tail } => {
                 self.open();
-                for stmt in stmts {
-                    self.statement(stmt);
-                }
+                let last = self.statements(stmts);
+                let used = self.used.len();
                 let sources = tail.map_or_else(Vec::new, |tail| self.expr(tail, mode));
+                self.released_after(id, &last, used);
                 if id == body.root && self.returns_borrow {
                     let at = tail.map_or(expr.span, |tail| body.expr(tail).span);
                     self.leaves(Escape::Returned, &sources, at);
@@ -1491,6 +1514,39 @@ impl Builder<'_, '_> {
         self.hold(root, &sources, part);
     }
 
+    /// Walks the statements of a block and gives, for each local they declare,
+    /// the last of them that uses it.
+    fn statements(&mut self, stmts: &[Stmt]) -> FxHashMap<LocalId, usize> {
+        let mut last = FxHashMap::default();
+        for (at, stmt) in stmts.iter().enumerate() {
+            let used = self.used.len();
+            let declared = self.scopes.last().map_or(0, Vec::len);
+            self.statement(stmt);
+            let new = self.scopes.last().map(|scope| &scope[declared..]);
+            last.extend(new.into_iter().flatten().map(|&local| (local, at)));
+            for local in &self.used[used..] {
+                if let Some(found) = last.get_mut(local) {
+                    *found = at;
+                }
+            }
+        }
+        last
+    }
+
+    /// Records the locals of the block `id` that its tail, which used what
+    /// follows `used`, does not use.
+    fn released_after(&mut self, id: ExprId, last: &FxHashMap<LocalId, usize>, used: usize) {
+        let tail: FxHashSet<LocalId> = self.used[used..].iter().copied().collect();
+        let scope = self.scopes.last().into_iter().flatten();
+        let released: Vec<(usize, LocalId)> = scope
+            .filter(|local| !tail.contains(local))
+            .filter_map(|&local| Some((*last.get(&local)?, local)))
+            .collect();
+        if !released.is_empty() {
+            self.ownership.released.insert(id, released);
+        }
+    }
+
     fn statement(&mut self, stmt: &Stmt) {
         match stmt {
             Stmt::Expr(expr) => {
@@ -1673,6 +1729,8 @@ pub(super) fn build(
         in_place: Vec::new(),
         changed: FxHashSet::default(),
         written: FxHashSet::default(),
+        used: Vec::new(),
+        pinned: FxHashSet::default(),
         ownership: Ownership::default(),
         reported: FxHashSet::default(),
         diags,
@@ -1719,6 +1777,11 @@ pub(super) fn build(
     }
     builder.types();
     builder.unused_var_borrows();
+    let pinned = &builder.pinned;
+    #[allow(clippy::disallowed_methods)] // each list is filtered alone
+    for released in builder.ownership.released.values_mut() {
+        released.retain(|(_, local)| !pinned.contains(local));
+    }
     let mut graphs = builder.done;
     graphs.push(builder.graph);
     Built {
