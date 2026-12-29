@@ -89,6 +89,8 @@ pub(crate) struct Lowerer<'a, 'cx> {
     strings: FxHashMap<Arc<str>, u32>,
     /// What the body drops, if it drops anything.
     drops: Option<Box<drop::Drops>>,
+    /// Whether the glue being written adds references and drops nothing.
+    retaining: bool,
     /// A default value is being lowered, in the body of the callee.
     in_default: bool,
     /// A construct that cannot be lowered was reported.
@@ -153,6 +155,7 @@ impl<'a, 'cx> Lowerer<'a, 'cx> {
             faults: FxHashMap::default(),
             strings: FxHashMap::default(),
             drops: None,
+            retaining: false,
             in_default: false,
             failed: false,
             diags: Vec::new(),

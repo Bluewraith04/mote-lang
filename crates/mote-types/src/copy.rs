@@ -129,12 +129,16 @@ pub fn is_move_only(cx: &Cx<'_>, map: &DefMap, params: &[GenericParam], ty: Ty) 
     )
 }
 
-/// Whether dropping a value of `ty`, which names no parameter, runs code of the
-/// program.
+/// Whether `def` is `Box`, whose copies each hold a reference to one value.
+pub fn is_box(map: &DefMap, def: DefId) -> bool {
+    map.std_item("mem", "Box") == Some(def)
+}
+
+/// Whether dropping a value of `ty`, which names no parameter, runs code.
 pub fn needs_drop(cx: &Cx<'_>, map: &DefMap, ty: Ty) -> bool {
     let skip = map.std_item("mem", "MaybeUninit");
     contains(cx, map, ty, skip, &mut FxHashSet::default(), &mut |ty| {
-        implements_drop(cx, map, ty)
+        implements_drop(cx, map, ty) || matches!(ty, Ty::Adt(def, _) if is_box(map, def))
     })
 }
 
@@ -170,7 +174,8 @@ fn contains(
     if Some(def) == skip {
         return false;
     }
-    if Some(def) == map.array_def() {
+    // A box holds its argument, behind a pointer that does not say so.
+    if Some(def) == map.array_def() || is_box(map, def) {
         return args
             .as_slice()
             .first()

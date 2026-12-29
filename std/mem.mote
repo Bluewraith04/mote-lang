@@ -18,6 +18,7 @@ import pkg.list.MutRef
 import pkg.list.MutSlice
 import pkg.list.Ref
 import pkg.list.Referring
+import pkg.list.Settable
 import pkg.list.Slice
 import pkg.list.index_fault
 import pkg.ops.Drop
@@ -31,6 +32,7 @@ import pkg.rt.alloc.interpreted
 import pkg.rt.alloc.last_zeroed
 import pkg.rt.alloc.obtain
 import pkg.rt.alloc.within
+import pkg.rt.object
 import pkg.rt.sys.map
 import pkg.rt.sys.unmap
 import pkg.sys
@@ -56,7 +58,7 @@ pub fn get<R: ?Copyable + Referring>(source: R) -> R.Item {
 }
 
 /// Stores `value` at the place `dest` names.
-pub fn set<T: ?Copyable>(var dest: MutRef<T>, move value: T) {
+pub fn set<R: ?Copyable + Settable>(var dest: R, move value: R.Item) {
     // The compiler writes this body.
     sys.contract_violated()
 }
@@ -447,6 +449,183 @@ extend MutSlice<UInt8> {
             store_unaligned<T>(to, value)
         }
         true
+    }
+}
+
+/// A value on the heap. A copy shares the value until one of the two writes.
+///
+/// `get` reads the value and `set` writes it, where the value is copied. A `Box`
+/// of a moved value is moved too, and gives its value by `into_inner`.
+pub struct Box<T: ?Copyable> {
+    object: UnsafeMutableRawPointer
+}
+
+extend<T> Box<T>: Referring {
+    type Item = T
+}
+
+extend<T> Box<T>: Settable {
+    type Item = T
+}
+
+/// The bytes before the value of a box: its header, padded to its alignment.
+fn box_start<T: ?Copyable>() -> USize {
+    let align = alignment<T>()
+    if align > MIN_ALIGN {
+        align
+    } else {
+        MIN_ALIGN
+    }
+}
+
+/// A new object with room for a `T` and one reference.
+unsafe fn box_object<T: ?Copyable>() -> UnsafeMutableRawPointer {
+    // SAFETY: the block has room for the header.
+    unsafe {
+        let block = obtain(box_start<T>() + size<T>(), box_start<T>())
+        if block == 0 {
+            out_of_memory()
+        }
+        object.init(block)
+        block as UnsafeMutableRawPointer
+    }
+}
+
+/// Gives back the object of a box, dropping nothing.
+unsafe fn box_free<T: ?Copyable>(at: UnsafeMutableRawPointer) {
+    // SAFETY: the caller states the block of a box of `T`.
+    unsafe {
+        hand_back(at.address(), box_start<T>() + size<T>(), box_start<T>())
+    }
+}
+
+/// Where the value of a box is.
+unsafe fn box_value<T: ?Copyable>(at: UnsafeMutableRawPointer) -> UnsafeMutablePointer<T> {
+    // SAFETY: the value is inside the block.
+    unsafe {
+        typed<T>(offset(at as UnsafeRawPointer, box_start<T>() as Int))
+    }
+}
+
+/// The value at `at` with a reference of its own to each box it holds.
+unsafe fn duplicate<T: ?Copyable>(at: UnsafeMutablePointer<T>) -> T {
+    // The compiler writes this body.
+    sys.contract_violated()
+}
+
+/// Adds a reference to the object of `b`.
+pub(pkg) fn box_retain<T: ?Copyable>(var b: Box<T>) {
+    // SAFETY: a box refers to a live object.
+    unsafe {
+        object.retain(b.object.address())
+    }
+}
+
+/// Drops the reference of `b`, and its value with the last one.
+pub(pkg) fn box_release<T: ?Copyable>(var b: Box<T>) {
+    // SAFETY: a box refers to a live object, and the last reference owns the
+    // value.
+    unsafe {
+        if object.release(b.object.address()) {
+            drop(load<T>(box_value<T>(b.object) as UnsafeRawPointer))
+            box_free<T>(b.object)
+        }
+    }
+}
+
+/// Where the value of `b` is, to be read.
+pub(pkg) fn box_payload<T: ?Copyable>(b: Box<T>) -> UnsafeMutablePointer<T> {
+    // SAFETY: a box refers to a live object.
+    unsafe {
+        box_value<T>(b.object)
+    }
+}
+
+/// Where the value of `b` is, to be written: `b` is made the only reference.
+pub(pkg) fn box_isolate<T: ?Copyable>(var b: Box<T>) -> UnsafeMutablePointer<T> {
+    // SAFETY: the objects are live, and the new one is written before it is
+    // used.
+    unsafe {
+        if !object.unique(b.object.address()) {
+            let copy = box_object<T>()
+            box_value<T>(copy).initialize(duplicate<T>(box_value<T>(b.object)))
+            box_release<T>(var b)
+            b.object = copy
+        }
+        box_value<T>(b.object)
+    }
+}
+
+extend<T: ?Copyable> Box<T> {
+    /// A box that holds `value`.
+    pub fn new(move value: T) -> Box<T> {
+        // SAFETY: the new object has room for the value.
+        unsafe {
+            let at = box_object<T>()
+            box_value<T>(at).initialize(value)
+            Box { object: at }
+        }
+    }
+
+    /// A box that holds what `f` gives.
+    pub fn new_with(var f: fn() -> T) -> Box<T> {
+        Box.new(f())
+    }
+
+    /// Whether writing to the box copies nothing.
+    pub fn is_unique(self) -> Bool {
+        // SAFETY: a box refers to a live object.
+        unsafe {
+            object.count(self.object.address()) == 1
+        }
+    }
+
+    /// The value of the box.
+    pub fn into_inner(move self) -> T {
+        // SAFETY: the reference of `self` is given up, and the value is taken
+        // by its last reference or copied.
+        unsafe {
+            let at = transmute<Box<T>, UnsafeMutableRawPointer>(self)
+            if object.count(at.address()) == 1 {
+                let value = load<T>(box_value<T>(at) as UnsafeRawPointer)
+                box_free<T>(at)
+                value
+            } else {
+                let value = duplicate<T>(box_value<T>(at))
+                let _ = object.release(at.address())
+                value
+            }
+        }
+    }
+
+    /// The object of the box, which is not released.
+    ///
+    /// # Safety
+    /// The address is given to `from_raw` once, or never.
+    pub unsafe fn into_raw(move self) -> UnsafeMutableRawPointer {
+        // SAFETY: the caller takes the reference.
+        unsafe {
+            transmute<Box<T>, UnsafeMutableRawPointer>(self)
+        }
+    }
+
+    /// The box whose object `into_raw` gave.
+    ///
+    /// # Safety
+    /// `at` is from `into_raw` of a box of `T` and is not used again.
+    pub unsafe fn from_raw(at: UnsafeMutableRawPointer) -> Box<T> {
+        Box { object: at }
+    }
+
+    /// The value of the box, which lives as long as the program.
+    ///
+    /// # Safety
+    /// The pointer is not used to write while a copy of the box reads.
+    pub unsafe fn leak(move self) -> UnsafeMutablePointer<T> {
+        // SAFETY: the reference is kept for ever.
+        unsafe {
+            box_value<T>(transmute<Box<T>, UnsafeMutableRawPointer>(self))
+        }
     }
 }
 

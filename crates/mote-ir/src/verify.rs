@@ -699,9 +699,9 @@ impl Verifier<'_> {
             Op::Call { callee, args } => self.check_call(block, id, callee, args, &res),
             Op::Br(_) | Op::Unreachable => {}
             Op::Own { .. } => expect(self, &[]),
-            Op::DropValue { ptr: p, glue, .. } => {
+            Op::Retain { ptr: p, glue } | Op::DropValue { ptr: p, glue, .. } => {
                 if ty(*p) != Type::Ptr || glue.sig.params != [Type::Ptr] {
-                    self.err_types(block, id, "drop_value needs a ptr and glue of a ptr");
+                    self.err_types(block, id, "a call of glue needs a ptr and glue of a ptr");
                 }
                 expect(self, &[]);
             }
@@ -1002,6 +1002,7 @@ impl Verifier<'_> {
                     Op::LoadAgg { .. } => "load_agg",
                     Op::StoreAgg { .. } => "store_agg",
                     Op::FieldAddr { .. } => "field_addr",
+                    Op::Retain { .. } => "retain",
                     Op::DropValue { .. } => "drop_value",
                     Op::Call {
                         callee: crate::ir::Callee::Direct(direct),

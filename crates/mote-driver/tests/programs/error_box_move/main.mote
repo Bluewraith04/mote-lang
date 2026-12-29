@@ -1,0 +1,13 @@
+//! The value of a box of a moved value has one owner.
+
+import std.mem
+
+@move_only
+struct Handle {
+    number: Int
+}
+
+fn main() {
+    let b = Box.new(Handle { number: 1 })
+    let _ = mem.get(b)
+}

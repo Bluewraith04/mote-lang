@@ -299,6 +299,13 @@ impl Printer<'_> {
             Op::Own { cell, owned } => {
                 format!("{} {cell}", if *owned { "own" } else { "disown" })
             }
+            Op::Retain { ptr, glue } => format!(
+                "retain @{}({}) : ({}) -> {}",
+                glue.name,
+                v(ptr),
+                types_text(&glue.sig.params),
+                rets_text(&glue.sig),
+            ),
             Op::DropValue { ptr, glue, cells } => {
                 let mut text = format!(
                     "drop_value @{}({}) : ({}) -> {}",

@@ -18,6 +18,8 @@ use crate::typecheck::typecheck_body;
 pub struct Ownership {
     /// The place expressions that are moved out of.
     pub moves: FxHashSet<ExprId>,
+    /// The places whose value is copied into something that owns it.
+    pub copies: FxHashSet<ExprId>,
     /// The patterns whose bindings take the matched value.
     pub taking: FxHashSet<PatId>,
     /// The locals that name a value owned elsewhere.

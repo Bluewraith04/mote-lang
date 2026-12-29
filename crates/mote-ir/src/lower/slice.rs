@@ -3,13 +3,13 @@
 use mote_base::Span;
 use mote_types::body::{ExprId, ExprKind, Literal, LocalId, PatId};
 use mote_types::comptime::has_indirections;
-use mote_types::copy::is_borrow;
+use mote_types::copy::{is_borrow, is_box, needs_drop};
 use mote_types::sig::{Convention, SigKind};
 use mote_types::ty::IntTy;
 use mote_types::{Ty, TyList, adt_instance, item_signature};
 
 use super::expr::Place;
-use super::{Diverged, Lowered, Lowerer, Ref, Val, instance_name};
+use super::{Diverged, Lowered, Lowerer, Ref, Val, concrete, instance_name};
 use crate::ir::{BinOp, BlockId, Callee, CalleeRef, FaultKind, IntPred, Op, Type, ValueId};
 
 /// The elements a value holds in order.
@@ -318,10 +318,18 @@ impl Lowerer<'_, '_> {
     /// The body of `mem.get`: the value at the place.
     pub(super) fn get(&mut self, declared: &[(Convention, Ty)]) {
         let source = self.param(0);
-        let ty = declared[0].1;
-        let ty = self.referred(ty);
-        let address = self.read_local(source);
+        let holder = declared[0].1;
+        let ty = self.referred(holder);
+        let mut address = self.read_local(source);
+        if let Some(value) = address
+            && self.boxed(holder)
+        {
+            address = Some(self.box_call("box_payload", holder, value));
+        }
         let value = address.and_then(|address| self.load_from(address, ty));
+        if needs_drop(self.cx, &self.map, ty) {
+            self.retain_at(address, ty);
+        }
         self.ret(value);
     }
 
@@ -329,7 +337,13 @@ impl Lowerer<'_, '_> {
     pub(super) fn set(&mut self, declared: &[(Convention, Ty)]) {
         let (dest, value) = (self.param(0), self.param(1));
         let ty = declared[1].1;
-        let address = self.read_local(dest);
+        let holder = declared[0].1;
+        let address = if self.boxed(holder) {
+            let at = self.argument_address(0);
+            Some(self.box_call("box_isolate", holder, at))
+        } else {
+            self.read_local(dest)
+        };
         let new = self.read_local(value);
         // The parameter's value moves into the place, so it is not dropped.
         self.set_flag(value, &[], false);
@@ -363,6 +377,41 @@ impl Lowerer<'_, '_> {
         let (_, data) = self.parts(items);
         let address = self.element_of(data, element, at);
         self.ret(Some(address));
+    }
+
+    /// Whether `ty` is a `Box`.
+    fn boxed(&self, ty: Ty) -> bool {
+        matches!(ty, Ty::Adt(def, _) if is_box(&self.map, def))
+    }
+
+    /// Calls the function `name` of `std.mem` for the box type `holder`, which
+    /// gives the address of the value of the box.
+    fn box_call(&mut self, name: &str, holder: Ty, arg: ValueId) -> ValueId {
+        let Ty::Adt(_, args) = holder else {
+            mote_base::ice!("{holder:?} is not a `Box`");
+        };
+        let Some(function) = self.map.std_item("mem", name) else {
+            mote_base::ice!("`std.mem` has no `{name}`");
+        };
+        let signature = item_signature(self.cx, function);
+        let SigKind::Fn(sig) = &signature.kind else {
+            mote_base::ice!("`{name}` is not a function");
+        };
+        let sig = concrete(self.cx, sig.substitute(args.as_slice()));
+        let ir_sig = self.ir_signature(&sig);
+        let map = self.map.clone();
+        let name = instance_name(self.cx, &map, function, args);
+        self.refer(name.clone(), Ref::Function((function, args)));
+        let callee = Callee::Direct(CalleeRef {
+            name,
+            sig: ir_sig,
+            suspends: false,
+        });
+        let op = Op::Call {
+            callee,
+            args: vec![arg],
+        };
+        self.b.emit1(op, Type::Ptr, None)
     }
 
     fn param(&self, at: usize) -> LocalId {

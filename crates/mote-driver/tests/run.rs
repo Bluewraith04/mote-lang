@@ -16,6 +16,11 @@ fn passes(name: &str, expected_output: &str) {
 }
 
 #[test]
+fn boxes_share_until_one_writes() {
+    passes("boxes", "dropped\nboxes ok\n");
+}
+
+#[test]
 fn hello_world_prints_its_line() {
     passes("hello", "hello\n");
 }
@@ -147,6 +152,7 @@ fn a_use_of_raw_memory_that_the_layout_refuses_stops_the_run() {
     refused("error_reinterpret", "E4206");
     refused("error_volatile", "E4207");
     refused("error_padding", "E4205");
+    refused("error_box_move", "E3010");
     refused("error_padded_marker", "E4205");
 }
 

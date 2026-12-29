@@ -548,7 +548,10 @@ pub fn has_indirections(cx: &Cx<'_>, ty: Ty) -> bool {
                     .first()
                     .is_none_or(|&e| has_indirections(cx, e));
             }
-            if map.std_item("list", "List") == Some(def) || crate::copy::declared_borrow(cx, def) {
+            if map.std_item("list", "List") == Some(def)
+                || crate::copy::is_box(&map, def)
+                || crate::copy::declared_borrow(cx, def)
+            {
                 return true;
             }
             crate::generics::adt_instance(cx, (def, args)).is_none_or(|adt| {

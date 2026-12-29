@@ -500,7 +500,7 @@ impl Machine<'_, '_> {
                     };
                     self.call(&function, id.index(), name, args)?;
                 }
-                Op::DropValue { ptr, glue, .. } => {
+                Op::Retain { ptr, glue } | Op::DropValue { ptr, glue, .. } => {
                     let args = vec![frame.get(*ptr).clone()];
                     self.call(&function, id.index(), glue.name.clone(), args)?;
                 }
@@ -858,7 +858,9 @@ impl Machine<'_, '_> {
             | Op::Ret(_)
             | Op::Fault { .. }
             | Op::Unreachable => mote_base::ice!("a transfer of control run as a step"),
-            Op::DropValue { .. } => mote_base::ice!("a drop run as a step"),
+            Op::Retain { .. } | Op::DropValue { .. } => {
+                mote_base::ice!("a call of glue run as a step")
+            }
             Op::Own { .. } => mote_base::ice!("an ownership marker after level L0"),
         };
         if let (Some(result), Some(value)) = (result, value) {

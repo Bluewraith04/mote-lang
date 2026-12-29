@@ -183,6 +183,36 @@ pub(pkg) unsafe fn release(object: USize) -> Bool {
     }
 }
 
+/// The references to an object; 0 for an immortal one.
+pub(pkg) unsafe fn count(object: USize) -> UInt32 {
+    // SAFETY: the caller states a live object.
+    unsafe {
+        let flags = word(object + FLAGS)
+        if flags & IMMORTAL != 0 {
+            0
+        } else if flags & SHARED == 0 {
+            word(object + LOCAL)
+        } else {
+            atomic_add32((object + ATOMIC) as UnsafeMutableRawPointer, 0)
+        }
+    }
+}
+
+/// Whether the reference of the caller is the only one. A shared object that
+/// has one reference stops being shared, so that it may be written.
+pub(pkg) unsafe fn unique(object: USize) -> Bool {
+    // SAFETY: the caller states a live object.
+    unsafe {
+        if count(object) != 1 {
+            return false
+        }
+        if word(object + FLAGS) & SHARED != 0 {
+            init(object)
+        }
+        true
+    }
+}
+
 /// Moves the count of one object to its atomic count; `false` when it is shared
 /// or immortal.
 unsafe fn promote(object: USize) -> Bool {

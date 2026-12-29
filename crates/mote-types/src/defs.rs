@@ -137,7 +137,6 @@ const UNSUPPORTED_PRELUDE: &[&str] = &[
     "Set",
     "Slice",
     "MutSlice",
-    "Box",
     "Weak",
     "Range",
     "RangeInclusive",
@@ -182,8 +181,8 @@ const UNSUPPORTED_PRELUDE: &[&str] = &[
 
 /// The names of the prelude that `std` declares, and the variants among them.
 const DECLARED_PRELUDE: &[&str] = &[
-    "Clone", "Default", "Eq", "Ord", "Ordering", "TotalOrd", "Option", "Some", "None", "Result",
-    "Ok", "Err",
+    "Box", "Clone", "Default", "Eq", "Ord", "Ordering", "TotalOrd", "Option", "Some", "None",
+    "Result", "Ok", "Err",
 ];
 
 /// Whether `name` is a name of the prelude.

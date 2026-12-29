@@ -458,8 +458,8 @@ impl State<'_> {
                 }
                 out.inst(self.f, Op::Call { callee, args }, new_results);
             }
-            // The machine drops a value by calling its glue.
-            Op::DropValue { ptr, mut glue, .. } => {
+            // The machine retains and drops a value by calling its glue.
+            Op::Retain { ptr, mut glue } | Op::DropValue { ptr, mut glue, .. } => {
                 glue.sig = self.flat_sig(&glue.sig);
                 let call = Op::Call {
                     callee: Callee::Direct(glue),

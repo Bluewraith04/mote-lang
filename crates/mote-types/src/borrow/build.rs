@@ -1076,6 +1076,13 @@ impl Builder<'_, '_> {
         sources
     }
 
+    /// Records a value read out of something that keeps it.
+    fn copied(&mut self, id: ExprId, mode: Mode) {
+        if mode == Mode::Value && !self.moved_type(self.body.expr(id).ty) {
+            self.ownership.copies.insert(id);
+        }
+    }
+
     fn values(&mut self, ids: impl IntoIterator<Item = ExprId>) -> Sources {
         let mut sources = Vec::new();
         for id in ids {
@@ -1097,6 +1104,9 @@ impl Builder<'_, '_> {
             };
             if how == How::Move {
                 self.ownership.moves.insert(id);
+            }
+            if mode == Mode::Value && how == How::Read {
+                self.ownership.copies.insert(id);
             }
             let held = place.path.is_empty() || self.borrows(expr.ty);
             let root = place.root;
@@ -1124,6 +1134,7 @@ impl Builder<'_, '_> {
                 self.values(fields.iter().map(|&(_, value)| value).chain(*base))
             }
             ExprKind::Field { base, .. } | ExprKind::Deref(base) => {
+                self.copied(id, mode);
                 let sources = self.expr(*base, Mode::Read);
                 if self.borrows(expr.ty) {
                     sources
@@ -1132,6 +1143,7 @@ impl Builder<'_, '_> {
                 }
             }
             ExprKind::Index { base, index } => {
+                self.copied(id, mode);
                 let sources = self.expr(*base, Mode::Read);
                 self.expr(*index, Mode::Value);
                 if mode == Mode::Value && self.moved_type(expr.ty) {

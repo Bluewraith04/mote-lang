@@ -5,7 +5,7 @@ use mote_base::{FxHashMap, FxHashSet, intern};
 use mote_db::Cx;
 use mote_types::body::{ExprId, ExprKind, LocalId, PatId, PatKind, TypedBody, WithBinding};
 use mote_types::borrow::Ownership;
-use mote_types::copy::{implements_drop, needs_drop};
+use mote_types::copy::{implements_drop, is_box, is_move_only, needs_drop};
 use mote_types::lang::Lang;
 use mote_types::sig::SigKind;
 use mote_types::traits::{Predicate, implementation};
@@ -66,6 +66,11 @@ pub(crate) struct Mark {
 
 /// The `drop` method that `ty` has of its own.
 fn drop_method(cx: &Cx<'_>, map: &DefMap, ty: Ty) -> Option<Instance> {
+    if let Ty::Adt(def, args) = ty
+        && is_box(map, def)
+    {
+        return Some((map.std_item("mem", "box_release")?, args));
+    }
     if !implements_drop(cx, map, ty) {
         return None;
     }
@@ -80,7 +85,7 @@ fn held(cx: &Cx<'_>, map: &DefMap, ty: Ty) -> Vec<Ty> {
     let Ty::Adt(def, args) = ty else {
         return Vec::new();
     };
-    if map.array_def() == Some(def) {
+    if map.array_def() == Some(def) || is_box(map, def) {
         return args.as_slice().first().copied().into_iter().collect();
     }
     let Some(sig) = adt_instance(cx, (def, args)) else {
@@ -102,6 +107,14 @@ pub(crate) fn drop_methods(
         return;
     }
     found.extend(drop_method(cx, map, ty));
+    if let Ty::Adt(def, args) = ty
+        && is_box(map, def)
+    {
+        // The compiler also calls these where a box is copied, read or written.
+        let others = ["box_retain", "box_payload", "box_isolate"];
+        let others = others.iter().filter_map(|name| map.std_item("mem", name));
+        found.extend(others.map(|function| (function, args)));
+    }
     for inner in held(cx, map, ty) {
         mote_base::stack_guard(|| drop_methods(cx, map, inner, seen, found));
     }
@@ -294,7 +307,13 @@ impl Lowerer<'_, '_> {
             ExprKind::Comptime { .. } => self.refs.is_none(),
             _ => false,
         };
-        if !fresh && !moved {
+        let copied = !fresh
+            && !moved
+            && self
+                .drops
+                .as_ref()
+                .is_some_and(|d| d.facts.copies.contains(&id));
+        if !fresh && !moved && !copied {
             return;
         }
         if moved {
@@ -309,6 +328,9 @@ impl Lowerer<'_, '_> {
             self.store_to(slot, ty, value);
             slot
         });
+        if copied {
+            self.retain_at(slot, ty);
+        }
         if let Some(drops) = &mut self.drops {
             drops.temps.push(Temp {
                 expr: id,
@@ -519,8 +541,27 @@ impl Lowerer<'_, '_> {
         }
     }
 
+    /// Gives the value of type `ty` at `address` references of its own.
+    pub(super) fn retain_at(&mut self, address: Option<ValueId>, ty: Ty) {
+        let was = std::mem::replace(&mut self.retaining, true);
+        self.drop_walk(address, ty, None, &mut Vec::new(), &[]);
+        self.retaining = was;
+    }
+
     fn call_drop(&mut self, address: Option<ValueId>, ty: Ty) {
-        let Some((method, args)) = drop_method(self.cx, &self.map, ty) else {
+        let found = if self.retaining {
+            // A copy of a box adds the reference that its drop releases.
+            match ty {
+                Ty::Adt(def, args) if is_box(&self.map, def) => {
+                    let retain = self.map.std_item("mem", "box_retain");
+                    retain.map(|retain| (retain, args))
+                }
+                _ => None,
+            }
+        } else {
+            drop_method(self.cx, &self.map, ty)
+        };
+        let Some((method, args)) = found else {
             return;
         };
         let signature = item_signature(self.cx, method);
@@ -538,6 +579,11 @@ impl Lowerer<'_, '_> {
             sig: ir_sig,
             suspends: false,
         };
+        if self.retaining {
+            let op = Op::Retain { ptr: address, glue };
+            self.b.emit(op, &[], None);
+            return;
+        }
         let cells = self.drops.as_ref().map(|d| d.guards.clone());
         let op = Op::DropValue {
             ptr: address,
@@ -662,6 +708,7 @@ impl Lowerer<'_, '_> {
             match moved_part(&typed.typed, from) {
                 Some((local, path)) => {
                     if !drops.facts.taking.contains(&pat) {
+                        self.copy_bindings(&bound);
                         return;
                     }
                     self.set_flag(local, &path, false);
@@ -683,6 +730,20 @@ impl Lowerer<'_, '_> {
             }
         }
         for local in bound {
+            self.own(local, true);
+        }
+    }
+
+    /// Makes owners of the bindings that hold copies of what a place keeps.
+    fn copy_bindings(&mut self, bound: &[LocalId]) {
+        let params = &mote_types::generics_of(self.cx, self.body_instance.0).params;
+        for &local in bound {
+            let ty = self.body.typed.local(local).ty;
+            if !needs_drop(self.cx, &self.map, ty) || is_move_only(self.cx, &self.map, params, ty) {
+                continue;
+            }
+            let address = self.local_slot(local);
+            self.retain_at(address, ty);
             self.own(local, true);
         }
     }

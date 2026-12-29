@@ -721,6 +721,11 @@ pub enum Op {
         cell: u32,
         owned: bool,
     },
+    /// Adds the references of a copy of the value at `ptr`, which `glue` does.
+    Retain {
+        ptr: ValueId,
+        glue: CalleeRef,
+    },
     /// Runs `glue` on the value at `ptr`. At level L0 it runs only if every
     /// one of `cells` holds its value; later levels have no cells.
     DropValue {
@@ -775,7 +780,7 @@ impl Op {
             Op::Iconst(_) | Op::Fconst(_) | Op::Null | Op::Slot(_) => {}
             Op::GlobalAddr(_) | Op::FuncAddr(_) => {}
             Op::Unreachable | Op::Own { .. } => {}
-            Op::DropValue { ptr, .. } => f(ptr),
+            Op::Retain { ptr, .. } | Op::DropValue { ptr, .. } => f(ptr),
             Op::Unary(_, a) | Op::Cast(_, a) | Op::TagOf(a) => f(a),
             Op::Binary(_, a, b) | Op::Overflow(_, a, b) | Op::ICmp(_, a, b) | Op::FCmp(_, a, b) => {
                 f(a);

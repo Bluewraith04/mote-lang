@@ -550,6 +550,7 @@ impl<M: Module> Translator<'_, '_, M> {
             | Op::TagOf(_)
             | Op::VariantField { .. }
             | Op::Own { .. }
+            | Op::Retain { .. }
             | Op::DropValue { .. } => {
                 ice!(
                     "an operation of an earlier level reaches the code generator in `{}`",

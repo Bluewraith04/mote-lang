@@ -2,6 +2,7 @@
 
 use mote_base::{Code, Diag, Span};
 use mote_types::config::build_config;
+use mote_types::copy::needs_drop;
 use mote_types::markers::Marker;
 use mote_types::sig::Convention;
 use mote_types::ty::{DefId, IntTy};
@@ -14,7 +15,8 @@ impl Lowerer<'_, '_> {
     /// Writes the body being lowered, if it is one of the functions of pointers
     /// and raw memory.
     pub(super) fn memory_body(&mut self, declared: &[(Convention, Ty)]) -> bool {
-        const MEM: [&str; 29] = [
+        const MEM: [&str; 30] = [
+            "duplicate",
             "check_aligned",
             "misalignment",
             "forget_bytes",
@@ -85,6 +87,15 @@ impl Lowerer<'_, '_> {
                 let at = self.argument(0);
                 let aligned = *name == "load";
                 self.load_at(at, type_argument(0), aligned)
+            }
+            "duplicate" => {
+                let at = self.argument(0);
+                let ty = type_argument(0);
+                let value = self.load_from(at, ty);
+                if needs_drop(self.cx, &self.map, ty) {
+                    self.retain_at(Some(at), ty);
+                }
+                value
             }
             "store" | "store_unaligned" => {
                 let at = self.argument(0);
@@ -551,7 +562,7 @@ impl Lowerer<'_, '_> {
     }
 
     /// The address that the `var` parameter at `at` holds.
-    fn argument_address(&mut self, at: usize) -> ValueId {
+    pub(super) fn argument_address(&mut self, at: usize) -> ValueId {
         let local = self.body.typed.params[at];
         match self.locals[local as usize] {
             super::Storage::Ref(var) => self.b.use_var(var),

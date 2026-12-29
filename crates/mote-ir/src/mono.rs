@@ -75,6 +75,9 @@ query! {
         // What drops also calls the `drop` methods of its types.
         let types = body.typed.exprs.iter().map(|e| (e.ty, e.span));
         let types = types.chain(body.typed.locals.iter().map(|l| (l.ty, l.span)));
+        // A body the compiler writes may name a type only as its argument.
+        let at = body.typed.expr(body.typed.root).span;
+        let types = types.chain(key.1.as_slice().iter().map(|&ty| (ty, at)));
         let mut known = FxHashSet::default();
         let mut drops = Vec::new();
         for (ty, span) in types {
