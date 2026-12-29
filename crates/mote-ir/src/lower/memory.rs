@@ -64,12 +64,14 @@ impl Lowerer<'_, '_> {
         ];
         const ALLOC: [&str; 3] = ["state", "interpreted", "checked"];
         const OBJECT: [&str; 1] = ["run_glue"];
+        const LIST: [&str; 2] = ["list_destroy_of", "empty_object"];
         let written = Some(self.body_instance.0);
         let modules = [
             ("mem", &MEM[..]),
             ("rt.sys", &SYS[..]),
             ("rt.alloc", &ALLOC[..]),
             ("rt.object", &OBJECT[..]),
+            ("list", &LIST[..]),
         ];
         let Some(name) = modules.iter().find_map(|&(module, names)| {
             let mut names = names.iter();
@@ -95,7 +97,9 @@ impl Lowerer<'_, '_> {
                 let aligned = *name == "load";
                 self.load_at(at, type_argument(0), aligned)
             }
-            "destroy_of" => Some(self.destroy_of(type_argument(0))),
+            "destroy_of" => Some(self.destroy_of("mem", "box_destroy", type_argument(0))),
+            "list_destroy_of" => Some(self.destroy_of("list", "list_destroy", type_argument(0))),
+            "empty_object" => Some(self.empty_object()),
             "observable" => {
                 let shows = observable_drop(self.cx, &self.map, type_argument(0));
                 Some(self.b.iconst(Type::I8, u128::from(shows)))
@@ -195,7 +199,8 @@ impl Lowerer<'_, '_> {
                 Some(self.b.iconst(Type::I8, u128::from(comptime)))
             }
             "checked" => {
-                let checked = self.checks_unsafe();
+                // The interpreter checks every access itself.
+                let checked = self.checks_unsafe() && self.refs.is_none();
                 Some(self.b.iconst(Type::I8, u128::from(checked)))
             }
             "is_null" => {
@@ -258,10 +263,20 @@ impl Lowerer<'_, '_> {
         true
     }
 
-    /// The address of the function that destroys a box of `held`.
-    fn destroy_of(&mut self, held: Ty) -> ValueId {
-        let Some(function) = self.map.std_item("mem", "box_destroy") else {
-            mote_base::ice!("`std.mem` has no `box_destroy`");
+    /// The address of the object that lists without elements share: a header
+    /// that says it stays, then a length and a capacity of zero.
+    fn empty_object(&mut self) -> ValueId {
+        // The immortal flag is the second bit of the upper half of word 0.
+        let mut bytes = (1u64 << 33).to_le_bytes().to_vec();
+        bytes.resize(32, 0);
+        let global = self.data_global(bytes);
+        self.b.emit1(Op::GlobalAddr(global), Type::Ptr, None)
+    }
+
+    /// The address of the function `destroy` of `module` for values of `held`.
+    fn destroy_of(&mut self, module: &str, destroy: &str, held: Ty) -> ValueId {
+        let Some(function) = self.map.std_item(module, destroy) else {
+            mote_base::ice!("`std.{module}` has no `{destroy}`");
         };
         let args = TyList::new(&[held]);
         let map = self.map.clone();
@@ -273,13 +288,18 @@ impl Lowerer<'_, '_> {
             suspends: false,
         };
         let code = self.b.emit1(Op::FuncAddr(glue), Type::Ptr, None);
+        self.number_of(code)
+    }
+
+    /// An address as a `USize`.
+    fn number_of(&mut self, address: ValueId) -> ValueId {
         let width = Ty::Int(IntTy::USize);
         let slot = self.new_slot(width);
-        self.store_to(slot, width, code);
-        let Some(address) = self.load_from(slot, width) else {
+        self.store_to(slot, width, address);
+        let Some(number) = self.load_from(slot, width) else {
             mote_base::ice!("`USize` has a value");
         };
-        address
+        number
     }
 
     /// The body of `run_glue`: a call of the function at an address.

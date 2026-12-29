@@ -456,13 +456,9 @@ pub fn broken(body: &CheckedBody) -> bool {
             .any(|e| e.ty == Ty::Error || matches!(e.kind, ExprKind::Error))
 }
 
-/// An operation of `List`, `Slice` or `String` that only the interpreter has.
+/// An operation that only the interpreter has, mostly of `String`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum CompileOp {
-    ListNew,
-    ListPush,
-    ListLen,
-    ListIndex,
     StringNew,
     StringPush,
     StringPushStr,
@@ -471,26 +467,13 @@ pub enum CompileOp {
 }
 
 /// The operation a function of `std` stands for.
-pub fn compile_op(cx: &Cx<'_>, map: &DefMap, def: DefId) -> Option<CompileOp> {
+pub fn compile_op(map: &DefMap, def: DefId) -> Option<CompileOp> {
     let data = map.def(def)?;
     if !data.kind.has_body() || !map.is_std(data.module) {
         return None;
     }
     let module = map.module_path(data.module);
-    // The methods of a slice share their names with those of a `List`, and
-    // are compiled.
-    if module == "std.list"
-        && let Some(signature) = crate::sig::item_signature(cx, def).as_fn()
-        && let Some((_, receiver)) = signature.receiver
-        && map.slice_element(receiver).is_some()
-    {
-        return None;
-    }
     Some(match (module.as_str(), data.name.as_str()) {
-        ("std.list", "new") => CompileOp::ListNew,
-        ("std.list", "push") => CompileOp::ListPush,
-        ("std.list", "len") => CompileOp::ListLen,
-        ("std.list", "index") => CompileOp::ListIndex,
         ("std.text", "new") => CompileOp::StringNew,
         ("std.text", "push") => CompileOp::StringPush,
         ("std.text", "push_str") => CompileOp::StringPushStr,

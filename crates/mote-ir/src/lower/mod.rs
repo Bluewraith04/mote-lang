@@ -119,7 +119,7 @@ pub enum Ref {
     /// A named constant of this type.
     Constant(Instance, Ty),
     /// An operation of the interpreter, on elements of this type.
-    Operation(CompileOp, Ty),
+    Operation(CompileOp),
     /// A value of this type that only compile time has.
     Value(ConstValue, Ty),
 }

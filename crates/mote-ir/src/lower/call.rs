@@ -103,14 +103,13 @@ impl Lowerer<'_, '_> {
                 let operands: Vec<ValueId> = values.into_iter().flatten().flatten().collect();
                 let map = self.map.clone();
                 let name = instance_name(self.cx, &map, def, type_args);
-                let to = match compile_op(self.cx, &map, def) {
+                let to = match compile_op(&map, def) {
                     Some(op) => {
                         if self.refs.is_none() {
                             self.unsupported(span, "`List` and `String` operations at run time");
                             return Err(Diverged);
                         }
-                        let element = type_args.as_slice().first().copied();
-                        Ref::Operation(op, element.unwrap_or(Ty::Char))
+                        Ref::Operation(op)
                     }
                     None => Ref::Function((def, type_args)),
                 };

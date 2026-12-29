@@ -1,33 +1,222 @@
-//! Growable lists, which exist while the program is compiled, and views of
+//! Growable lists, and views of
 //! values that stand one after another.
 
 import pkg.fmt.Display
 import pkg.fmt.stderr
+import pkg.mem.UnsafeMutablePointer
+import pkg.mem.UnsafeMutableRawPointer
+import pkg.mem.UnsafePointer
+import pkg.mem.UnsafeRawPointer
+import pkg.mem.alignment
+import pkg.mem.drop
+import pkg.mem.duplicate
+import pkg.mem.load
+import pkg.mem.observable
+import pkg.mem.out_of_memory
+import pkg.mem.size
+import pkg.mem.typed
 import pkg.ops.Index
+import pkg.rt.alloc.hand_back
+import pkg.rt.alloc.obtain
+import pkg.rt.object
+import pkg.sys
 
-/// Values one after another. A copy is independent of the one it was made
-/// from.
-pub struct List<T> {
-    handle: USize
+/// Values one after another. Copies share them until one writes.
+///
+/// The object holds, after its header, the length, the capacity and the
+/// elements.
+pub struct List<T: ?Copyable> {
+    object: UnsafeMutableRawPointer
 }
 
-extend<T> List<T> {
+/// Where the length and the capacity of a list are in its object.
+const LENGTH_AT: USize = 16
+
+const CAPACITY_AT: USize = 24
+
+/// The bytes before the first element, without padding.
+const PREFIX: USize = 32
+
+/// The alignment every object has at least.
+const MIN_ALIGN: USize = 16
+
+/// The object every list without elements refers to, which stays.
+fn empty_object() -> UnsafeMutableRawPointer {
+    // The compiler writes this body.
+    sys.contract_violated()
+}
+
+/// The address of `list_destroy` for a `T`.
+fn list_destroy_of<T: ?Copyable>() -> USize {
+    // The compiler writes this body.
+    sys.contract_violated()
+}
+
+unsafe fn word_at(at: USize) -> USize {
+    // SAFETY: the caller states the word.
+    unsafe {
+        (at as UnsafePointer<USize>).read()
+    }
+}
+
+unsafe fn set_word_at(at: USize, value: USize) {
+    // SAFETY: the caller states the word.
+    unsafe {
+        (at as UnsafeMutablePointer<USize>).initialize(value)
+    }
+}
+
+/// The alignment of the object of a list of `T`.
+fn block_align<T: ?Copyable>() -> USize {
+    let align = alignment<T>()
+    if align > MIN_ALIGN {
+        align
+    } else {
+        MIN_ALIGN
+    }
+}
+
+/// The bytes before the first element of a list of `T`.
+fn first_at<T: ?Copyable>() -> USize {
+    let align = block_align<T>()
+    (PREFIX + align - 1) / align * align
+}
+
+/// The address of element `at` of the list whose object is `object`.
+fn element_at<T: ?Copyable>(object: USize, at: USize) -> UnsafeMutablePointer<T> {
+    let address = object + first_at<T>() + at * size<T>()
+    // SAFETY: the pointer is only made here; the caller of a read or a write
+    // states that the element is there.
+    unsafe {
+        typed<T>(address as UnsafeRawPointer)
+    }
+}
+
+/// A new object with room for `capacity` elements, none of which it holds.
+unsafe fn list_object<T: ?Copyable>(capacity: USize) -> USize {
+    // SAFETY: the block has room for the header and both words.
+    unsafe {
+        let block = obtain(first_at<T>() + capacity * size<T>(), block_align<T>())
+        if block == 0 {
+            out_of_memory()
+        }
+        object.init(block)
+        set_word_at(block + LENGTH_AT, 0)
+        set_word_at(block + CAPACITY_AT, capacity)
+        block
+    }
+}
+
+/// Gives back the object of a list, dropping nothing.
+unsafe fn list_free<T: ?Copyable>(object: USize) {
+    // SAFETY: the caller states the object of a list of `T` that nothing uses.
+    unsafe {
+        let capacity = word_at(object + CAPACITY_AT)
+        hand_back(object, first_at<T>() + capacity * size<T>(), block_align<T>())
+    }
+}
+
+/// Adds a reference to the object of `list`.
+pub(pkg) fn list_retain<T: ?Copyable>(var list: List<T>) {
+    // SAFETY: a list refers to a live object.
+    unsafe {
+        object.retain(list.object.address())
+    }
+}
+
+/// Drops the elements of the list whose object is `object` and gives it back.
+pub(pkg) fn list_destroy<T: ?Copyable>(object: USize) {
+    // SAFETY: the last reference is gone, so the elements are owned here.
+    unsafe {
+        let length = word_at(object + LENGTH_AT)
+        var at: USize = 0
+        while at < length {
+            drop(load<T>(element_at<T>(object, at) as UnsafeRawPointer))
+            at += 1
+        }
+        list_free<T>(object)
+    }
+}
+
+/// Drops the reference of `list`, and its elements with the last one.
+pub(pkg) fn list_release<T: ?Copyable>(var list: List<T>) {
+    // SAFETY: a list refers to a live object.
+    unsafe {
+        if object.release(list.object.address()) {
+            object.dispose(list.object.address(), list_destroy_of<T>(), observable<T>())
+        }
+    }
+}
+
+extend<T: ?Copyable> List<T> {
     /// A list without elements.
     pub fn new() -> List<T> {
-        loop {}
+        List { object: empty_object() }
     }
 
-    /// Adds an element at the end.
-    pub fn push(var self, item: T) {
-        loop {}
-    }
-
+    /// How many elements the list has.
     pub fn len(self) -> Int {
-        loop {}
+        // SAFETY: a list refers to a live object.
+        unsafe {
+            word_at(self.object.address() + LENGTH_AT) as Int
+        }
     }
 
     pub fn is_empty(self) -> Bool {
         self.len() == 0
+    }
+
+    /// Adds an element at the end.
+    pub fn push(var self, move item: T) {
+        // SAFETY: the list is made the only reference, with room for one more.
+        unsafe {
+            let length = word_at(self.object.address() + LENGTH_AT)
+            self.writable(length + 1)
+            element_at<T>(self.object.address(), length).initialize(item)
+            set_word_at(self.object.address() + LENGTH_AT, length + 1)
+        }
+    }
+
+    /// Makes this the only reference to an object with room for `needed`
+    /// elements.
+    unsafe fn writable(var self, needed: USize) {
+        // SAFETY: a list refers to a live object, and the elements up to its
+        // length are there.
+        unsafe {
+            let old = self.object.address()
+            let capacity = word_at(old + CAPACITY_AT)
+            let unique = object.unique(old)
+            if unique && needed <= capacity {
+                return
+            }
+            let length = word_at(old + LENGTH_AT)
+            var room = capacity
+            if needed > room {
+                room = if size<T>() <= 16 && room < 2 { 4 } else { room * 2 }
+            }
+            if room < needed {
+                room = needed
+            }
+            let new = list_object<T>(room)
+            var at: USize = 0
+            while at < length {
+                let from = element_at<T>(old, at)
+                let value = if unique {
+                    load<T>(from as UnsafeRawPointer)
+                } else {
+                    duplicate<T>(from)
+                }
+                element_at<T>(new, at).initialize(value)
+                at += 1
+            }
+            set_word_at(new + LENGTH_AT, length)
+            self.object = new as UnsafeMutableRawPointer
+            if unique {
+                list_free<T>(old)
+            } else if object.release(old) {
+                list_destroy<T>(old)
+            }
+        }
     }
 }
 
@@ -35,7 +224,15 @@ extend<T> List<T>: Index<Int> {
     type Output = T
 
     fn index(self, i: Int) -> T {
-        loop {}
+        let length = self.len()
+        if i < 0 || i >= length {
+            index_fault(i, length)
+            sys.reported_fault()
+        }
+        // SAFETY: the element is there.
+        unsafe {
+            duplicate<T>(element_at<T>(self.object.address(), i as USize))
+        }
     }
 }
 

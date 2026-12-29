@@ -26,6 +26,11 @@ fn a_long_chain_of_boxes_is_freed_without_recursion() {
 }
 
 #[test]
+fn lists_share_until_one_writes() {
+    passes("lists", "first dropped\nsecond dropped\nlists ok\n");
+}
+
+#[test]
 fn hello_world_prints_its_line() {
     passes("hello", "hello\n");
 }

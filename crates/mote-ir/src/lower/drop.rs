@@ -5,10 +5,13 @@ use mote_base::{FxHashMap, FxHashSet, intern};
 use mote_db::Cx;
 use mote_types::body::{ExprId, ExprKind, LocalId, PatId, PatKind, TypedBody, WithBinding};
 use mote_types::borrow::Ownership;
-use mote_types::copy::{implements_drop, is_box, is_move_only, needs_drop, observable_drop};
+use mote_types::copy::{
+    implements_drop, is_box, is_counted, is_list, is_move_only, needs_drop, observable_drop,
+};
 use mote_types::lang::Lang;
 use mote_types::sig::SigKind;
 use mote_types::traits::{Predicate, implementation};
+use mote_types::ty::DefId;
 use mote_types::ty::IntTy;
 use mote_types::{DefMap, Ty, TyList, adt_instance, item_signature, normalize_concrete, resolve};
 
@@ -64,12 +67,38 @@ pub(crate) struct Mark {
     pub(crate) temps: usize,
 }
 
+/// The functions of `std` that handle the references of a counted type.
+struct Counted {
+    retain: Option<DefId>,
+    release: Option<DefId>,
+    /// All of them.
+    others: Vec<DefId>,
+}
+
+fn counted(map: &DefMap, def: DefId) -> Option<Counted> {
+    let (module, names): (&str, &[&str]) = if is_box(map, def) {
+        let names = &["box_retain", "box_payload", "box_isolate", "box_destroy"];
+        ("mem", names)
+    } else if is_list(map, def) {
+        ("list", &["list_retain", "list_destroy"])
+    } else {
+        return None;
+    };
+    let prefix = if is_box(map, def) { "box" } else { "list" };
+    let item = |name: &str| map.std_item(module, name);
+    Some(Counted {
+        retain: item(&format!("{prefix}_retain")),
+        release: item(&format!("{prefix}_release")),
+        others: names.iter().filter_map(|name| item(name)).collect(),
+    })
+}
+
 /// The `drop` method that `ty` has of its own.
 fn drop_method(cx: &Cx<'_>, map: &DefMap, ty: Ty) -> Option<Instance> {
     if let Ty::Adt(def, args) = ty
-        && is_box(map, def)
+        && let Some(glue) = counted(map, def)
     {
-        return Some((map.std_item("mem", "box_release")?, args));
+        return Some((glue.release?, args));
     }
     if !implements_drop(cx, map, ty) {
         return None;
@@ -85,7 +114,7 @@ fn held(cx: &Cx<'_>, map: &DefMap, ty: Ty) -> Vec<Ty> {
     let Ty::Adt(def, args) = ty else {
         return Vec::new();
     };
-    if map.array_def() == Some(def) || is_box(map, def) {
+    if map.array_def() == Some(def) || is_counted(map, def) {
         return args.as_slice().first().copied().into_iter().collect();
     }
     let Some(sig) = adt_instance(cx, (def, args)) else {
@@ -108,12 +137,11 @@ pub(crate) fn drop_methods(
     }
     found.extend(drop_method(cx, map, ty));
     if let Ty::Adt(def, args) = ty
-        && is_box(map, def)
+        && let Some(glue) = counted(map, def)
     {
-        // The compiler also calls these where a box is copied, read or written.
-        let others = ["box_retain", "box_payload", "box_isolate", "box_destroy"];
-        let others = others.iter().filter_map(|name| map.std_item("mem", name));
-        found.extend(others.map(|function| (function, args)));
+        // The compiler also calls these where a value is copied, read or
+        // written.
+        found.extend(glue.others.into_iter().map(|function| (function, args)));
     }
     for inner in held(cx, map, ty) {
         mote_base::stack_guard(|| drop_methods(cx, map, inner, seen, found));
@@ -571,10 +599,7 @@ impl Lowerer<'_, '_> {
         let found = if self.retaining {
             // A copy of a box adds the reference that its drop releases.
             match ty {
-                Ty::Adt(def, args) if is_box(&self.map, def) => {
-                    let retain = self.map.std_item("mem", "box_retain");
-                    retain.map(|retain| (retain, args))
-                }
+                Ty::Adt(def, args) => counted(&self.map, def).and_then(|g| Some((g.retain?, args))),
                 _ => None,
             }
         } else {

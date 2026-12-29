@@ -94,7 +94,7 @@ pub(pkg) fn alignment<T: ?Copyable>() -> USize {
 }
 
 /// The value at an aligned address, which stays there.
-unsafe fn load<T: ?Copyable>(at: UnsafeRawPointer) -> T {
+pub(pkg) unsafe fn load<T: ?Copyable>(at: UnsafeRawPointer) -> T {
     // The compiler writes this body.
     sys.contract_violated()
 }
@@ -149,7 +149,7 @@ fn below(a: UnsafeRawPointer, b: UnsafeRawPointer) -> Bool {
 }
 
 /// A typed pointer to the same address.
-fn typed<T: ?Copyable>(at: UnsafeRawPointer) -> UnsafeMutablePointer<T> {
+pub(pkg) fn typed<T: ?Copyable>(at: UnsafeRawPointer) -> UnsafeMutablePointer<T> {
     // The compiler writes this body.
     sys.contract_violated()
 }
@@ -506,7 +506,7 @@ unsafe fn box_value<T: ?Copyable>(at: UnsafeMutableRawPointer) -> UnsafeMutableP
 }
 
 /// The value at `at` with a reference of its own to each box it holds.
-unsafe fn duplicate<T: ?Copyable>(at: UnsafeMutablePointer<T>) -> T {
+pub(pkg) unsafe fn duplicate<T: ?Copyable>(at: UnsafeMutablePointer<T>) -> T {
     // The compiler writes this body.
     sys.contract_violated()
 }
@@ -536,7 +536,7 @@ fn destroy_of<T: ?Copyable>() -> USize {
 }
 
 /// Whether dropping a `T` runs code of the program.
-fn observable<T: ?Copyable>() -> Bool {
+pub(pkg) fn observable<T: ?Copyable>() -> Bool {
     // The compiler writes this body.
     sys.contract_violated()
 }
@@ -687,7 +687,7 @@ fn check_alignment(align: USize) {
 }
 
 /// Faults because there is no memory left.
-fn out_of_memory() -> Never {
+pub(pkg) fn out_of_memory() -> Never {
     var out = stderr()
     let _ = out.write("fault: out of memory\n")
     sys.reported_fault()

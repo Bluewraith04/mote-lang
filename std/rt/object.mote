@@ -17,6 +17,7 @@ import pkg.rt.alloc.checked
 import pkg.rt.alloc.complain
 import pkg.rt.alloc.hand_back
 import pkg.rt.alloc.heap_fault
+import pkg.rt.alloc.interpreted
 import pkg.rt.alloc.kept
 import pkg.rt.alloc.obtain
 import pkg.rt.sys.atomic_add32
@@ -294,6 +295,10 @@ pub(pkg) unsafe fn dispose(object: USize, glue: USize, ordered: Bool) {
     // SAFETY: the words of the heap hold the depth and the waiting objects, and
     // the caller states the object and its function.
     unsafe {
+        if interpreted() {
+            run_glue(glue, object)
+            return
+        }
         let depth = entry(kept(DEPTH))
         let waiting = kept(WAITING) as UnsafeMutablePointer<Pending>
         if ordered && depth == DEEPEST && checked() && entry(kept(WARNED)) == 0 {

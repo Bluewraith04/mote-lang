@@ -16,12 +16,13 @@ use super::memory::{Blob, Ptr};
 pub trait Heap {
     /// A pointer to a string object.
     fn string(&mut self, text: &Arc<str>) -> Option<Ptr>;
-    /// The handle of a list of values laid out one after another.
-    fn list(&mut self, items: Vec<Blob>) -> Option<u64>;
+    /// A pointer to a list object that stays, with these elements `stride`
+    /// bytes apart from `first` on.
+    fn list(&mut self, items: Vec<Blob>, stride: u64, first: u64) -> Option<Ptr>;
     /// A pointer to constant elements `stride` bytes apart.
     fn array(&mut self, items: Vec<Blob>, stride: u64) -> Option<Ptr>;
     fn read_string(&self, ptr: Ptr, length: Option<u64>) -> Option<Arc<str>>;
-    fn read_list(&self, handle: u64) -> Option<Vec<Blob>>;
+    fn read_list(&self, ptr: Ptr, stride: u64, first: u64) -> Option<Vec<Blob>>;
     fn read_array(&self, ptr: Ptr, stride: u64, count: u64) -> Option<Vec<Blob>>;
 }
 
@@ -41,7 +42,7 @@ pub enum Shape {
     StrSlice,
     /// Elements one after another.
     Array(Ty, u64),
-    /// `List`, which only compile time code has.
+    /// `List`, a pointer to its object.
     List(Ty),
     /// A length and the address of the elements.
     Slice(Ty),
@@ -92,6 +93,14 @@ impl Codec<'_, '_> {
             }
             _ => Shape::Nothing,
         }
+    }
+
+    /// The bytes from one element of a list to the next, and those before the
+    /// first.
+    fn list_places(&self, element: Ty) -> Option<(u64, u64)> {
+        let layout = self.layout(element)?;
+        let first = 32u64.next_multiple_of(layout.align.max(16));
+        Some((layout.size, first))
     }
 
     /// The offsets of the fields of each variant.
@@ -177,12 +186,12 @@ impl Codec<'_, '_> {
                 }
             }
             (ConstValue::List(items), Shape::List(element)) => {
+                let (stride, first) = self.list_places(element)?;
                 let mut blobs = Vec::with_capacity(items.len());
                 for item in items {
                     blobs.push(self.encode(item, element, heap)?);
                 }
-                let handle = heap.list(blobs)?;
-                out.set_int(0, layout.size, u128::from(handle));
+                out.set_ptr(0, layout.size, heap.list(blobs, stride, first)?);
             }
             (ConstValue::List(items), Shape::Slice(element)) => {
                 let offsets = Self::offsets(&layout);
@@ -248,9 +257,10 @@ impl Codec<'_, '_> {
                 ConstValue::Struct(elements)
             }
             Shape::List(element) => {
-                let handle = blob.int(0, size) as u64;
+                let (stride, first) = self.list_places(element)?;
+                let object = *blob.ptrs.get(&0)?;
                 let mut items = Vec::new();
-                for item in heap.read_list(handle)? {
+                for item in heap.read_list(object, stride, first)? {
                     items.push(mote_base::stack_guard(|| {
                         self.decode(&item, element, heap)
                     })?);

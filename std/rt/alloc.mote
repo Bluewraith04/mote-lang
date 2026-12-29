@@ -676,6 +676,12 @@ unsafe fn put_byte(at: USize, value: UInt8) {
 pub(pkg) unsafe fn obtain(size: USize, align: USize) -> USize {
     // SAFETY: the padding and guard are inside the larger block.
     unsafe {
+        if interpreted() {
+            return match map(size, align) {
+                Some(at) => at.address(),
+                None => 0,
+            }
+        }
         if !checked() {
             return raw_obtain(size, align)
         }
@@ -705,6 +711,10 @@ pub(pkg) unsafe fn obtain(size: USize, align: USize) -> USize {
 pub(pkg) unsafe fn hand_back(block: USize, size: USize, align: USize) {
     // SAFETY: the caller states the block; checked mode reads what is before it.
     unsafe {
+        if interpreted() {
+            unmap(block as UnsafeMutableRawPointer, size)
+            return
+        }
         if !checked() {
             raw_return(block)
             return
