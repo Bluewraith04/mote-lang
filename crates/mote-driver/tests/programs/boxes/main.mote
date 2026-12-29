@@ -96,9 +96,10 @@ extend Noisy: Drop {
 fn moved() {
     var a = Box.new(Noisy { id: 1 })
     check(a.is_unique())
+    mem.set(var a, Noisy { id: 2 })
     let b = a
     let inner = b.into_inner()
-    check(inner.id == 1)
+    check(inner.id == 2)
 }
 
 fn pair<T>(value: T) -> (T, T) {

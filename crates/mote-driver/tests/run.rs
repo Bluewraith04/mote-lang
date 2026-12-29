@@ -17,7 +17,7 @@ fn passes(name: &str, expected_output: &str) {
 
 #[test]
 fn boxes_share_until_one_writes() {
-    passes("boxes", "dropped\nboxes ok\n");
+    passes("boxes", "dropped\ndropped\nboxes ok\n");
 }
 
 #[test]

@@ -58,7 +58,7 @@ pub fn get<R: ?Copyable + Referring>(source: R) -> R.Item {
 }
 
 /// Stores `value` at the place `dest` names.
-pub fn set<R: ?Copyable + Settable>(var dest: R, move value: R.Item) {
+pub fn set<T: ?Copyable, R: ?Copyable + Settable<T>>(var dest: R, move value: T) {
     // The compiler writes this body.
     sys.contract_violated()
 }
@@ -454,8 +454,8 @@ extend MutSlice<UInt8> {
 
 /// A value on the heap. A copy shares the value until one of the two writes.
 ///
-/// `get` reads the value and `set` writes it, where the value is copied. A `Box`
-/// of a moved value is moved too, and gives its value by `into_inner`.
+/// `get` reads a copied value and `set` writes any value. A `Box` of a moved
+/// value is moved too, and gives its value by `into_inner`.
 pub struct Box<T: ?Copyable> {
     object: UnsafeMutableRawPointer
 }
@@ -464,9 +464,7 @@ extend<T> Box<T>: Referring {
     type Item = T
 }
 
-extend<T> Box<T>: Settable {
-    type Item = T
-}
+extend<T: ?Copyable> Box<T>: Settable<T> {}
 
 /// The bytes before the value of a box: its header, padded to its alignment.
 fn box_start<T: ?Copyable>() -> USize {

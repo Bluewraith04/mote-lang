@@ -140,13 +140,9 @@ extend<T> MutRef<T>: Referring {
 }
 
 /// A `MutRef` or a `Box`: a place that is written.
-pub trait Settable {
-    type Item
-}
+pub trait Settable<T: ?Copyable> {}
 
-extend<T> MutRef<T>: Settable {
-    type Item = T
-}
+extend<T: ?Copyable> MutRef<T>: Settable<T> {}
 
 /// The place of one element, to be read and written.
 @borrow
