@@ -8,6 +8,7 @@ use mote_db::{Cx, query};
 use mote_types::body::{Callee, ExprKind, TypedBody};
 use mote_types::callable;
 use mote_types::comptime::compile_op;
+use mote_types::copy::is_list;
 use mote_types::entry::{MainForm, leak_report, main_form, main_function};
 use mote_types::sig::declaration_site;
 use mote_types::ty::DefKind;
@@ -102,9 +103,10 @@ query! {
         // A slice whose bounds are checked calls what says they failed.
         let checked = body.typed.exprs.iter().find(|e| match e.kind {
             ExprKind::Slice { start, end, .. } => start.is_some() || end.is_some(),
-            ExprKind::Index { base, .. } => {
-                map.slice_element(body.typed.expr(base).ty).is_some()
-            }
+            ExprKind::Index { base, .. } => match body.typed.expr(base).ty {
+                Ty::Adt(def, _) if is_list(&map, def) => true,
+                ty => map.slice_element(ty).is_some(),
+            },
             _ => false,
         });
         let faults = checked.into_iter().flat_map(|e| {

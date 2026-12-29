@@ -297,7 +297,7 @@ impl Matrix<'_, '_> {
         let Ty::Adt(def, args) = ty else {
             return None;
         };
-        let sliced = ["Slice", "MutSlice"]
+        let sliced = ["Slice", "MutSlice", "List"]
             .iter()
             .any(|name| self.map.std_item("list", name) == Some(def));
         match *args.as_slice() {

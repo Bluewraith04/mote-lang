@@ -402,9 +402,9 @@ impl Checker<'_, '_> {
             return len;
         }
         let (receiver, ty) = self.dereferenced(receiver, ty);
-        // The elements of an array are changed through a slice of it.
+        // The elements of an array or a list are changed through a slice of it.
         let (receiver, ty) = match self.elements_of(ty) {
-            Some(Seq::Array(element, _)) if name.as_str() == "iter_mut" => {
+            Some(Seq::Array(element, _) | Seq::List(element)) if name.as_str() == "iter_mut" => {
                 self.require_mutable(receiver);
                 let ty = self.mut_slice_of(element);
                 (self.view(receiver, ty), ty)

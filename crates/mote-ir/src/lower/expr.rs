@@ -84,8 +84,10 @@ impl Lowerer<'_, '_> {
                 spread,
             } => self.call_value(id, *callee, args, *spread),
             ExprKind::FnValue(closure) => self.function_of(id, *closure),
-            ExprKind::Index { base, index } => {
-                let place = if self.is_place(*base) || self.is_slice(self.ty_of(*base)) {
+            ExprKind::Index { base, index, .. } => {
+                let base_ty = self.ty_of(*base);
+                let listed = self.list_element(base_ty).is_some();
+                let place = if listed || self.is_place(*base) || self.is_slice(base_ty) {
                     self.lower_place(id)?
                 } else {
                     let base_ty = self.ty_of(*base);
@@ -98,7 +100,7 @@ impl Lowerer<'_, '_> {
             ExprKind::Repeat { value } => self.repeat(expr.ty, *value),
             ExprKind::Len(base) => {
                 let Some((_, length)) = self.types.array(self.ty_of(*base)) else {
-                    let elements = self.elements(*base)?;
+                    let elements = self.elements(*base, false)?;
                     return Ok(Some(elements.len));
                 };
                 if self.is_place(*base) {
@@ -125,7 +127,14 @@ impl Lowerer<'_, '_> {
                 start,
                 end,
                 inclusive,
-            } => self.slice(*base, *start, *end, *inclusive, span),
+            } => {
+                let write = self.map.std_item("list", "MutSlice")
+                    == match expr.ty {
+                        Ty::Adt(def, _) => Some(def),
+                        _ => None,
+                    };
+                self.slice(*base, *start, *end, *inclusive, span, write)
+            }
             ExprKind::Deref(_) => {
                 let place = self.lower_place(id)?;
                 Ok(self.read_place(&place))
@@ -649,10 +658,14 @@ impl Lowerer<'_, '_> {
                     }
                 }
             }
-            ExprKind::Index { base, index } => {
+            ExprKind::Index {
+                base,
+                index,
+                written,
+            } => {
                 let base_ty = self.ty_of(*base);
-                if self.is_slice(base_ty) {
-                    return self.slice_element_place(*base, *index, expr.span);
+                if self.is_slice(base_ty) || self.list_element(base_ty).is_some() {
+                    return self.slice_element_place(*base, *index, *written, expr.span);
                 }
                 let place = self.lower_place(*base)?;
                 self.element_place(&place, base_ty, *index, expr.span)
@@ -679,7 +692,7 @@ impl Lowerer<'_, '_> {
         }
     }
 
-    fn read_place(&mut self, place: &Place) -> Val {
+    pub(crate) fn read_place(&mut self, place: &Place) -> Val {
         match place {
             Place::Zst => None,
             Place::Mem { addr, ty } => self.load_from(*addr, *ty),

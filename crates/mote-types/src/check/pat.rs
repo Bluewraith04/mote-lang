@@ -232,9 +232,6 @@ impl Checker<'_, '_> {
                     "An array pattern needs a known array type.",
                     "write the type of the value",
                 ),
-                Ty::Adt(def, _) if self.map.std_item("list", "List") == Some(def) => {
-                    self.unsupported(span, "patterns of lists");
-                }
                 other => {
                     let name = self.name_of_ty(other);
                     self.report(
@@ -252,7 +249,7 @@ impl Checker<'_, '_> {
         let element = seq.element();
         let length = match seq {
             Seq::Array(_, length) => Some(length),
-            Seq::Slice(_) | Seq::MutSlice(_) => None,
+            Seq::Slice(_) | Seq::MutSlice(_) | Seq::List(_) => None,
         };
         let mut prefix = Vec::new();
         let mut suffix = Vec::new();

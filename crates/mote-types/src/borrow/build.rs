@@ -178,7 +178,7 @@ impl Builder<'_, '_> {
         match self.body.expr(id).kind {
             ExprKind::Local(local) => Some((Place::local(local), Vec::new())),
             ExprKind::Field { base, field } => self.part(base, Step::Field(field)),
-            ExprKind::Index { base, index } => {
+            ExprKind::Index { base, index, .. } => {
                 let constant = match self.body.expr(index).kind {
                     ExprKind::Literal(Literal::Int(value)) => Some(value),
                     _ => None,
@@ -414,7 +414,7 @@ impl Builder<'_, '_> {
     fn indices(&mut self, id: ExprId) {
         match self.body.expr(id).kind {
             ExprKind::Field { base, .. } | ExprKind::Deref(base) => self.indices(base),
-            ExprKind::Index { base, index } => {
+            ExprKind::Index { base, index, .. } => {
                 self.indices(base);
                 self.expr(index, Mode::Value);
             }
@@ -1165,7 +1165,7 @@ impl Builder<'_, '_> {
                     Vec::new()
                 }
             }
-            ExprKind::Index { base, index } => {
+            ExprKind::Index { base, index, .. } => {
                 self.copied(id, mode);
                 let sources = self.expr(*base, Mode::Read);
                 self.expr(*index, Mode::Value);
@@ -1173,7 +1173,12 @@ impl Builder<'_, '_> {
                     let diag = error(
                         Code::E4011,
                         expr.span,
-                        "cannot move an element out of an array",
+                        if matches!(self.body.expr(*base).ty, Ty::Adt(def, _) if self.map.std_item("list", "List") == Some(def))
+                        {
+                            "cannot move an element out of a list"
+                        } else {
+                            "cannot move an element out of an array"
+                        },
                         "Only the owner of a value gives it away.",
                         "use it in place",
                     );

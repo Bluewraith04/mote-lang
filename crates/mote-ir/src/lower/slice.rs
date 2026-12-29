@@ -3,7 +3,7 @@
 use mote_base::Span;
 use mote_types::body::{ExprId, ExprKind, Literal, LocalId, PatId};
 use mote_types::comptime::has_indirections;
-use mote_types::copy::{is_borrow, is_box, needs_drop};
+use mote_types::copy::{is_borrow, is_box, is_list, needs_drop};
 use mote_types::sig::{Convention, SigKind};
 use mote_types::ty::IntTy;
 use mote_types::{Ty, TyList, adt_instance, item_signature};
@@ -53,9 +53,37 @@ impl Lowerer<'_, '_> {
         self.b.emit1(Op::GlobalAddr(global), Type::Ptr, None)
     }
 
-    /// The elements of an array, a slice or a string.
-    pub(crate) fn elements(&mut self, base: ExprId) -> Result<Elements, Diverged> {
+    /// The element of `ty`, when it is a `List`.
+    pub(crate) fn list_element(&self, ty: Ty) -> Option<Ty> {
+        match ty {
+            Ty::Adt(def, args) if is_list(&self.map, def) => args.as_slice().first().copied(),
+            _ => None,
+        }
+    }
+
+    /// The elements of an array, a slice, a list or a string. With `write`, a
+    /// list is first made the only reference to its elements.
+    pub(crate) fn elements(&mut self, base: ExprId, write: bool) -> Result<Elements, Diverged> {
         let ty = self.ty_of(base);
+        if let Some(element) = self.list_element(ty) {
+            let value = if write {
+                let place = self.lower_place(base)?;
+                let Some(address) = self.place_address(&place) else {
+                    mote_base::ice!("a list without bytes");
+                };
+                self.list_isolate(ty, address, self.typed().typed.expr(base).span);
+                self.load_from(address, ty)
+            } else if self.is_place(base) {
+                let place = self.lower_place(base)?;
+                self.read_place(&place)
+            } else {
+                self.lower_expr(base)?
+            };
+            let Some(value) = value else {
+                mote_base::ice!("a list without a value");
+            };
+            return Ok(self.list_elements(value, element));
+        }
         let byte = Ty::Int(IntTy::U8);
         if let Some((element, length)) = self.types.array(ty) {
             let place = if self.is_place(base) {
@@ -106,6 +134,58 @@ impl Lowerer<'_, '_> {
             element,
             text,
         })
+    }
+
+    /// The length and the address of the elements of the list `value`.
+    pub(crate) fn list_elements(&mut self, value: ValueId, element: Ty) -> Elements {
+        let object = match self.b.ty(value) {
+            Type::Agg(_) => self.extract(value, 0, Type::Ptr),
+            _ => value,
+        };
+        let length = self.at_offset(object, 16);
+        let load = Op::Load {
+            ptr: length,
+            align: 8,
+        };
+        let len = self.b.emit1(load, Type::I64, None);
+        let align = self.types.layout(element).align.max(16);
+        let data = self.at_offset(object, 32u64.next_multiple_of(align));
+        Elements {
+            len,
+            data,
+            element,
+            text: false,
+        }
+    }
+
+    /// Makes the list at `address` the only reference to its elements.
+    pub(crate) fn list_isolate(&mut self, holder: Ty, address: ValueId, span: Span) {
+        let Ty::Adt(_, args) = holder else {
+            mote_base::ice!("{holder:?} is not a `List`");
+        };
+        let Some(function) = self.map.std_item("list", "list_isolate") else {
+            mote_base::ice!("`std.list.list_isolate` is missing");
+        };
+        let signature = item_signature(self.cx, function);
+        let SigKind::Fn(sig) = &signature.kind else {
+            mote_base::ice!("`list_isolate` is not a function");
+        };
+        let sig = concrete(self.cx, sig.substitute(args.as_slice()));
+        let ir_sig = self.ir_signature(&sig);
+        let map = self.map.clone();
+        let name = instance_name(self.cx, &map, function, args);
+        self.refer(name.clone(), Ref::Function((function, args)));
+        let callee = Callee::Direct(CalleeRef {
+            name,
+            sig: ir_sig.clone(),
+            suspends: false,
+        });
+        let op = Op::Call {
+            callee,
+            args: vec![address],
+        };
+        let loc = self.loc(span);
+        self.b.emit(op, &ir_sig.rets, Some(loc));
     }
 
     pub(crate) fn at_offset(&mut self, ptr: ValueId, bytes: u64) -> ValueId {
@@ -170,9 +250,10 @@ impl Lowerer<'_, '_> {
         &mut self,
         base: ExprId,
         index: ExprId,
+        write: bool,
         span: Span,
     ) -> Result<Place, Diverged> {
-        let elements = self.elements(base)?;
+        let elements = self.elements(base, write)?;
         let Some(index) = self.lower_expr(index)? else {
             mote_base::ice!("an index without a value");
         };
@@ -197,8 +278,9 @@ impl Lowerer<'_, '_> {
         end: Option<ExprId>,
         inclusive: bool,
         span: Span,
+        write: bool,
     ) -> Lowered {
-        let elements = self.elements(base)?;
+        let elements = self.elements(base, write)?;
         let len = elements.len;
         let written_start = match start {
             Some(start) => self.lower_expr(start)?,

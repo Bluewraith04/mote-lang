@@ -39,6 +39,26 @@ impl Lowerer<'_, '_> {
         self.test_at(pat, val, None, fail);
     }
 
+    /// Whether a binding of `pat` names a part of the matched value.
+    fn binds_in_place(&self, pat: PatId) -> bool {
+        let typed = self.typed();
+        let parts: Vec<PatId> = match &typed.typed.pat(pat).kind {
+            PatKind::Binding { local, sub } => {
+                if matches!(self.locals[*local as usize], Storage::Ref(_)) {
+                    return true;
+                }
+                sub.iter().copied().collect()
+            }
+            PatKind::Variant { fields, .. } => fields.clone(),
+            PatKind::Array { prefix, suffix, .. } => prefix.iter().chain(suffix).copied().collect(),
+            PatKind::Or(alternatives) => alternatives.clone(),
+            _ => Vec::new(),
+        };
+        parts
+            .into_iter()
+            .any(|part| mote_base::stack_guard(|| self.binds_in_place(part)))
+    }
+
     /// `test_pat` of a value that is at `at`, whose `var` bindings name it
     /// there.
     pub(crate) fn test_at(&mut self, pat: PatId, val: Val, at: Option<ValueId>, fail: BlockId) {
@@ -128,6 +148,22 @@ impl Lowerer<'_, '_> {
                 suffix,
             } => {
                 let parts = (prefix.as_slice(), *rest, *named, suffix.as_slice());
+                if let Some(element) = self.list_element(p.ty) {
+                    let mut val = val;
+                    if let Some(at) = at
+                        && self.binds_in_place(pat)
+                    {
+                        self.list_isolate(p.ty, at, p.span);
+                        val = self.load_from(at, p.ty);
+                    }
+                    let Some(value) = val else {
+                        mote_base::ice!("a list pattern met a value without bytes");
+                    };
+                    let list = self.list_elements(value, element);
+                    let slice = self.make_slice(list.len, list.data);
+                    self.test_slice(element, slice, parts, fail);
+                    return;
+                }
                 match (self.map.slice_element(p.ty), val) {
                     (Some(element), Some(value)) => self.test_slice(element, value, parts, fail),
                     _ => self.test_array(p.ty, val, at, parts, fail),

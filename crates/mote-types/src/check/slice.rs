@@ -16,12 +16,16 @@ pub(super) enum Seq {
     Array(Ty, Ty),
     Slice(Ty),
     MutSlice(Ty),
+    List(Ty),
 }
 
 impl Seq {
     pub(super) fn element(self) -> Ty {
         match self {
-            Seq::Array(element, _) | Seq::Slice(element) | Seq::MutSlice(element) => element,
+            Seq::Array(element, _)
+            | Seq::Slice(element)
+            | Seq::MutSlice(element)
+            | Seq::List(element) => element,
         }
     }
 }
@@ -42,6 +46,9 @@ impl Checker<'_, '_> {
         let element = *args.as_slice().first()?;
         if Some(def) == self.map.array_def() {
             return Some(Seq::Array(element, *args.as_slice().get(1)?));
+        }
+        if Some(def) == self.map.std_item("list", "List") {
+            return Some(Seq::List(element));
         }
         if Some(def) == self.map.std_item("list", "Slice") {
             return Some(Seq::Slice(element));
@@ -113,7 +120,7 @@ impl Checker<'_, '_> {
             return None;
         };
         let element = match self.elements_of(found) {
-            Some(Seq::Array(element, _) | Seq::MutSlice(element)) => element,
+            Some(Seq::Array(element, _) | Seq::MutSlice(element) | Seq::List(element)) => element,
             Some(Seq::Slice(_)) => return None,
             None if found == Ty::StrSlice => Ty::Int(IntTy::U8),
             None => return None,
@@ -129,7 +136,8 @@ impl Checker<'_, '_> {
         let Some(Seq::MutSlice(wanted)) = self.elements_of(expected) else {
             return None;
         };
-        let Some(Seq::Array(element, _)) = self.elements_of(self.ty_of(id)) else {
+        let Some(Seq::Array(element, _) | Seq::List(element)) = self.elements_of(self.ty_of(id))
+        else {
             return None;
         };
         self.require_mutable(id);

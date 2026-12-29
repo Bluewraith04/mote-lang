@@ -80,7 +80,7 @@ fn counted(map: &DefMap, def: DefId) -> Option<Counted> {
         let names = &["box_retain", "box_payload", "box_isolate", "box_destroy"];
         ("mem", names)
     } else if is_list(map, def) {
-        ("list", &["list_retain", "list_destroy"])
+        ("list", &["list_retain", "list_destroy", "list_isolate"])
     } else {
         return None;
     };

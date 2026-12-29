@@ -412,14 +412,19 @@ impl Checker<'_, '_> {
             }
             ExprKind::Field { base, .. } => self.place(base),
             // An element of a `MutSlice` is written whatever holds the slice.
-            ExprKind::Index { base, .. } => match self.elements_of(self.ty_of(base)) {
-                Some(Seq::Slice(_)) => Place::ReadOnly,
-                Some(Seq::MutSlice(_)) => {
-                    self.place(base);
-                    Place::Mutable
+            ExprKind::Index { base, .. } => {
+                if let ExprKind::Index { written, .. } = &mut self.body.exprs[id as usize].kind {
+                    *written = true;
                 }
-                _ => self.place(base),
-            },
+                match self.elements_of(self.ty_of(base)) {
+                    Some(Seq::Slice(_)) => Place::ReadOnly,
+                    Some(Seq::MutSlice(_)) => {
+                        self.place(base);
+                        Place::Mutable
+                    }
+                    _ => self.place(base),
+                }
+            }
             ExprKind::Deref(reference) if self.is_read_reference(self.ty_of(reference)) => {
                 Place::ReadOnly
             }

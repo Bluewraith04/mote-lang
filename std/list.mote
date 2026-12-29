@@ -16,6 +16,7 @@ import pkg.mem.out_of_memory
 import pkg.mem.size
 import pkg.mem.typed
 import pkg.ops.Index
+import pkg.ops.IndexMut
 import pkg.rt.alloc.hand_back
 import pkg.rt.alloc.obtain
 import pkg.rt.object
@@ -124,6 +125,17 @@ pub(pkg) fn list_retain<T: ?Copyable>(var list: List<T>) {
     }
 }
 
+/// Makes `list` the only reference to its elements, before one is changed.
+pub(pkg) fn list_isolate<T: ?Copyable>(var list: List<T>) {
+    // SAFETY: a list refers to a live object.
+    unsafe {
+        let length = word_at(list.object.address() + LENGTH_AT)
+        if length != 0 {
+            list.writable(length)
+        }
+    }
+}
+
 /// Drops the elements of the list whose object is `object` and gives it back.
 pub(pkg) fn list_destroy<T: ?Copyable>(object: USize) {
     // SAFETY: the last reference is gone, so the elements are owned here.
@@ -220,20 +232,34 @@ extend<T: ?Copyable> List<T> {
     }
 }
 
+extend<T> List<T> {
+    /// The elements, to be read.
+    pub fn as_slice(self) -> Slice<T> {
+        self[..]
+    }
+
+    /// The elements, to be read and written.
+    pub fn as_mut_slice(var self) -> MutSlice<T> {
+        whole(var self)
+    }
+}
+
 extend<T> List<T>: Index<Int> {
     type Output = T
 
     fn index(self, i: Int) -> T {
-        let length = self.len()
-        if i < 0 || i >= length {
-            index_fault(i, length)
-            sys.reported_fault()
-        }
-        // SAFETY: the element is there.
-        unsafe {
-            duplicate<T>(element_at<T>(self.object.address(), i as USize))
-        }
+        self[i]
     }
+}
+
+extend<T> List<T>: IndexMut<Int> {
+    fn set(var self, i: Int, v: T) {
+        self[i] = v
+    }
+}
+
+fn whole<T>(var items: MutSlice<T>) -> MutSlice<T> {
+    items
 }
 
 /// The elements of a list, in order.

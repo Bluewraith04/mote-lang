@@ -184,7 +184,7 @@ impl<'a> Escape<'a, '_> {
                 }
             }
             ExprKind::Field { base, .. } => self.expr(*base, false),
-            ExprKind::Index { base, index } => {
+            ExprKind::Index { base, index, .. } => {
                 self.expr(*base, false);
                 self.expr(*index, false);
             }

@@ -31,6 +31,11 @@ fn lists_share_until_one_writes() {
 }
 
 #[test]
+fn lists_are_sliced_matched_and_written_in_place() {
+    passes("list_views", "dropped\nviews ok\n");
+}
+
+#[test]
 fn hello_world_prints_its_line() {
     passes("hello", "hello\n");
 }

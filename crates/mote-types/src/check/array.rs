@@ -196,7 +196,12 @@ impl Checker<'_, '_> {
                 "use an index inside the array",
             );
         }
-        self.push(seq.element(), span, ExprKind::Index { base, index: at })
+        let kind = ExprKind::Index {
+            base,
+            index: at,
+            written: false,
+        };
+        self.push(seq.element(), span, kind)
     }
 
     /// The value of an index written as a literal.
