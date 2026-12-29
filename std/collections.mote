@@ -1,0 +1,73 @@
+//! What the collections have in common.
+
+import pkg.error.Error
+import pkg.error.ErrorKind
+import pkg.fmt.Debug
+import pkg.fmt.Display
+import pkg.fmt.FmtError
+import pkg.fmt.Formatter
+
+/// Why room could not be reserved.
+pub enum TryReserveError {
+    /// More elements than a collection can count.
+    CapacityOverflow,
+    /// The heap has no block of `bytes` bytes.
+    AllocError { bytes: Int },
+}
+
+extend TryReserveError: Eq {
+    fn eq(self, other: Self) -> Bool {
+        match self {
+            TryReserveError.CapacityOverflow => match other {
+                TryReserveError.CapacityOverflow => true,
+                _ => false,
+            },
+            TryReserveError.AllocError { bytes: mine } => match other {
+                TryReserveError.AllocError { bytes: theirs } => mine == theirs,
+                _ => false,
+            },
+        }
+    }
+}
+
+extend TryReserveError: Clone {
+    fn clone(self) -> Self {
+        self
+    }
+}
+
+extend TryReserveError: Display {
+    fn fmt(self, var f: Formatter) -> Result<Null, FmtError> {
+        match self {
+            TryReserveError.CapacityOverflow => f.write("capacity overflow"),
+            TryReserveError.AllocError { bytes: bytes } => {
+                f.write("no memory for ")?
+                Display.fmt(bytes, var f)?
+                f.write(" bytes")
+            }
+        }
+    }
+}
+
+extend TryReserveError: Debug {
+    fn fmt(self, var f: Formatter) -> Result<Null, FmtError> {
+        match self {
+            TryReserveError.CapacityOverflow => f.write("CapacityOverflow"),
+            TryReserveError.AllocError { bytes: bytes } => {
+                f.write("AllocError { bytes: ")?
+                Display.fmt(bytes, var f)?
+                f.write(" }")
+            }
+        }
+    }
+}
+
+extend TryReserveError: Error {
+    fn kind(self) -> ErrorKind? {
+        ErrorKind.OutOfMemory
+    }
+
+    fn code(self) -> String? {
+        "collections.try_reserve"
+    }
+}

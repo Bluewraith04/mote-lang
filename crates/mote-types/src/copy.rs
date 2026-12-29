@@ -82,7 +82,7 @@ pub fn is_exclusive_borrow(cx: &Cx<'_>, map: &DefMap, ty: Ty) -> bool {
     let writing = [
         map.std_item("list", "MutSlice"),
         map.std_item("list", "MutRef"),
-        map.std_item("list", "IterMut"),
+        map.std_item("list", "SliceIterMut"),
     ];
     mentions(
         cx,

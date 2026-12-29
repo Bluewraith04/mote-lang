@@ -155,7 +155,7 @@ pub(pkg) fn typed<T: ?Copyable>(at: UnsafeRawPointer) -> UnsafeMutablePointer<T>
 }
 
 /// The address of the first element of a slice.
-pub(pkg) fn slice_data<T>(items: Slice<T>) -> UnsafePointer<T> {
+pub(pkg) fn slice_data<T: ?Copyable>(items: Slice<T>) -> UnsafePointer<T> {
     // The compiler writes this body.
     sys.contract_violated()
 }
@@ -167,13 +167,13 @@ fn text_data(text: StrSlice) -> UnsafePointer<UInt8> {
 }
 
 /// The `len` elements at `data` as a slice.
-unsafe fn slice_at<T>(data: UnsafePointer<T>, len: Int) -> Slice<T> {
+unsafe fn slice_at<T: ?Copyable>(data: UnsafePointer<T>, len: Int) -> Slice<T> {
     // The compiler writes this body.
     sys.contract_violated()
 }
 
 /// The `len` elements at `data` as a slice that writes.
-unsafe fn mut_slice_at<T>(data: UnsafeMutablePointer<T>, len: Int) -> MutSlice<T> {
+unsafe fn mut_slice_at<T: ?Copyable>(data: UnsafeMutablePointer<T>, len: Int) -> MutSlice<T> {
     // The compiler writes this body.
     sys.contract_violated()
 }
@@ -1878,7 +1878,9 @@ extend<T> Slice<T> {
 extend<T> MutSlice<T> {
     /// Hints that the element at `offset`, if there is one, is written soon.
     pub fn prefetch_write(self, offset: Int) {}
+}
 
+extend<T: ?Copyable> MutSlice<T> {
     /// The elements before `at` and those from it.
     pub fn split_at_mut(var self, at: Int) -> (MutSlice<T>, MutSlice<T>) {
         if at < 0 || at > self.len() {
@@ -1900,7 +1902,9 @@ extend<T> MutSlice<T> {
         }
         ChunksMut { items: self, size: size, at: 0 }
     }
+}
 
+extend<T> MutSlice<T> {
     /// Exchanges the elements at `i` and `j`.
     pub fn swap(var self, i: Int, j: Int) {
         let first = self[i]
@@ -1966,13 +1970,13 @@ extend<T> MutSlice<T> {
 
 /// The chunks of a slice, in order.
 @borrow
-pub struct ChunksMut<T> {
+pub struct ChunksMut<T: ?Copyable> {
     items: MutSlice<T>
     size: Int
     at: Int
 }
 
-extend<T> ChunksMut<T>: Iter {
+extend<T: ?Copyable> ChunksMut<T>: Iter {
     type Item = MutSlice<T>
 
     fn next(var self) -> MutSlice<T>? {

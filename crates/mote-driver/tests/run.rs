@@ -36,6 +36,11 @@ fn lists_are_sliced_matched_and_written_in_place() {
 }
 
 #[test]
+fn every_list_method_gives_what_it_states() {
+    passes("list_methods", "methods ok\n");
+}
+
+#[test]
 fn hello_world_prints_its_line() {
     passes("hello", "hello\n");
 }

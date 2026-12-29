@@ -1,8 +1,21 @@
 //! Growable lists, and views of
 //! values that stand one after another.
 
+import pkg.clone.Clone
+import pkg.clone.Default
+import pkg.cmp.Eq
+import pkg.cmp.Ord
+import pkg.cmp.Ordering
+import pkg.cmp.TotalOrd
+import pkg.collections.TryReserveError
+import pkg.fmt.Debug
 import pkg.fmt.Display
+import pkg.fmt.FmtError
+import pkg.fmt.Formatter
 import pkg.fmt.stderr
+import pkg.hash.Hash
+import pkg.hash.Hasher
+import pkg.mem.ChunksMut
 import pkg.mem.UnsafeMutablePointer
 import pkg.mem.UnsafeMutableRawPointer
 import pkg.mem.UnsafePointer
@@ -17,6 +30,9 @@ import pkg.mem.size
 import pkg.mem.typed
 import pkg.ops.Index
 import pkg.ops.IndexMut
+import pkg.range.Bound
+import pkg.range.RangeBounds
+import pkg.rt.alloc.checked
 import pkg.rt.alloc.hand_back
 import pkg.rt.alloc.obtain
 import pkg.rt.object
@@ -93,13 +109,22 @@ fn element_at<T: ?Copyable>(object: USize, at: USize) -> UnsafeMutablePointer<T>
     }
 }
 
-/// A new object with room for `capacity` elements, none of which it holds.
+/// Whether the bytes of a list of `capacity` elements of `T` can be counted.
+fn countable<T: ?Copyable>(capacity: USize) -> Bool {
+    size<T>() == 0 || capacity <= (Int.MAX as USize - first_at<T>()) / size<T>()
+}
+
+/// A new object with room for `capacity` elements, none of which it holds, or
+/// 0 when there is no memory for it.
 unsafe fn list_object<T: ?Copyable>(capacity: USize) -> USize {
     // SAFETY: the block has room for the header and both words.
     unsafe {
+        if !countable<T>(capacity) {
+            return 0
+        }
         let block = obtain(first_at<T>() + capacity * size<T>(), block_align<T>())
         if block == 0 {
-            out_of_memory()
+            return 0
         }
         object.init(block)
         set_word_at(block + LENGTH_AT, 0)
@@ -201,7 +226,6 @@ extend<T: ?Copyable> List<T> {
             if unique && needed <= capacity {
                 return
             }
-            let length = word_at(old + LENGTH_AT)
             var room = capacity
             if needed > room {
                 room = if size<T>() <= 16 && room < 2 { 4 } else { room * 2 }
@@ -209,7 +233,25 @@ extend<T: ?Copyable> List<T> {
             if room < needed {
                 room = needed
             }
+            if !self.refit(room) {
+                out_of_memory()
+            }
+        }
+    }
+
+    /// Moves to an object of its own with room for `room` elements, which is at
+    /// least the length. Gives `false`, changing nothing, when there is none.
+    unsafe fn refit(var self, room: USize) -> Bool {
+        // SAFETY: a list refers to a live object, and the elements up to its
+        // length are there.
+        unsafe {
+            let old = self.object.address()
+            let unique = object.unique(old)
+            let length = word_at(old + LENGTH_AT)
             let new = list_object<T>(room)
+            if new == 0 {
+                return false
+            }
             var at: USize = 0
             while at < length {
                 let from = element_at<T>(old, at)
@@ -228,11 +270,560 @@ extend<T: ?Copyable> List<T> {
             } else if object.release(old) {
                 list_destroy<T>(old)
             }
+            true
         }
     }
 }
 
-extend<T> List<T> {
+/// Faults for a length or a size below 0.
+fn require_counted(count: Int) {
+    if count < 0 {
+        sys.contract_violated()
+    }
+}
+
+extend<T: ?Copyable> List<T> {
+    /// The slot of the element at `at`, which the caller keeps in capacity.
+    fn slot(self, at: Int) -> UnsafeMutablePointer<T> {
+        element_at<T>(self.object.address(), at as USize)
+    }
+
+    /// Takes the value out of a slot, leaving nothing there.
+    unsafe fn take_at(self, at: Int) -> T {
+        // SAFETY: the caller states that the slot holds a value.
+        unsafe {
+            load<T>(self.slot(at) as UnsafeRawPointer)
+        }
+    }
+
+    /// Puts a value into a slot that holds nothing.
+    unsafe fn put_at(var self, at: Int, move value: T) {
+        // SAFETY: the caller states that the slot is this list's and empty.
+        unsafe {
+            self.slot(at).initialize(value)
+        }
+    }
+
+    /// Moves the value of the slot `from` to the empty slot `to`.
+    unsafe fn move_element(var self, from: Int, to: Int) {
+        // SAFETY: the caller states the two slots.
+        unsafe {
+            self.put_at(to, self.take_at(from))
+        }
+    }
+
+    unsafe fn set_len(var self, length: Int) {
+        // SAFETY: the caller states that the list is the only reference and
+        // holds that many elements.
+        unsafe {
+            set_word_at(self.object.address() + LENGTH_AT, length as USize)
+        }
+    }
+
+    /// Makes this the only reference to its elements, before one is moved.
+    fn isolate(var self) {
+        list_isolate<T>(var self)
+    }
+
+    /// Makes this the only reference, with room for `more` elements.
+    unsafe fn make_room(var self, more: Int) {
+        // SAFETY: the new room is at least the length.
+        unsafe {
+            self.writable((self.len() + more) as USize)
+        }
+    }
+
+    /// Faults unless `i` is the index of an element.
+    fn require_index(self, i: Int) {
+        let length = self.len()
+        if i < 0 || i >= length {
+            index_fault(i, length)
+            sys.reported_fault()
+        }
+    }
+
+    /// Faults unless `i` is a place between elements or at an end.
+    fn require_position(self, i: Int) {
+        let length = self.len()
+        if i < 0 || i > length {
+            index_fault(i, length)
+            sys.reported_fault()
+        }
+    }
+
+    /// A list without elements, with room for `cap`.
+    pub fn with_capacity(cap: Int) -> List<T> {
+        require_counted(cap)
+        if cap == 0 {
+            return List.new()
+        }
+        // SAFETY: the object holds no elements.
+        unsafe {
+            let made = list_object<T>(cap as USize)
+            if made == 0 {
+                out_of_memory()
+            }
+            List { object: made as UnsafeMutableRawPointer }
+        }
+    }
+
+    /// How many elements the list holds without growing.
+    pub fn capacity(self) -> Int {
+        // SAFETY: a list refers to a live object.
+        unsafe {
+            word_at(self.object.address() + CAPACITY_AT) as Int
+        }
+    }
+
+    /// The place of the element at `i`, if there is one.
+    pub fn get_ref(self, i: Int) -> Ref<T>? {
+        if i < 0 || i >= self.len() {
+            return null
+        }
+        Some(element_ref(self[..], i))
+    }
+
+    /// The place of the element at `i`, to be changed, if there is one.
+    pub fn get_mut(var self, i: Int) -> MutRef<T>? {
+        if i < 0 || i >= self.len() {
+            return null
+        }
+        Some(element(whole(var self), i))
+    }
+
+    pub fn first_mut(var self) -> MutRef<T>? {
+        self.get_mut(0)
+    }
+
+    pub fn last_mut(var self) -> MutRef<T>? {
+        self.get_mut(self.len() - 1)
+    }
+
+    /// Removes the last element and gives it.
+    pub fn pop(var self) -> T? {
+        let length = self.len()
+        if length == 0 {
+            return null
+        }
+        self.isolate()
+        // SAFETY: the last slot holds a value that the length stops counting.
+        unsafe {
+            let value = self.take_at(length - 1)
+            self.set_len(length - 1)
+            Some(value)
+        }
+    }
+
+    /// Adds an element before the one at `i`.
+    pub fn insert(var self, i: Int, move value: T) {
+        self.require_position(i)
+        let length = self.len()
+        // SAFETY: each element moves one on into an empty slot.
+        unsafe {
+            self.make_room(1)
+            var at = length
+            while at > i {
+                self.move_element(at - 1, at)
+                at -= 1
+            }
+            self.put_at(i, value)
+            self.set_len(length + 1)
+        }
+    }
+
+    /// Removes the element at `i` and gives it, keeping the order of the rest.
+    pub fn remove(var self, i: Int) -> T {
+        self.require_index(i)
+        self.isolate()
+        let length = self.len()
+        // SAFETY: each element moves one back into an empty slot.
+        unsafe {
+            let value = self.take_at(i)
+            var at = i + 1
+            while at < length {
+                self.move_element(at, at - 1)
+                at += 1
+            }
+            self.set_len(length - 1)
+            value
+        }
+    }
+
+    /// Removes the element at `i` and gives it, moving the last into its place.
+    pub fn swap_remove(var self, i: Int) -> T {
+        self.require_index(i)
+        self.isolate()
+        let last = self.len() - 1
+        // SAFETY: the last element moves into the emptied slot.
+        unsafe {
+            let value = self.take_at(i)
+            if i != last {
+                self.move_element(last, i)
+            }
+            self.set_len(last)
+            value
+        }
+    }
+
+    /// Drops the elements from `new_len` on.
+    pub fn truncate(var self, new_len: Int) {
+        require_counted(new_len)
+        let length = self.len()
+        if new_len >= length {
+            return
+        }
+        self.isolate()
+        // SAFETY: the length stops counting the elements before they drop.
+        unsafe {
+            self.set_len(new_len)
+            var at = new_len
+            while at < length {
+                drop(self.take_at(at))
+                at += 1
+            }
+        }
+    }
+
+    /// Drops every element.
+    pub fn clear(var self) {
+        // SAFETY: a list refers to a live object.
+        let unique = unsafe {
+            object.unique(self.object.address())
+        }
+        if unique {
+            self.truncate(0)
+        } else {
+            self = List.new()
+        }
+    }
+
+    /// Makes room for `additional` more elements.
+    pub fn reserve(var self, additional: Int) {
+        require_counted(additional)
+        if additional > 0 {
+            // SAFETY: the room is more than the length.
+            unsafe {
+                self.make_room(additional)
+            }
+        }
+    }
+
+    /// Makes room for `additional` more elements, if there is memory for them.
+    pub fn try_reserve(var self, additional: Int) -> Result<Null, TryReserveError> {
+        require_counted(additional)
+        let length = self.len()
+        if additional > Int.MAX - length || !countable<T>((length + additional) as USize) {
+            return Err(TryReserveError.CapacityOverflow)
+        }
+        let needed = length + additional
+        // SAFETY: the new room is at least the length.
+        unsafe {
+            let unique = object.unique(self.object.address())
+            if additional == 0 || unique && needed <= self.capacity() {
+                return Ok(null)
+            }
+            let doubled = self.capacity() * 2
+            let room = if needed > doubled { needed } else { doubled }
+            if !self.refit(room as USize) {
+                return Err(TryReserveError.AllocError { bytes: room * size<T>() as Int })
+            }
+        }
+        Ok(null)
+    }
+
+    /// Gives back the room that no element takes.
+    pub fn shrink_to_fit(var self) {
+        let length = self.len()
+        if length == self.capacity() {
+            return
+        }
+        if length == 0 {
+            self = List.new()
+            return
+        }
+        // SAFETY: the new room is the length.
+        unsafe {
+            if !self.refit(length as USize) {
+                out_of_memory()
+            }
+        }
+    }
+
+    /// Moves every element of `other` to the end, leaving it empty.
+    pub fn append(var self, var other: List<T>) {
+        let added = other.len()
+        if added == 0 {
+            return
+        }
+        let length = self.len()
+        other.isolate()
+        // SAFETY: the elements move from one list to the empty slots of the
+        // other.
+        unsafe {
+            self.make_room(added)
+            var at = 0
+            while at < added {
+                self.put_at(length + at, other.take_at(at))
+                at += 1
+            }
+            other.set_len(0)
+            self.set_len(length + added)
+        }
+    }
+
+    /// Adds every value a walk gives.
+    pub fn extend<I: IntoIter<Item = T>>(var self, move items: I) {
+        for item in items {
+            self.push(item)
+        }
+    }
+
+    /// Removes the elements from `at` on and gives them.
+    pub fn split_off(var self, at: Int) -> List<T> {
+        self.require_position(at)
+        let count = self.len() - at
+        var tail: List<T> = List.with_capacity(count)
+        if count == 0 {
+            return tail
+        }
+        self.isolate()
+        // SAFETY: the elements move to the empty slots of the new list.
+        unsafe {
+            var i = 0
+            while i < count {
+                tail.put_at(i, self.take_at(at + i))
+                i += 1
+            }
+            tail.set_len(count)
+            self.set_len(at)
+        }
+        tail
+    }
+
+    /// Makes the list `new_len` long, adding what `f` gives.
+    pub fn resize_with<F: var fn() -> T>(var self, new_len: Int, var f: F) {
+        require_counted(new_len)
+        if new_len <= self.len() {
+            self.truncate(new_len)
+            return
+        }
+        self.reserve(new_len - self.len())
+        while self.len() < new_len {
+            self.push(f())
+        }
+    }
+
+    /// Keeps the elements for which `f` holds, in their order.
+    pub fn retain<F: var fn(T) -> Bool>(var self, var f: F) {
+        self.isolate()
+        let length = self.len()
+        var kept = 0
+        var at = 0
+        while at < length {
+            let keep = f(self[at])
+            // SAFETY: the value moves back to a slot that was emptied, or drops.
+            unsafe {
+                if !keep {
+                    drop(self.take_at(at))
+                } else {
+                    if kept != at {
+                        self.move_element(at, kept)
+                    }
+                    kept += 1
+                }
+            }
+            at += 1
+        }
+        if length != 0 {
+            // SAFETY: the first `kept` slots hold the elements that stayed.
+            unsafe {
+                self.set_len(kept)
+            }
+        }
+    }
+
+    /// The bounds of `range` in this list, which it must lie inside.
+    fn resolve<R: RangeBounds<Int>>(self, range: R) -> (Int, Int) {
+        let length = self.len()
+        let start = match range.start_bound() {
+            Bound.Included(i) => i,
+            Bound.Excluded(i) => i + 1,
+            Bound.Unbounded => 0,
+        }
+        let end = match range.end_bound() {
+            Bound.Included(i) => i + 1,
+            Bound.Excluded(i) => i,
+            Bound.Unbounded => length,
+        }
+        if start < 0 || start > end || end > length {
+            range_fault(start, end, false, length)
+            sys.reported_fault()
+        }
+        (start, end)
+    }
+
+    /// Removes the elements in `range` and walks them.
+    pub fn drain<R: RangeBounds<Int>>(var self, range: R) -> ListDrain<T> {
+        let (start, end) = self.resolve(range)
+        var tail = self.split_off(end)
+        var removed = self.split_off(start)
+        self.append(var tail)
+        removed.reverse()
+        ListDrain { rest: removed }
+    }
+
+    /// Puts the values of `replace_with` where the elements in `range` were,
+    /// and walks what was there.
+    pub fn splice<R: RangeBounds<Int>, I: IntoIter<Item = T>>(
+        var self,
+        range: R,
+        move replace_with: I,
+    ) -> ListSplice<T, I.Iter> {
+        let (start, end) = self.resolve(range)
+        var tail = self.split_off(end)
+        var removed = self.split_off(start)
+        var source = replace_with.into_iter()
+        loop {
+            match source.next() {
+                Some(item) => self.push(item),
+                null => break,
+            }
+        }
+        self.append(var tail)
+        removed.reverse()
+        ListSplice { rest: removed, source: source }
+    }
+
+    /// Exchanges the elements at `i` and `j`.
+    pub fn swap(var self, i: Int, j: Int) {
+        self.require_index(i)
+        self.require_index(j)
+        self.isolate()
+        self.exchange(i, j)
+    }
+
+    /// `swap` of a list that is the only reference, at indexes that are in it.
+    fn exchange(var self, i: Int, j: Int) {
+        if i == j {
+            return
+        }
+        // SAFETY: each value goes into the slot the other left.
+        unsafe {
+            let first = self.take_at(i)
+            self.move_element(j, i)
+            self.put_at(j, first)
+        }
+    }
+
+    /// Reverses the elements from `low` up to `high`, of an isolated list.
+    fn reverse_between(var self, low: Int, high: Int) {
+        var low = low
+        var high = high - 1
+        while low < high {
+            self.exchange(low, high)
+            low += 1
+            high -= 1
+        }
+    }
+
+    pub fn reverse(var self) {
+        self.isolate()
+        self.reverse_between(0, self.len())
+    }
+
+    /// Moves the element at `mid` to the start, and those before it to the end.
+    pub fn rotate_left(var self, mid: Int) {
+        self.require_position(mid)
+        self.isolate()
+        let length = self.len()
+        self.reverse_between(0, mid)
+        self.reverse_between(mid, length)
+        self.reverse_between(0, length)
+    }
+
+    /// Moves the last `k` elements to the start.
+    pub fn rotate_right(var self, k: Int) {
+        self.require_position(k)
+        self.rotate_left(self.len() - k)
+    }
+
+    /// Writes what `f` gives to every element, in order.
+    pub fn fill_with<F: var fn() -> T>(var self, var f: F) {
+        var at = 0
+        while at < self.len() {
+            self[at] = f()
+            at += 1
+        }
+    }
+
+    /// Where `f` answers `Equal` in a list sorted to suit it, or `Err` of where
+    /// such an element goes.
+    pub fn binary_search_by<F: var fn(T) -> Ordering>(self, var f: F) -> Result<Int, Int> {
+        var low = 0
+        var high = self.len()
+        while low < high {
+            let mid = low + (high - low) / 2
+            match f(self[mid]) {
+                Ordering.Less => low = mid + 1,
+                Ordering.Greater => high = mid,
+                Ordering.Equal => return Ok(mid),
+            }
+        }
+        Err(low)
+    }
+
+    /// The first index at which `pred` does not hold, in a list whose elements
+    /// for which it holds come first.
+    pub fn partition_point<F: var fn(T) -> Bool>(self, var pred: F) -> Int {
+        var low = 0
+        var high = self.len()
+        while low < high {
+            let mid = low + (high - low) / 2
+            if pred(self[mid]) {
+                low = mid + 1
+            } else {
+                high = mid
+            }
+        }
+        low
+    }
+
+    /// The elements `size` at a time, each window one on from the last.
+    pub fn windows(self, size: Int) -> Windows<T> {
+        require_size(size)
+        Windows { items: self[..], size: size, at: 0 }
+    }
+
+    /// The elements in order, `size` at a time; the last chunk may be shorter.
+    pub fn chunks(self, size: Int) -> Chunks<T> {
+        require_size(size)
+        Chunks { items: self[..], size: size, at: 0 }
+    }
+
+    /// The elements in order, `size` at a time, without a shorter last chunk.
+    pub fn chunks_exact(self, size: Int) -> ChunksExact<T> {
+        require_size(size)
+        ChunksExact { items: self[..], size: size, at: 0 }
+    }
+
+    /// The elements in order, `size` at a time, to be changed.
+    pub fn chunks_mut(var self, size: Int) -> ChunksMut<T> {
+        var items = whole(var self)
+        items.chunks_mut(size)
+    }
+
+    /// The elements before `mid` and those from it.
+    pub fn split_at(self, mid: Int) -> (Slice<T>, Slice<T>) {
+        self.require_position(mid)
+        (self[..mid], self[mid..])
+    }
+
+    /// `split_at`, to be changed.
+    pub fn split_at_mut(var self, mid: Int) -> (MutSlice<T>, MutSlice<T>) {
+        var items = whole(var self)
+        items.split_at_mut(mid)
+    }
+
     /// The elements, to be read.
     pub fn as_slice(self) -> Slice<T> {
         self[..]
@@ -241,6 +832,543 @@ extend<T> List<T> {
     /// The elements, to be read and written.
     pub fn as_mut_slice(var self) -> MutSlice<T> {
         whole(var self)
+    }
+
+    /// Sorts by `cmp`, keeping the order of elements it calls equal.
+    pub fn sort_by<F: var fn(T, T) -> Ordering>(var self, var cmp: F) {
+        let length = self.len()
+        if length < 2 {
+            return
+        }
+        self.isolate()
+        var buffer: List<T> = List.with_capacity(length / 2)
+        self.merge_sort(var buffer, 0, length, var cmp)
+    }
+
+    /// Sorts `from..to`, using `buffer` for the shorter half of each merge.
+    fn merge_sort<F: var fn(T, T) -> Ordering>(
+        var self,
+        var buffer: List<T>,
+        from: Int,
+        to: Int,
+        var cmp: F,
+    ) {
+        if to - from <= SHORT_RUN {
+            self.insertion_sort(from, to, var cmp)
+            return
+        }
+        let mid = from + (to - from) / 2
+        self.merge_sort(var buffer, from, mid, var cmp)
+        self.merge_sort(var buffer, mid, to, var cmp)
+        // Halves that already stand in order need no merge.
+        if !is_less(cmp(self[mid], self[mid - 1])) {
+            return
+        }
+        let left = mid - from
+        // SAFETY: the left half moves to the buffer, which is empty.
+        unsafe {
+            var i = 0
+            while i < left {
+                buffer.put_at(i, self.take_at(from + i))
+                i += 1
+            }
+            buffer.set_len(left)
+        }
+        var i = 0
+        var j = mid
+        var at = from
+        while i < left && j < to {
+            if is_less(cmp(self[j], buffer[i])) {
+                if checked() && is_less(cmp(buffer[i], self[j])) {
+                    // Each of the two was less than the other.
+                    sys.contract_violated()
+                }
+                // SAFETY: `at` is behind `j`, in a slot that was emptied.
+                unsafe {
+                    self.move_element(j, at)
+                }
+                j += 1
+            } else {
+                // SAFETY: the value moves from the buffer to an emptied slot.
+                unsafe {
+                    self.put_at(at, buffer.take_at(i))
+                }
+                i += 1
+            }
+            at += 1
+        }
+        // SAFETY: what is left of the buffer fills the slots before `j`.
+        unsafe {
+            while i < left {
+                self.put_at(at, buffer.take_at(i))
+                i += 1
+                at += 1
+            }
+            buffer.set_len(0)
+        }
+    }
+
+    fn insertion_sort<F: var fn(T, T) -> Ordering>(var self, from: Int, to: Int, var cmp: F) {
+        var i = from + 1
+        while i < to {
+            var j = i
+            while j > from && is_less(cmp(self[j], self[j - 1])) {
+                self.exchange(j, j - 1)
+                j -= 1
+            }
+            i += 1
+        }
+    }
+
+    /// Sorts by `cmp` in place; equal elements may change their order.
+    pub fn sort_unstable_by<F: var fn(T, T) -> Ordering>(var self, var cmp: F) {
+        let length = self.len()
+        if length < 2 {
+            return
+        }
+        self.isolate()
+        var depth = 0
+        var rest = length
+        while rest > 1 {
+            rest /= 2
+            depth += 2
+        }
+        self.quick_sort(0, length, depth, var cmp)
+    }
+
+    /// Sorts `from..to`, by a heap once `depth` splits have been bad ones.
+    fn quick_sort<F: var fn(T, T) -> Ordering>(
+        var self,
+        from: Int,
+        to: Int,
+        depth: Int,
+        var cmp: F,
+    ) {
+        var from = from
+        var to = to
+        var depth = depth
+        while to - from > SHORT_RUN {
+            if depth == 0 {
+                self.heap_sort(from, to, var cmp)
+                return
+            }
+            depth -= 1
+            let pivot = self.partition(from, to, var cmp)
+            // The shorter side recurses, so the stack stays shallow.
+            if pivot - from < to - pivot {
+                self.quick_sort(from, pivot, depth, var cmp)
+                from = pivot + 1
+            } else {
+                self.quick_sort(pivot + 1, to, depth, var cmp)
+                to = pivot
+            }
+        }
+        self.insertion_sort(from, to, var cmp)
+    }
+
+    /// Orders the elements at three indexes.
+    fn order_three<F: var fn(T, T) -> Ordering>(var self, a: Int, b: Int, c: Int, var cmp: F) {
+        if is_less(cmp(self[b], self[a])) {
+            self.exchange(a, b)
+        }
+        if is_less(cmp(self[c], self[b])) {
+            self.exchange(b, c)
+            if is_less(cmp(self[b], self[a])) {
+                self.exchange(a, b)
+            }
+        }
+    }
+
+    /// Puts a middling element of `from..to` where all before it are not more
+    /// and all after it not less, and gives its index.
+    fn partition<F: var fn(T, T) -> Ordering>(var self, from: Int, to: Int, var cmp: F) -> Int {
+        let mid = from + (to - from) / 2
+        let last = to - 1
+        if to - from > 128 {
+            let step = (to - from) / 8
+            self.order_three(from, from + step, from + 2 * step, var cmp)
+            self.order_three(mid - step, mid, mid + step, var cmp)
+            self.order_three(last - 2 * step, last - step, last, var cmp)
+            self.order_three(from + step, mid, last - step, var cmp)
+        } else {
+            self.order_three(from, mid, last, var cmp)
+        }
+        self.exchange(from, mid)
+        var i = from + 1
+        var j = last
+        loop {
+            while i <= j && is_less(cmp(self[i], self[from])) {
+                i += 1
+            }
+            while j >= i && is_less(cmp(self[from], self[j])) {
+                j -= 1
+            }
+            if i >= j {
+                break
+            }
+            self.exchange(i, j)
+            i += 1
+            j -= 1
+        }
+        self.exchange(from, j)
+        j
+    }
+
+    /// Moves the element `root` of the heap at `from` down to its place.
+    fn sift_down<F: var fn(T, T) -> Ordering>(
+        var self,
+        from: Int,
+        root: Int,
+        length: Int,
+        var cmp: F,
+    ) {
+        var root = root
+        loop {
+            var child = 2 * root + 1
+            if child >= length {
+                break
+            }
+            if child + 1 < length && is_less(cmp(self[from + child], self[from + child + 1])) {
+                child += 1
+            }
+            if !is_less(cmp(self[from + root], self[from + child])) {
+                break
+            }
+            self.exchange(from + root, from + child)
+            root = child
+        }
+    }
+
+    fn heap_sort<F: var fn(T, T) -> Ordering>(var self, from: Int, to: Int, var cmp: F) {
+        let length = to - from
+        var root = length / 2
+        while root > 0 {
+            root -= 1
+            self.sift_down(from, root, length, var cmp)
+        }
+        var end = length
+        while end > 1 {
+            end -= 1
+            self.exchange(from, from + end)
+            self.sift_down(from, 0, end, var cmp)
+        }
+    }
+}
+
+/// The longest run that is sorted by insertion.
+const SHORT_RUN: Int = 20
+
+fn is_less(order: Ordering) -> Bool {
+    match order {
+        Ordering.Less => true,
+        _ => false,
+    }
+}
+
+/// Faults for a chunk or window size below 1.
+fn require_size(size: Int) {
+    if size <= 0 {
+        sys.contract_violated()
+    }
+}
+
+extend<T: TotalOrd> List<T> {
+    /// Sorts in order, keeping the order of equal elements.
+    pub fn sort(var self) {
+        self.sort_by(|a, b| a.cmp(b))
+    }
+
+    /// Sorts in order, in place.
+    pub fn sort_unstable(var self) {
+        self.sort_unstable_by(|a, b| a.cmp(b))
+    }
+
+    /// Where `x` is in a sorted list, or `Err` of where it goes.
+    pub fn binary_search(self, x: T) -> Result<Int, Int> {
+        self.binary_search_by(|item| item.cmp(x))
+    }
+}
+
+extend<T: ?Copyable> List<T> {
+    /// Sorts by the key of each element, keeping the order of equal keys.
+    pub fn sort_by_key<K: TotalOrd, F: var fn(T) -> K>(var self, var key: F) {
+        self.sort_by(|a, b| key(a).cmp(key(b)))
+    }
+}
+
+extend<T: Eq> List<T> {
+    /// The index of the first element equal to `x`.
+    pub fn index_of(self, x: T) -> Int? {
+        var at = 0
+        while at < self.len() {
+            if self[at] == x {
+                return Some(at)
+            }
+            at += 1
+        }
+        null
+    }
+
+    pub fn contains(self, x: T) -> Bool {
+        var at = 0
+        while at < self.len() {
+            if self[at] == x {
+                return true
+            }
+            at += 1
+        }
+        false
+    }
+
+    /// Whether the elements from `from` on begin with `needle`.
+    fn stands_at(self, from: Int, needle: Slice<T>) -> Bool {
+        var at = 0
+        while at < needle.len() {
+            if self[from + at] != needle[at] {
+                return false
+            }
+            at += 1
+        }
+        true
+    }
+
+    pub fn starts_with(self, needle: Slice<T>) -> Bool {
+        needle.len() <= self.len() && self.stands_at(0, needle)
+    }
+
+    pub fn ends_with(self, needle: Slice<T>) -> Bool {
+        needle.len() <= self.len() && self.stands_at(self.len() - needle.len(), needle)
+    }
+
+    /// Drops each element that equals the one kept before it.
+    pub fn dedup(var self) {
+        let length = self.len()
+        if length < 2 {
+            return
+        }
+        self.isolate()
+        var kept = 1
+        var at = 1
+        while at < length {
+            let repeated = self[at] == self[kept - 1]
+            // SAFETY: the value moves back to a slot that was emptied, or drops.
+            unsafe {
+                if repeated {
+                    drop(self.take_at(at))
+                } else {
+                    if kept != at {
+                        self.move_element(at, kept)
+                    }
+                    kept += 1
+                }
+            }
+            at += 1
+        }
+        // SAFETY: the first `kept` slots hold the elements that stayed.
+        unsafe {
+            self.set_len(kept)
+        }
+    }
+}
+
+extend<T: ?Copyable + Clone> List<T> {
+    /// A list of a clone of each element of `s`.
+    pub fn from_slice(s: Slice<T>) -> List<T> {
+        var out: List<T> = List.with_capacity(s.len())
+        out.extend_from_slice(s)
+        out
+    }
+
+    /// `n` clones of `value`.
+    pub fn filled(n: Int, value: T) -> List<T> {
+        var out: List<T> = List.with_capacity(n)
+        var at = 0
+        while at < n {
+            out.push(value.clone())
+            at += 1
+        }
+        out
+    }
+
+    /// A clone of the element at `i`, if there is one.
+    pub fn get(self, i: Int) -> T? {
+        if i < 0 || i >= self.len() {
+            return null
+        }
+        Some(self[i].clone())
+    }
+
+    pub fn first(self) -> T? {
+        self.get(0)
+    }
+
+    pub fn last(self) -> T? {
+        self.get(self.len() - 1)
+    }
+
+    /// Adds a clone of each element of `s`.
+    pub fn extend_from_slice(var self, s: Slice<T>) {
+        self.reserve(s.len())
+        var at = 0
+        while at < s.len() {
+            self.push(s[at].clone())
+            at += 1
+        }
+    }
+
+    /// Makes the list `new_len` long, adding clones of `value`.
+    pub fn resize(var self, new_len: Int, value: T) {
+        require_counted(new_len)
+        if new_len <= self.len() {
+            self.truncate(new_len)
+            return
+        }
+        self.reserve(new_len - self.len())
+        while self.len() < new_len {
+            self.push(value.clone())
+        }
+    }
+
+    /// Writes a clone of `value` to every element.
+    pub fn fill(var self, value: T) {
+        var at = 0
+        while at < self.len() {
+            self[at] = value.clone()
+            at += 1
+        }
+    }
+
+    /// A list of a clone of each element.
+    pub fn to_list(self) -> List<T> {
+        List.from_slice(self[..])
+    }
+}
+
+extend<T: ?Copyable + Clone> List<List<T>> {
+    /// The elements of every list, one list after another.
+    pub fn concat(self) -> List<T> {
+        var out: List<T> = List.new()
+        var at = 0
+        while at < self.len() {
+            out.extend_from_slice(self[at][..])
+            at += 1
+        }
+        out
+    }
+
+    /// `concat` with the elements of `sep` between each two lists.
+    pub fn join(self, sep: Slice<T>) -> List<T> {
+        var out: List<T> = List.new()
+        var at = 0
+        while at < self.len() {
+            if at > 0 {
+                out.extend_from_slice(sep)
+            }
+            out.extend_from_slice(self[at][..])
+            at += 1
+        }
+        out
+    }
+}
+
+/// The elements a `drain` removed.
+pub struct ListDrain<T: ?Copyable> {
+    /// The elements still to give, the next one last.
+    rest: List<T>
+}
+
+extend<T> ListDrain<T>: Iter {
+    type Item = T
+
+    fn next(var self) -> T? {
+        self.rest.pop()
+    }
+}
+
+/// The elements a `splice` removed.
+pub struct ListSplice<T: ?Copyable, I> {
+    rest: List<T>
+    /// The walk that gave the new elements.
+    source: I
+}
+
+extend<T, I> ListSplice<T, I>: Iter {
+    type Item = T
+
+    fn next(var self) -> T? {
+        self.rest.pop()
+    }
+}
+
+/// The windows of a slice, in order.
+@borrow
+pub struct Windows<T: ?Copyable> {
+    items: Slice<T>
+    size: Int
+    at: Int
+}
+
+extend<T> Windows<T>: Iter {
+    type Item = Slice<T>
+
+    fn next(var self) -> Slice<T>? {
+        if self.size > self.items.len() - self.at {
+            return null
+        }
+        let at = self.at
+        self.at += 1
+        Some(self.items[at..at + self.size])
+    }
+}
+
+/// The chunks of a slice, in order.
+@borrow
+pub struct Chunks<T: ?Copyable> {
+    items: Slice<T>
+    size: Int
+    at: Int
+}
+
+extend<T> Chunks<T>: Iter {
+    type Item = Slice<T>
+
+    fn next(var self) -> Slice<T>? {
+        let left = self.items.len() - self.at
+        if left <= 0 {
+            return null
+        }
+        let count = if left < self.size { left } else { self.size }
+        let at = self.at
+        self.at += count
+        Some(self.items[at..at + count])
+    }
+}
+
+/// The chunks of a slice that have the full size, in order.
+@borrow
+pub struct ChunksExact<T: ?Copyable> {
+    items: Slice<T>
+    size: Int
+    at: Int
+}
+
+extend<T> ChunksExact<T>: Iter {
+    type Item = Slice<T>
+
+    fn next(var self) -> Slice<T>? {
+        if self.size > self.items.len() - self.at {
+            return null
+        }
+        let at = self.at
+        self.at += self.size
+        Some(self.items[at..at + self.size])
+    }
+}
+
+extend<T> List<T> {
+    /// The elements in order.
+    pub fn iter(self) -> SliceIter<T> {
+        SliceIter { items: self[..], at: 0 }
     }
 }
 
@@ -258,7 +1386,7 @@ extend<T> List<T>: IndexMut<Int> {
     }
 }
 
-fn whole<T>(var items: MutSlice<T>) -> MutSlice<T> {
+fn whole<T: ?Copyable>(var items: MutSlice<T>) -> MutSlice<T> {
     items
 }
 
@@ -292,7 +1420,7 @@ extend<T> List<T>: IntoIter {
 
 /// Elements that another value holds.
 @borrow
-pub struct Slice<T> {
+pub struct Slice<T: ?Copyable> {
     handle: USize
 }
 
@@ -316,7 +1444,7 @@ extend<T> Slice<T>: Index<Int> {
 
 /// Elements that another value holds, which may be written through it.
 @borrow
-pub struct MutSlice<T> {
+pub struct MutSlice<T: ?Copyable> {
     handle: USize
 }
 
@@ -330,8 +1458,8 @@ extend<T> MutSlice<T> {
     }
 
     /// The places of the elements, in order, to be changed.
-    pub fn iter_mut(self) -> IterMut<T> {
-        IterMut { items: self, at: 0 }
+    pub fn iter_mut(self) -> SliceIterMut<T> {
+        SliceIterMut { items: self, at: 0 }
     }
 }
 
@@ -376,12 +1504,12 @@ pub struct MutRef<T: ?Copyable> {
 
 /// The places of the elements of a slice, in order.
 @borrow
-pub struct IterMut<T> {
+pub struct SliceIterMut<T> {
     items: MutSlice<T>
     at: Int
 }
 
-extend<T> IterMut<T>: Iter {
+extend<T> SliceIterMut<T>: Iter {
     type Item = MutRef<T>
 
     fn next(var self) -> MutRef<T>? {
@@ -394,8 +1522,14 @@ extend<T> IterMut<T>: Iter {
     }
 }
 
+/// The place of the element of `items` at `at`, to be read, which the compiler
+/// writes.
+fn element_ref<T: ?Copyable>(items: Slice<T>, at: Int) -> Ref<T> {
+    loop {}
+}
+
 /// The place of the element of `items` at `at`, which the compiler writes.
-fn element<T>(items: MutSlice<T>, at: Int) -> MutRef<T> {
+fn element<T: ?Copyable>(items: MutSlice<T>, at: Int) -> MutRef<T> {
     loop {}
 }
 
@@ -469,4 +1603,164 @@ pub fn collect<I: IntoIter>(source: I) -> List<I.Item> {
         items.push(item)
     }
     items
+}
+
+extend<T: Eq> List<T>: Eq {
+    fn eq(self, other: Self) -> Bool {
+        if self.len() != other.len() {
+            return false
+        }
+        var at = 0
+        while at < self.len() {
+            if self[at] != other[at] {
+                return false
+            }
+            at += 1
+        }
+        true
+    }
+}
+
+extend<T: Ord> List<T>: Ord {
+    /// The order of the first elements that are not equal, then of the lengths.
+    fn compare(self, other: Self) -> Ordering? {
+        var at = 0
+        while at < self.len() && at < other.len() {
+            match self[at].compare(other[at]) {
+                Some(Ordering.Equal) => {}
+                result => return result,
+            }
+            at += 1
+        }
+        self.len().compare(other.len())
+    }
+}
+
+extend<T: TotalOrd> List<T>: TotalOrd {
+    fn cmp(self, other: Self) -> Ordering {
+        var at = 0
+        while at < self.len() && at < other.len() {
+            match self[at].cmp(other[at]) {
+                Ordering.Equal => {}
+                result => return result,
+            }
+            at += 1
+        }
+        self.len().cmp(other.len())
+    }
+}
+
+extend<T: Hash> List<T>: Hash {
+    fn hash<H: Hasher>(self, var h: H) {
+        h.write_u64(self.len() as UInt64)
+        var at = 0
+        while at < self.len() {
+            self[at].hash(var h)
+            at += 1
+        }
+    }
+}
+
+extend<T: Debug> List<T>: Debug {
+    fn fmt(self, var f: Formatter) -> Result<Null, FmtError> {
+        f.write("[")?
+        var at = 0
+        while at < self.len() {
+            if at > 0 {
+                f.write(", ")?
+            }
+            self[at].fmt(var f)?
+            at += 1
+        }
+        f.write("]")
+    }
+}
+
+extend<T: Eq> Slice<T>: Eq {
+    fn eq(self, other: Self) -> Bool {
+        if self.len() != other.len() {
+            return false
+        }
+        var at = 0
+        while at < self.len() {
+            if self[at] != other[at] {
+                return false
+            }
+            at += 1
+        }
+        true
+    }
+}
+
+extend<T: Ord> Slice<T>: Ord {
+    /// The order of the first elements that are not equal, then of the lengths.
+    fn compare(self, other: Self) -> Ordering? {
+        var at = 0
+        while at < self.len() && at < other.len() {
+            match self[at].compare(other[at]) {
+                Some(Ordering.Equal) => {}
+                result => return result,
+            }
+            at += 1
+        }
+        self.len().compare(other.len())
+    }
+}
+
+extend<T: TotalOrd> Slice<T>: TotalOrd {
+    fn cmp(self, other: Self) -> Ordering {
+        var at = 0
+        while at < self.len() && at < other.len() {
+            match self[at].cmp(other[at]) {
+                Ordering.Equal => {}
+                result => return result,
+            }
+            at += 1
+        }
+        self.len().cmp(other.len())
+    }
+}
+
+extend<T: Hash> Slice<T>: Hash {
+    fn hash<H: Hasher>(self, var h: H) {
+        h.write_u64(self.len() as UInt64)
+        var at = 0
+        while at < self.len() {
+            self[at].hash(var h)
+            at += 1
+        }
+    }
+}
+
+extend<T: Debug> Slice<T>: Debug {
+    fn fmt(self, var f: Formatter) -> Result<Null, FmtError> {
+        f.write("[")?
+        var at = 0
+        while at < self.len() {
+            if at > 0 {
+                f.write(", ")?
+            }
+            self[at].fmt(var f)?
+            at += 1
+        }
+        f.write("]")
+    }
+}
+
+extend<T: ?Copyable> List<T>: Default {
+    fn default() -> Self {
+        List.new()
+    }
+}
+
+extend<T: ?Copyable + Clone> List<T>: Clone {
+    fn clone(self) -> Self {
+        self.to_list()
+    }
+}
+
+extend<T> Slice<T>: Clone {
+    fn clone(self) -> Self {
+        self
+    }
 }

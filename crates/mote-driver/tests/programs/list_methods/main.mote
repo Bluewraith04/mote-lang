@@ -1,0 +1,275 @@
+//! Every method of `List`, with its sorting.
+
+import std.mem
+import std.mem.alloc_stats
+import std.sys
+
+fn check(holds: Bool) {
+    if !holds {
+        sys.exit(1)
+    }
+}
+
+fn list(items: Slice<Int>) -> List<Int> {
+    List.from_slice(items)
+}
+
+fn is(found: List<Int>, wanted: Slice<Int>) -> Bool {
+    found.as_slice() == wanted
+}
+
+fn editing() {
+    var a: List<Int> = List.with_capacity(3)
+    check(a.is_empty() && a.capacity() == 3 && a.pop() == null)
+    a.push(1)
+    a.push(2)
+    let kept = a
+    a.insert(1, 9)
+    a.insert(3, 7)
+    check(is(a, [1, 9, 2, 7]) && is(kept, [1, 2]))
+    check(a.remove(1) == 9 && is(a, [1, 2, 7]))
+    check(a.swap_remove(0) == 1 && is(a, [7, 2]))
+    check(a.pop() == Some(2) && is(a, [7]))
+
+    var b = list([1, 2, 3, 4, 5])
+    b.truncate(3)
+    var tail = list([8, 9])
+    b.append(var tail)
+    check(is(b, [1, 2, 3, 8, 9]) && tail.is_empty())
+    let back = b.split_off(3)
+    check(is(b, [1, 2, 3]) && is(back, [8, 9]))
+    b.extend(back)
+    b.extend_from_slice([4, 4])
+    check(is(b, [1, 2, 3, 8, 9, 4, 4]))
+    b.dedup()
+    check(is(b, [1, 2, 3, 8, 9, 4]))
+    b.retain(|x| x % 2 == 0)
+    check(is(b, [2, 8, 4]))
+    b.resize(5, 6)
+    check(is(b, [2, 8, 4, 6, 6]))
+    var next = 0
+    b.resize_with(7, || {
+        next += 1
+        next
+    })
+    check(is(b, [2, 8, 4, 6, 6, 1, 2]))
+
+    var c = list([0, 1, 2, 3, 4, 5])
+    var gone = 0
+    for x in c.drain(1..3) {
+        gone = gone * 10 + x
+    }
+    check(gone == 12 && is(c, [0, 3, 4, 5]))
+    var old = 0
+    for x in c.splice(1..=2, list([7, 7, 7])) {
+        old = old * 10 + x
+    }
+    check(old == 34 && is(c, [0, 7, 7, 7, 5]))
+    for _ in c.drain(..) {}
+    check(c.is_empty())
+
+    var d = list([1, 2, 3, 4, 5])
+    let before = d
+    d.swap(0, 4)
+    d.reverse()
+    check(is(d, [1, 4, 3, 2, 5]) && is(before, [1, 2, 3, 4, 5]))
+    d.rotate_left(2)
+    check(is(d, [3, 2, 5, 1, 4]))
+    d.rotate_right(2)
+    check(is(d, [1, 4, 3, 2, 5]))
+    d.fill(3)
+    check(is(d, [3, 3, 3, 3, 3]))
+    var k = 0
+    d.fill_with(|| {
+        k += 1
+        k
+    })
+    check(is(d, [1, 2, 3, 4, 5]))
+    d.clear()
+    check(d.is_empty() && is(before, [1, 2, 3, 4, 5]))
+}
+
+fn room() {
+    var a = list([1, 2, 3])
+    a.reserve(100)
+    check(a.capacity() >= 103 && a.len() == 3)
+    a.shrink_to_fit()
+    check(a.capacity() == 3 && is(a, [1, 2, 3]))
+    check(a.try_reserve(10).is_ok() && a.capacity() >= 13)
+    check(a.try_reserve(Int.MAX).is_err() && is(a, [1, 2, 3]))
+}
+
+fn looking() {
+    var a = list([10, 20, 30, 40, 50])
+    check(a.get(0) == Some(10) && a.get(5) == null && a.get(-1) == null)
+    check(a.first() == Some(10) && a.last() == Some(50))
+    check(a.contains(30) && !a.contains(31))
+    check(a.index_of(40) == Some(3) && a.index_of(1) == null)
+    check(a.starts_with([10, 20]) && a.ends_with([50]) && !a.starts_with([20]))
+    check(a.binary_search(30) == Ok(2) && a.binary_search(35) == Err(3))
+    check(a.partition_point(|x| x < 25) == 2)
+    var sum = 0
+    for w in a.windows(2) {
+        sum += w[1] - w[0]
+    }
+    check(sum == 40)
+    var chunks = 0
+    for c in a.chunks(2) {
+        chunks = chunks * 10 + c.len()
+    }
+    var exact = 0
+    for c in a.chunks_exact(2) {
+        exact = exact * 10 + c.len()
+    }
+    check(chunks == 221 && exact == 22)
+    let (front, rest) = a.split_at(2)
+    check(front.len() == 2 && rest[0] == 30)
+    var walked = 0
+    for x in a.iter() {
+        walked += x
+    }
+    check(walked == 150)
+    check(a.get_ref(9).is_none())
+
+    match a.get_mut(0) {
+        Some(var x) => {
+            let old = mem.get(x)
+            mem.set(var x, old + 1)
+        }
+        null => check(false),
+    }
+    match a.last_mut() {
+        Some(var x) => {
+            let old = mem.get(x)
+            mem.set(var x, old + 1)
+        }
+        null => check(false),
+    }
+    check(a[0] == 11 && a[4] == 51)
+    for c in a.chunks_mut(2) {
+        c[0] = 0
+    }
+    check(is(a, [0, 20, 0, 40, 0]))
+    var (low, high) = a.split_at_mut(2)
+    low[0] = 1
+    high[0] = 2
+    check(is(a, [1, 20, 2, 40, 0]))
+}
+
+fn traits() {
+    let a = list([1, 2, 3])
+    let b = list([1, 2, 4])
+    check(a == a && a != b && a < b && b > list([1, 2]))
+    check(List.filled(3, 7) == list([7, 7, 7]))
+    check(a.clone() == a && a.to_list() == a)
+    var rows: List<List<Int>> = List.new()
+    rows.push(a)
+    rows.push(b)
+    check(is(rows.concat(), [1, 2, 3, 1, 2, 4]))
+    check(is(rows.join([0]), [1, 2, 3, 0, 1, 2, 4]))
+}
+
+/// The next number of a small generator.
+fn step(seed: Int) -> Int {
+    (seed * 1103 + 12345) % 100003
+}
+
+/// Numbers in an order that `shape` picks.
+fn input(shape: Int, count: Int) -> List<Int> {
+    var out: List<Int> = List.new()
+    var seed = count + 1
+    var i = 0
+    while i < count {
+        seed = step(seed)
+        out.push(
+            if shape == 0 {
+                seed
+            } else if shape == 1 {
+                i
+            } else if shape == 2 {
+                count - i
+            } else if shape == 3 {
+                7
+            } else {
+                seed % 4
+            },
+        )
+        i += 1
+    }
+    out
+}
+
+fn ordered(items: List<Int>) -> Bool {
+    for pair in items.windows(2) {
+        if pair[0] > pair[1] {
+            return false
+        }
+    }
+    true
+}
+
+fn total(items: List<Int>) -> Int {
+    var out = 0
+    for x in items {
+        out += x
+    }
+    out
+}
+
+struct Card {
+    rank: Int
+    at: Int
+}
+
+fn sorting(longest: Int) {
+    var count = 0
+    while count <= longest {
+        var shape = 0
+        while shape < 5 {
+            let start = input(shape, count)
+            var a = start
+            a.sort()
+            var b = start
+            b.sort_unstable()
+            check(ordered(a) && a == b && total(a) == total(start))
+            shape += 1
+        }
+        count = count * 2 + 1
+    }
+
+    var cards: List<Card> = List.new()
+    var i = 0
+    while i < 100 {
+        cards.push(Card { rank: i * 7 % 5, at: i })
+        i += 1
+    }
+    var by_key = cards
+    by_key.sort_by_key(|card| card.rank)
+    for pair in by_key.windows(2) {
+        check(
+            pair[0].rank < pair[1].rank || pair[0].rank == pair[1].rank && pair[0].at < pair[1].at,
+        )
+    }
+    cards.sort_by(|a, b| b.at.cmp(a.at))
+    check(cards[0].at == 99 && cards[99].at == 0)
+}
+
+const SORTED: Int = sorted_at_compile_time()
+
+fn sorted_at_compile_time() -> Int {
+    var a = list([5, 2, 4, 1, 3])
+    a.sort()
+    a[0] * 10000 + a[1] * 1000 + a[2] * 100 + a[3] * 10 + a[4]
+}
+
+fn main() {
+    let before = alloc_stats().live_blocks
+    editing()
+    room()
+    looking()
+    traits()
+    sorting(1023)
+    check(SORTED == 12345)
+    check(alloc_stats().live_blocks == before)
+    println("methods ok")
+}

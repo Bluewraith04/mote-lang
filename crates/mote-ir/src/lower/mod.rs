@@ -498,7 +498,9 @@ impl Lowerer<'_, '_> {
         } else if self.map.std_item("mem", "set") == written {
             self.set(declared);
         } else if self.memory_body(declared) {
-        } else if self.map.std_item("list", "element") == written {
+        } else if self.map.std_item("list", "element") == written
+            || self.map.std_item("list", "element_ref") == written
+        {
             self.element();
         } else if let Ok(value) = self.lower_expr(root) {
             let values: Vec<ValueId> = value.into_iter().collect();
