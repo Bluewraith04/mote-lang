@@ -142,6 +142,15 @@ pub fn needs_drop(cx: &Cx<'_>, map: &DefMap, ty: Ty) -> bool {
     })
 }
 
+/// Whether dropping a value of `ty`, which names no parameter, runs code of the
+/// program.
+pub fn observable_drop(cx: &Cx<'_>, map: &DefMap, ty: Ty) -> bool {
+    let skip = map.std_item("mem", "MaybeUninit");
+    contains(cx, map, ty, skip, &mut FxHashSet::default(), &mut |ty| {
+        implements_drop(cx, map, ty)
+    })
+}
+
 /// Whether `ty` itself, apart from what it holds, implements `Drop`.
 pub fn implements_drop(cx: &Cx<'_>, map: &DefMap, ty: Ty) -> bool {
     let Some(drop) = map.lang_item(Lang::Drop) else {

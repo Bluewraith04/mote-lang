@@ -22,6 +22,9 @@ use crate::opt::Opt;
 use crate::runtime::{self, FaultSite};
 use crate::translate::{self, Env, Imports, Sites, clif_signature, intrinsic_symbol};
 
+/// The bytes of stack the program starts with, as a built executable has.
+const MAIN_STACK: usize = 8 << 20;
+
 /// The target this process runs on, if the compiler has it.
 pub fn host_target() -> Option<Target> {
     if cfg!(all(target_arch = "x86_64", target_os = "windows")) {
@@ -76,8 +79,17 @@ impl Program {
         // SAFETY: the address is the finalized code of a function that takes
         // nothing and gives nothing, in the convention of the host.
         let entry: extern "C" fn() = unsafe { std::mem::transmute(address) };
-        entry();
-        Ok(())
+        std::thread::scope(|scope| {
+            let thread = std::thread::Builder::new()
+                .name("main".to_string())
+                .stack_size(MAIN_STACK)
+                .spawn_scoped(scope, move || entry())
+                .map_err(|error| RunError::Thread(error.to_string()))?;
+            if let Err(panic) = thread.join() {
+                std::panic::resume_unwind(panic);
+            }
+            Ok(())
+        })
     }
 
     /// Calls a function of up to four `i64` parameters that gives one `i64` or

@@ -54,6 +54,16 @@ const RING_AT: USize = 49
 /// The bytes the program asked for and holds.
 const ASKED: USize = 50
 
+// The words of the drops that are under way.
+/// How many destroys of objects run inside each other.
+pub(pkg) const DEPTH: USize = 51
+
+/// The two words of the objects whose destroy waits.
+pub(pkg) const WAITING: USize = 52
+
+/// Whether the deep drop chain has been told of.
+pub(pkg) const WARNED: USize = 54
+
 /// How many blocks given back wait before reuse.
 const QUARANTINE: USize = 1024
 
@@ -173,6 +183,11 @@ fn word(base: USize, index: USize) -> USize {
 
 fn heap(index: USize) -> USize {
     word(state().address(), index)
+}
+
+/// The address of a word of the heap that another module keeps.
+pub(pkg) fn kept(index: USize) -> USize {
+    heap(index)
 }
 
 fn round_up(value: USize, unit: USize) -> USize {
@@ -622,10 +637,15 @@ unsafe fn purge(segment: USize, now: UInt64) {
     }
 }
 
-/// Writes what went wrong with a block and ends the program.
-pub(pkg) fn heap_fault(message: StrSlice) -> Never {
+/// Writes `message` to the error stream.
+pub(pkg) fn complain(message: StrSlice) {
     var out = stderr()
     let _ = out.write(message)
+}
+
+/// Writes what went wrong with a block and ends the program.
+pub(pkg) fn heap_fault(message: StrSlice) -> Never {
+    complain(message)
     sys.reported_fault()
 }
 

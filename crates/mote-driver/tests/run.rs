@@ -21,6 +21,11 @@ fn boxes_share_until_one_writes() {
 }
 
 #[test]
+fn a_long_chain_of_boxes_is_freed_without_recursion() {
+    passes("box_chains", "two\none\nzero\nchains ok\n");
+}
+
+#[test]
 fn hello_world_prints_its_line() {
     passes("hello", "hello\n");
 }

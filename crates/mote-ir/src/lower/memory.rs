@@ -2,20 +2,25 @@
 
 use mote_base::{Code, Diag, Span};
 use mote_types::config::build_config;
-use mote_types::copy::needs_drop;
+use mote_types::copy::{needs_drop, observable_drop};
 use mote_types::markers::Marker;
 use mote_types::sig::Convention;
 use mote_types::ty::{DefId, IntTy};
 use mote_types::{Ty, TyList, adt_instance, holds, item_signature};
 
-use super::{Diverged, Lowerer, Val};
-use crate::ir::{BinOp, Callee, CastOp, FaultKind, IntPred, Intrinsic, Op, Tag, Type, ValueId};
+use super::{Diverged, Lowerer, Ref, Val, instance_name};
+use crate::ir::{
+    BinOp, Callee, CalleeRef, CastOp, FaultKind, IntPred, Intrinsic, Op, Signature, Tag, Type,
+    ValueId,
+};
 
 impl Lowerer<'_, '_> {
     /// Writes the body being lowered, if it is one of the functions of pointers
     /// and raw memory.
     pub(super) fn memory_body(&mut self, declared: &[(Convention, Ty)]) -> bool {
-        const MEM: [&str; 30] = [
+        const MEM: [&str; 32] = [
+            "destroy_of",
+            "observable",
             "duplicate",
             "check_aligned",
             "misalignment",
@@ -58,11 +63,13 @@ impl Lowerer<'_, '_> {
             "is_null",
         ];
         const ALLOC: [&str; 3] = ["state", "interpreted", "checked"];
+        const OBJECT: [&str; 1] = ["run_glue"];
         let written = Some(self.body_instance.0);
         let modules = [
             ("mem", &MEM[..]),
             ("rt.sys", &SYS[..]),
             ("rt.alloc", &ALLOC[..]),
+            ("rt.object", &OBJECT[..]),
         ];
         let Some(name) = modules.iter().find_map(|&(module, names)| {
             let mut names = names.iter();
@@ -87,6 +94,15 @@ impl Lowerer<'_, '_> {
                 let at = self.argument(0);
                 let aligned = *name == "load";
                 self.load_at(at, type_argument(0), aligned)
+            }
+            "destroy_of" => Some(self.destroy_of(type_argument(0))),
+            "observable" => {
+                let shows = observable_drop(self.cx, &self.map, type_argument(0));
+                Some(self.b.iconst(Type::I8, u128::from(shows)))
+            }
+            "run_glue" => {
+                self.run_glue();
+                None
             }
             "duplicate" => {
                 let at = self.argument(0);
@@ -240,6 +256,54 @@ impl Lowerer<'_, '_> {
         let values = value.into_iter().collect();
         self.b.emit(Op::Ret(values), &[], None);
         true
+    }
+
+    /// The address of the function that destroys a box of `held`.
+    fn destroy_of(&mut self, held: Ty) -> ValueId {
+        let Some(function) = self.map.std_item("mem", "box_destroy") else {
+            mote_base::ice!("`std.mem` has no `box_destroy`");
+        };
+        let args = TyList::new(&[held]);
+        let map = self.map.clone();
+        let name = instance_name(self.cx, &map, function, args);
+        self.refer(name.clone(), Ref::Function((function, args)));
+        let glue = CalleeRef {
+            name,
+            sig: self.glue_signature(),
+            suspends: false,
+        };
+        let code = self.b.emit1(Op::FuncAddr(glue), Type::Ptr, None);
+        let width = Ty::Int(IntTy::USize);
+        let slot = self.new_slot(width);
+        self.store_to(slot, width, code);
+        let Some(address) = self.load_from(slot, width) else {
+            mote_base::ice!("`USize` has a value");
+        };
+        address
+    }
+
+    /// The body of `run_glue`: a call of the function at an address.
+    fn run_glue(&mut self) {
+        let (glue, object) = (self.argument(0), self.argument(1));
+        let slot = self.new_slot(Ty::Int(IntTy::USize));
+        self.store_to(slot, Ty::Int(IntTy::USize), glue);
+        let load = Op::Load {
+            ptr: slot,
+            align: 1,
+        };
+        let code = self.b.emit1(load, Type::Ptr, None);
+        let callee = Callee::Indirect(self.glue_signature());
+        let op = Op::Call {
+            callee,
+            args: vec![code, object],
+        };
+        self.b.emit(op, &[], None);
+    }
+
+    /// The signature of a function that destroys an object.
+    fn glue_signature(&mut self) -> Signature {
+        let object = (Convention::Read, Ty::Int(IntTy::USize));
+        self.signature_of(&[object], Ty::Null)
     }
 
     /// Reports what a call of `std.mem` asks of the layout of its types: one

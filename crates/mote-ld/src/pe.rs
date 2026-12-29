@@ -258,7 +258,7 @@ pub(crate) fn write(objects: Vec<Object>, entry: &str) -> Result<Vec<u8>, LinkEr
     image.extend_from_slice(&3u16.to_le_bytes()); // console
     // High entropy address space, dynamic base, no execute, terminal server aware.
     image.extend_from_slice(&0x8160u16.to_le_bytes());
-    for size in [0x10_0000u64, 0x1_0000, 0x10_0000, 0x1000] {
+    for size in [0x80_0000u64, 0x1_0000, 0x10_0000, 0x1000] {
         image.extend_from_slice(&size.to_le_bytes());
     }
     image.extend_from_slice(&0u32.to_le_bytes());

@@ -121,12 +121,15 @@ pub enum RunError {
     NoFunction(String),
     /// The function does not take and give what the caller passes.
     Signature { function: String, expected: String },
+    /// No thread could be started for the program.
+    Thread(String),
 }
 
 impl fmt::Display for RunError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             RunError::NoFunction(name) => write!(f, "the program has no function `{name}`"),
+            RunError::Thread(why) => write!(f, "cannot start the program: {why}"),
             RunError::Signature { function, expected } => {
                 write!(f, "`{function}` is not a function {expected}")
             }

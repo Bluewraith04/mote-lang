@@ -111,7 +111,7 @@ pub(crate) fn drop_methods(
         && is_box(map, def)
     {
         // The compiler also calls these where a box is copied, read or written.
-        let others = ["box_retain", "box_payload", "box_isolate"];
+        let others = ["box_retain", "box_payload", "box_isolate", "box_destroy"];
         let others = others.iter().filter_map(|name| map.std_item("mem", name));
         found.extend(others.map(|function| (function, args)));
     }
