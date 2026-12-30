@@ -135,7 +135,6 @@ const UNSUPPORTED_PRELUDE: &[&str] = &[
     "List",
     "Slice",
     "MutSlice",
-    "Weak",
     "Range",
     "RangeInclusive",
     "AnyError",
@@ -356,6 +355,11 @@ impl DefMap {
     /// Whether a module is part of `std`.
     pub fn is_std(&self, module: usize) -> bool {
         (self.std_root..self.generated_from).contains(&module)
+    }
+
+    /// Whether `def` is a class, whose values are references to heap objects.
+    pub fn is_class(&self, def: DefId) -> bool {
+        self.def(def).is_some_and(|d| d.kind == DefKind::Class)
     }
 
     /// The struct of `std` that is a fixed array.

@@ -77,7 +77,7 @@ pub fn check(cx: &Cx<'_>, levels: LintLevels, deny_warnings: bool) -> Report {
     for data in &map.defs {
         match data.kind {
             DefKind::Alias => roots.push(Root::new::<AliasType>(data.def)),
-            DefKind::Struct | DefKind::Enum => {
+            DefKind::Struct | DefKind::Class | DefKind::Enum => {
                 roots.push(Root::new::<ItemSignature>(data.def));
                 if !map.is_std(data.module) {
                     roots.push(Root::new::<DefaultDiagnostics>(data.def));

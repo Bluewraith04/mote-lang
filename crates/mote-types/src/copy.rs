@@ -108,7 +108,7 @@ fn mentions(
         let mut inner = list.as_slice().iter().copied();
         inner.any(|t| mote_base::stack_guard(|| mentions(cx, map, t, seen, found)))
     });
-    written || contains(cx, map, ty, None, seen, found)
+    written || contains(cx, map, ty, None, false, seen, found)
 }
 
 /// Whether using a place of `ty` moves it. `params` are the type parameters in
@@ -120,6 +120,7 @@ pub fn is_move_only(cx: &Cx<'_>, map: &DefMap, params: &[GenericParam], ty: Ty) 
         map,
         ty,
         skip,
+        false,
         &mut FxHashSet::default(),
         &mut |ty| match ty {
             Ty::Param(at) => params.get(at as usize).is_some_and(|p| p.maybe_copy),
@@ -139,6 +140,28 @@ pub fn is_list(map: &DefMap, def: DefId) -> bool {
     map.std_item("list", "List") == Some(def)
 }
 
+/// Whether `def` is `Weak`, whose copies each hold a weak reference.
+pub fn is_weak(map: &DefMap, def: DefId) -> bool {
+    map.std_item("mem", "Weak") == Some(def)
+}
+
+/// The `C` of a `Weak<C>`.
+pub fn weak_target(map: &DefMap, ty: Ty) -> Option<Ty> {
+    match ty {
+        Ty::Adt(def, args) if is_weak(map, def) => args.as_slice().first().copied(),
+        _ => None,
+    }
+}
+
+/// Whether `Weak<ty>` may be written: a class, or a type not known yet.
+pub fn fits_weak(map: &DefMap, ty: Ty) -> bool {
+    match ty {
+        Ty::Adt(def, _) => map.is_class(def),
+        Ty::Param(_) | Ty::Proj(..) | Ty::Var(_) | Ty::Error => true,
+        _ => false,
+    }
+}
+
 /// Whether a copy of a value of `def` adds a reference to an object of the
 /// heap, which holds values of its type argument.
 pub fn is_counted(map: &DefMap, def: DefId) -> bool {
@@ -148,20 +171,35 @@ pub fn is_counted(map: &DefMap, def: DefId) -> bool {
 /// Whether dropping a value of `ty`, which names no parameter, runs code.
 pub fn needs_drop(cx: &Cx<'_>, map: &DefMap, ty: Ty) -> bool {
     let skip = map.std_item("mem", "MaybeUninit");
-    contains(cx, map, ty, skip, &mut FxHashSet::default(), &mut |ty| {
-        ty == Ty::String
-            || implements_drop(cx, map, ty)
-            || matches!(ty, Ty::Adt(def, _) if is_counted(map, def))
-    })
+    contains(
+        cx,
+        map,
+        ty,
+        skip,
+        false,
+        &mut FxHashSet::default(),
+        &mut |ty| {
+            ty == Ty::String
+                || implements_drop(cx, map, ty)
+                || matches!(ty, Ty::Adt(def, _) if map.is_class(def))
+                || matches!(ty, Ty::Adt(def, _) if is_counted(map, def) || is_weak(map, def))
+        },
+    )
 }
 
 /// Whether dropping a value of `ty`, which names no parameter, runs code of the
 /// program.
 pub fn observable_drop(cx: &Cx<'_>, map: &DefMap, ty: Ty) -> bool {
     let skip = map.std_item("mem", "MaybeUninit");
-    contains(cx, map, ty, skip, &mut FxHashSet::default(), &mut |ty| {
-        implements_drop(cx, map, ty)
-    })
+    contains(
+        cx,
+        map,
+        ty,
+        skip,
+        true,
+        &mut FxHashSet::default(),
+        &mut |ty| implements_drop(cx, map, ty),
+    )
 }
 
 /// Whether `ty` itself, apart from what it holds, implements `Drop`.
@@ -169,17 +207,18 @@ pub fn implements_drop(cx: &Cx<'_>, map: &DefMap, ty: Ty) -> bool {
     let Some(drop) = map.lang_item(Lang::Drop) else {
         return false;
     };
-    matches!(ty, Ty::Adt(def, _) if declared_move_only(cx, def))
+    matches!(ty, Ty::Adt(def, _) if map.is_class(def) || declared_move_only(cx, def))
         && holds(cx, &[], &Predicate::new(drop, &[ty]))
 }
 
 /// Whether `found` holds for `ty` or for a type it holds a value of. What a
-/// value of `skip` holds is not looked at.
+/// value of `skip` holds is not looked at, nor of a class without `classes`.
 fn contains(
     cx: &Cx<'_>,
     map: &DefMap,
     ty: Ty,
     skip: Option<DefId>,
+    classes: bool,
     seen: &mut FxHashSet<Ty>,
     found: &mut dyn FnMut(Ty) -> bool,
 ) -> bool {
@@ -192,8 +231,9 @@ fn contains(
     let Ty::Adt(def, args) = ty else {
         return false;
     };
-    let mut inner = |ty: Ty| mote_base::stack_guard(|| contains(cx, map, ty, skip, seen, found));
-    if Some(def) == skip {
+    let mut inner =
+        |ty: Ty| mote_base::stack_guard(|| contains(cx, map, ty, skip, classes, seen, found));
+    if Some(def) == skip || (!classes && map.is_class(def)) {
         return false;
     }
     // A box or a list holds its argument, behind a pointer that does not say so.

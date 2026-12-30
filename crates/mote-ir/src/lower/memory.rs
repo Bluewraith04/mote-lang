@@ -18,7 +18,11 @@ impl Lowerer<'_, '_> {
     /// Writes the body being lowered, if it is one of the functions of pointers
     /// and raw memory.
     pub(super) fn memory_body(&mut self, declared: &[(Convention, Ty)]) -> bool {
-        const MEM: [&str; 32] = [
+        const MEM: [&str; 36] = [
+            "payload_size",
+            "payload_alignment",
+            "class_drop",
+            "class_destroy_of",
             "destroy_of",
             "observable",
             "duplicate",
@@ -100,6 +104,18 @@ impl Lowerer<'_, '_> {
                 self.load_at(at, type_argument(0), aligned)
             }
             "destroy_of" => Some(self.destroy_of("mem", "box_destroy", type_argument(0))),
+            "class_destroy_of" => Some(self.destroy_of("mem", "class_destroy", type_argument(0))),
+            "class_drop" => {
+                let object = self.argument(0);
+                self.class_drop(type_argument(0), object);
+                None
+            }
+            "payload_size" | "payload_alignment" => {
+                let (size, align) = self.types.payload_size(type_argument(0));
+                let bytes = if *name == "payload_size" { size } else { align };
+                let ty = self.address_type();
+                Some(self.b.iconst(ty, u128::from(bytes)))
+            }
             "list_destroy_of" => Some(self.destroy_of("list", "list_destroy", type_argument(0))),
             "empty_object" => Some(self.empty_object()),
             "observable" => {
@@ -691,7 +707,7 @@ impl Lowerer<'_, '_> {
     }
 
     /// The type of a `USize`.
-    fn address_type(&mut self) -> Type {
+    pub(super) fn address_type(&mut self) -> Type {
         let Some(ty) = self.value_type(Ty::Int(IntTy::USize)) else {
             mote_base::ice!("`USize` has a value");
         };
@@ -728,7 +744,7 @@ impl Lowerer<'_, '_> {
         Some(self.b.emit1(op, value_type, None))
     }
 
-    fn store_at(&mut self, at: ValueId, ty: Ty, value: ValueId, aligned: bool) {
+    pub(super) fn store_at(&mut self, at: ValueId, ty: Ty, value: ValueId, aligned: bool) {
         if aligned {
             self.check_alignment(at, ty);
         }

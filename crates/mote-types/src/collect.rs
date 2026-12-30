@@ -422,7 +422,10 @@ impl Collector<'_, '_> {
                 members: entry.members.clone(),
                 ast: entry.id,
             }),
-            AstItem::ClassItem(c) => not_supported(self, &|| name_of(file, c), "classes"),
+            AstItem::ClassItem(c) => {
+                self.declare_def(module, file, c, DefKind::Class, entry, &[]);
+                self.derivable_item(module, c, entry);
+            }
             AstItem::ConstItem(c) => {
                 self.declare_def(module, file, c, DefKind::Const, entry, &[]);
             }
@@ -1100,13 +1103,13 @@ impl Collector<'_, '_> {
             };
             let data = self.map.def(def)?;
             match data.kind {
-                DefKind::Struct | DefKind::Enum
+                DefKind::Struct | DefKind::Class | DefKind::Enum
                     if self.map.is_std(data.module) && !self.map.is_std(module) =>
                 {
                     self.foreign_extend(span);
                     return None;
                 }
-                DefKind::Struct | DefKind::Enum => return Some(def),
+                DefKind::Struct | DefKind::Class | DefKind::Enum => return Some(def),
                 DefKind::Alias if !seen.contains(&def) => {
                     seen.push(def);
                     module = data.module;

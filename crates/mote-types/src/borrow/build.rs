@@ -194,6 +194,48 @@ impl Builder<'_, '_> {
         }
     }
 
+    /// Whether a value of `ty` is a reference to a class object.
+    fn is_reference(&self, ty: Ty) -> bool {
+        matches!(ty, Ty::Adt(def, _) if self.map.is_class(def))
+    }
+
+    /// Whether `id` is a place reached through a class reference, which others
+    /// may hold and write through.
+    fn is_shared(&self, id: ExprId) -> bool {
+        match self.body.expr(id).kind {
+            ExprKind::Field { base, .. } => {
+                self.is_reference(self.body.expr(base).ty) || self.is_shared(base)
+            }
+            ExprKind::Index { base, .. } => self.is_shared(base),
+            ExprKind::Deref(reference) => self.is_shared(reference),
+            _ => false,
+        }
+    }
+
+    /// E4011 for a move out of a shared place.
+    fn leaves_shared(&mut self, at: Span) {
+        let diag = error(
+            Code::E4011,
+            at,
+            "cannot move out of a field of a class",
+            "Other references to the object see its fields.",
+            "use it in place, or replace it with `mem.replace`",
+        );
+        self.report(diag, Code::E4011, at);
+    }
+
+    /// E4016 for a borrow of a shared place.
+    fn borrows_shared(&mut self, at: Span) {
+        let diag = error(
+            Code::E4016,
+            at,
+            "cannot borrow from a field of a class",
+            "Another reference to the object may replace what the borrow reads.",
+            "copy the field to a local first",
+        );
+        self.report(diag, Code::E4016, at);
+    }
+
     // Borrows.
 
     /// Whether a value of `ty` is a view of elements that stand elsewhere.
@@ -286,11 +328,14 @@ impl Builder<'_, '_> {
 
     /// The loans of `base[start..end]`.
     fn sliced(&mut self, base: ExprId, exclusive: bool) -> Sources {
+        if self.is_shared(base) {
+            self.borrows_shared(self.body.expr(base).span);
+        }
         let ty = self.body.expr(base).ty;
         let at = self.body.expr(base).span;
         let Some((place, within)) = self.place_of(base) else {
             let mut sources = self.expr(base, Mode::Read);
-            if !self.borrows(ty) && !self.is_constant(base) {
+            if !self.borrows(ty) && !self.is_constant(base) && !self.is_shared(base) {
                 sources.push(Source::Temporary(at));
             }
             return sources;
@@ -314,6 +359,9 @@ impl Builder<'_, '_> {
         let ty = self.body.expr(arg).ty;
         let at = self.body.expr(arg).span;
         let place = self.place_of(arg);
+        if self.is_shared(arg) && !self.borrows(ty) && has_indirections(self.cx, ty) {
+            self.borrows_shared(at);
+        }
         if self.borrows(ty) || self.is_address(ty) {
             out.extend_from_slice(held);
             if let Some((place, _)) = &place
@@ -334,7 +382,9 @@ impl Builder<'_, '_> {
                 let exclusive = convention == Convention::Var;
                 out.extend(self.borrow_of(place, &within, exclusive, at));
             }
-            None if !self.is_constant(arg) => out.push(Source::Temporary(at)),
+            None if !self.is_constant(arg) && !self.is_shared(arg) => {
+                out.push(Source::Temporary(at));
+            }
             None => {}
         }
     }
@@ -408,6 +458,10 @@ impl Builder<'_, '_> {
     }
 
     fn part(&self, base: ExprId, step: Step) -> Option<(Place, Vec<Ty>)> {
+        // What is behind a class reference is no part of the local.
+        if matches!(step, Step::Field(_)) && self.is_reference(self.body.expr(base).ty) {
+            return None;
+        }
         let (mut place, mut within) = self.place_of(base)?;
         place.path.push(step);
         within.push(self.body.expr(base).ty);
@@ -908,7 +962,11 @@ impl Builder<'_, '_> {
             self.candidates.cloned.push(receiver);
         }
         if let Some(receiver) = receiver {
-            let convention = own.unwrap_or(Convention::Read);
+            let mut convention = own.unwrap_or(Convention::Read);
+            // A class receiver is not changed, only what it refers to.
+            if convention == Convention::Var && self.is_reference(self.body.expr(receiver).ty) {
+                convention = Convention::Read;
+            }
             match self.place_of(receiver) {
                 Some((place, within)) if convention == Convention::Var => {
                     self.indices(receiver);
@@ -1117,7 +1175,9 @@ impl Builder<'_, '_> {
 
     /// Records a value read out of something that keeps it.
     fn copied(&mut self, id: ExprId, mode: Mode) {
-        if mode == Mode::Value && !self.moved_type(self.body.expr(id).ty) {
+        // A shared place is copied for a read too: its value may be replaced.
+        let taken = mode == Mode::Value || (mode == Mode::Read && self.is_shared(id));
+        if taken && !self.moved_type(self.body.expr(id).ty) {
             self.ownership.copies.insert(id);
         }
     }
@@ -1237,6 +1297,9 @@ impl Builder<'_, '_> {
             }
             ExprKind::Field { base, .. } | ExprKind::Deref(base) => {
                 self.copied(id, mode);
+                if mode == Mode::Value && self.is_shared(id) && self.moved_type(expr.ty) {
+                    self.leaves_shared(expr.span);
+                }
                 let sources = self.expr(*base, Mode::Read);
                 if self.borrows(expr.ty) {
                     sources

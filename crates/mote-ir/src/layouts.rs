@@ -5,13 +5,16 @@ use std::sync::Arc;
 use mote_base::FxHashMap;
 use mote_base::{Target, TargetSpec};
 use mote_db::Cx;
-use mote_layout::{Abi, Layout, Scalar, ScalarKind, Variants, layout_of};
+use mote_layout::{Abi, Layout, Scalar, ScalarKind, Variants, layout_of, payload_layout};
 use mote_types::callable::closure;
 use mote_types::sig::AdtSig;
 use mote_types::ty::DefId;
 use mote_types::{Ty, TyList, adt_instance, argument_names, def_map, type_name};
 
 use crate::ir::{AggClass, AggField, AggId, AggLayout, AggVariant, FieldKind, Function, Tag, Type};
+
+/// The bytes of the header of a heap object.
+const HEADER: u64 = 16;
 
 /// The IR type of a scalar of a layout.
 pub fn scalar_type(scalar: Scalar) -> Type {
@@ -35,6 +38,8 @@ pub struct Types<'a, 'cx> {
     cx: &'a Cx<'cx>,
     pub target: Target,
     aggs: FxHashMap<Ty, Option<AggId>>,
+    /// The fields of class objects.
+    payloads: FxHashMap<Ty, Option<AggId>>,
     /// Set when a type that is too large was met; it has been reported.
     pub too_large: bool,
 }
@@ -45,6 +50,7 @@ impl<'a, 'cx> Types<'a, 'cx> {
             cx,
             target,
             aggs: FxHashMap::default(),
+            payloads: FxHashMap::default(),
             too_large: false,
         }
     }
@@ -78,6 +84,7 @@ impl<'a, 'cx> Types<'a, 'cx> {
             return None;
         }
         Some(match def_map(self.cx, ()).represented(ty) {
+            Ty::Adt(def, _) if def_map(self.cx, ()).is_class(def) => Type::Ptr,
             Ty::Adt(..) | Ty::StrSlice | Ty::Fn(..) | Ty::Closure(..) => {
                 Type::Agg(self.agg(f, ty)?)
             }
@@ -108,6 +115,58 @@ impl<'a, 'cx> Types<'a, 'cx> {
             Some(_) => (self.array_name(ty), vec![Vec::new()]),
             None => self.shape(ty),
         };
+        let id = self.aggregate(f, name, variants, &layout);
+        self.aggs.insert(ty, Some(id));
+        Some(id)
+    }
+
+    /// The fields of a class object as an aggregate, and how far they are from
+    /// its start. No aggregate stands for fields that take no bytes.
+    pub fn payload(&mut self, f: &mut Function, ty: Ty) -> (Option<AggId>, u64) {
+        let Ty::Adt(def, args) = ty else {
+            mote_base::ice!("the type {ty:?} is not a class");
+        };
+        let Some(layout) = payload_layout(self.cx, (def, args, self.target)) else {
+            self.too_large = true;
+            return (None, HEADER);
+        };
+        let start = round_up(HEADER, layout.align);
+        if let Some(&known) = self.payloads.get(&ty) {
+            return (known, start);
+        }
+        let id = (layout.size != 0).then(|| {
+            let Some(adt) = adt_instance(self.cx, (def, args)) else {
+                mote_base::ice!("the layout of a definition that is not a type was asked for");
+            };
+            let name = self.name_of(def, args);
+            self.aggregate(f, name, field_types(&adt), &layout)
+        });
+        self.payloads.insert(ty, id);
+        (id, start)
+    }
+
+    /// The size and alignment of the fields of a class object.
+    pub fn payload_size(&mut self, ty: Ty) -> (u64, u64) {
+        let Ty::Adt(def, args) = ty else {
+            mote_base::ice!("the type {ty:?} is not a class");
+        };
+        match payload_layout(self.cx, (def, args, self.target)) {
+            Some(layout) => (layout.size, layout.align),
+            None => {
+                self.too_large = true;
+                (0, 1)
+            }
+        }
+    }
+
+    /// Adds the aggregate of the layout to the function.
+    fn aggregate(
+        &mut self,
+        f: &mut Function,
+        name: String,
+        variants: Vec<Vec<Ty>>,
+        layout: &Layout,
+    ) -> AggId {
         let class = match layout.abi {
             Abi::Scalar(a) => AggClass::Regs(vec![(0, scalar_type(a))]),
             Abi::ScalarPair(a, b) => {
@@ -156,9 +215,7 @@ impl<'a, 'cx> Types<'a, 'cx> {
             variants: out,
             tag,
         });
-        let id = AggId(f.aggs.len() as u32 - 1);
-        self.aggs.insert(ty, Some(id));
-        Some(id)
+        AggId(f.aggs.len() as u32 - 1)
     }
 
     /// The element type and length of a fixed array.

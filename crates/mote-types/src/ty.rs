@@ -25,6 +25,8 @@ pub enum DefKind {
     Module,
     Function,
     Struct,
+    /// A struct behind a counted reference, with identity.
+    Class,
     Enum,
     Alias,
     Trait,
@@ -42,6 +44,7 @@ impl DefKind {
             DefKind::Module => "module",
             DefKind::Function => "function",
             DefKind::Struct => "struct",
+            DefKind::Class => "class",
             DefKind::Enum => "enum",
             DefKind::Alias => "type alias",
             DefKind::Trait => "trait",

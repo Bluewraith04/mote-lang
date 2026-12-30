@@ -597,6 +597,11 @@ fn compute(cx: &Cx<'_>, def: DefId) -> Generics {
                 site.declare(f.generic_params(), &mut params);
             }
         }
+        DefKind::Class => {
+            if let Some(c) = ast::ClassItem::cast(node) {
+                site.declare(c.generic_params(), &mut params);
+            }
+        }
         DefKind::Struct => {
             if let Some(s) = ast::StructItem::cast(node) {
                 site.declare(s.generic_params(), &mut params);
@@ -633,7 +638,7 @@ fn compute(cx: &Cx<'_>, def: DefId) -> Generics {
             declared.for_each(|p| p.maybe_copy = true);
         }
     }
-    if matches!(data.kind, DefKind::Struct | DefKind::Enum) {
+    if matches!(data.kind, DefKind::Struct | DefKind::Class | DefKind::Enum) {
         let args: Vec<Ty> = (0..params.len() as u32).map(Ty::Param).collect();
         self_ty = Some(Ty::Adt(def, TyList::new(&args)));
     }

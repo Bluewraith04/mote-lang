@@ -527,6 +527,7 @@ W2001 | warning | types | unreachable pattern | active | - | - | - | -
 W2002 | warning | types | unreachable code | active | - | - | - | -
 W2003 | warning | types | redundant cast | active | - | - | - | -
 W2004 | warning | types | literal cast changes the value | active | - | - | - | -
+W2005 | warning | types | weak reference to an object nothing else holds (dead-weak-reference) | active | - | dead-weak-reference | suspicious | warn
 W2200 | warning | types | "unwrap" on a value that is statically Some or Ok | active | - | - | - | -
 W2201 | warning | types | needless clone of a value the language copies | active | - | - | - | -
 W2202 | warning | types | collect into a List then iterate immediately | active | - | - | - | -

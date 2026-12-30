@@ -1,0 +1,34 @@
+TITLE
+    weak reference to an object nothing else holds
+
+RULE
+    A weak reference does not keep its object alive.
+
+WHY
+    An object made only to be referred to weakly is freed at once, so the
+    reference reads as `null`.
+
+WRONG
+        class Node {
+            value: Int = 0
+        }
+
+        fn main() {
+            let seen: Weak<Node> = Node {}
+        }
+
+RIGHT
+        class Node {
+            value: Int = 0
+        }
+
+        fn main() {
+            let node = Node {}
+            let seen: Weak<Node> = node
+        }
+
+FIXES
+    1. Keep the object in a variable or a field, and refer to that weakly.
+
+SEE ALSO
+    E2091

@@ -1,8 +1,8 @@
 TITLE
-    Drop on a Copyable struct or enum
+    Drop on a copied struct or enum
 
 RULE
-    Only a `@move_only` struct or enum implements `Drop`.
+    Only a class or a `@move_only` struct or enum implements `Drop`.
 
 WHY
     Each copy of a value would be dropped.

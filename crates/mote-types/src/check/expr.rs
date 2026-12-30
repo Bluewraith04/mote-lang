@@ -68,10 +68,25 @@ impl Checker<'_, '_> {
             return self.poison(span);
         }
         self.depth += 1;
+        let raw = std::mem::take(&mut self.raw);
+        // Parentheses name what is inside them.
+        if let ast::Expr::ParenExpr(_) = expr {
+            self.raw = raw;
+        }
         let expected = expected.map(|ty| self.table.resolve(ty));
         let id = mote_base::stack_guard(|| self.expr_inner(expr, span, expected));
         self.depth -= 1;
-        id
+        if raw {
+            return id;
+        }
+        self.weak_read(id, expected)
+    }
+
+    /// Checks an expression that names a place: a weak reference there is not
+    /// read.
+    pub(super) fn place_expr(&mut self, expr: &ast::Expr) -> ExprId {
+        self.raw = true;
+        self.expr(expr, None)
     }
 
     fn expr_inner(&mut self, expr: &ast::Expr, span: Span, expected: Option<Ty>) -> ExprId {
@@ -722,7 +737,7 @@ impl Checker<'_, '_> {
         let Some(receiver) = field.receiver() else {
             return self.poison(span);
         };
-        let base = self.expr(&receiver, None);
+        let base = self.place_expr(&receiver);
         let (name, name_span) = match (field.name(), field.index()) {
             (Some(name), _) => match name_ref(self.file, &name) {
                 Some(found) => found,
@@ -790,6 +805,13 @@ impl Checker<'_, '_> {
         span: Span,
     ) -> ExprId {
         self.select();
+        // The field of a weak reference itself is that of `std`; every other
+        // is one of its object.
+        let base = if name.as_str() == "object" {
+            base
+        } else {
+            self.weak_read(base, None)
+        };
         let ty = self.ty_of(base);
         let (base, ty) = self.dereferenced(base, ty);
         let (def, args) = match ty {
@@ -915,7 +937,9 @@ impl Checker<'_, '_> {
         let target = match self.resolve_value(&head) {
             Resolved::Entity(entity, _, _, mut written) => {
                 match self.through_alias(entity, &mut written, head_span) {
-                    Entity::Def(def) if self.kind_of(def) == Some(DefKind::Struct) => {
+                    Entity::Def(def)
+                        if matches!(self.kind_of(def), Some(DefKind::Struct | DefKind::Class)) =>
+                    {
                         Some((def, 0, written))
                     }
                     Entity::Variant(def, variant) => Some((def, variant, written)),
