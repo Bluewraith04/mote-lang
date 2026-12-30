@@ -143,6 +143,82 @@ query! {
     }
 }
 
+query! {
+    /// Whether an instance reaches no code that the program can put in: no
+    /// call of a function value, and no `drop` of its own.
+    pub struct ClosedInstance as fn closed_instance(cx, key: (DefId, TyList)) -> bool {
+        let map = def_map(cx, ());
+        let mut seen: FxHashSet<Instance> = [key].into_iter().collect();
+        let mut waiting = vec![key];
+        while let Some(at) = waiting.pop() {
+            cx.check_cancelled();
+            if opens(cx, &map, at) {
+                return false;
+            }
+            for &(callee, _) in &instance_callees(cx, at).0 {
+                if seen.len() < MAX_SEARCH && seen.insert(callee) {
+                    waiting.push(callee);
+                }
+            }
+        }
+        true
+    }
+}
+
+/// Whether the body of an instance itself runs code that was put in.
+fn opens(cx: &Cx<'_>, map: &DefMap, instance: Instance) -> bool {
+    let Some(data) = map.def(instance.0) else {
+        return false;
+    };
+    let own = !map.is_std(data.module);
+    if own && data.name.as_str() == "drop" {
+        return true;
+    }
+    // The walks of the runtime call what the compiler wrote.
+    let runtime = [("rt.object", "dispose"), ("rt.alloc", "obtain")]
+        .iter()
+        .filter_map(|&(module, name)| map.def(map.std_item(module, name)?))
+        .any(|known| known.module == data.module);
+    if runtime {
+        return false;
+    }
+    let typed = &instance_body(cx, instance).typed;
+    if !typed
+        .exprs
+        .iter()
+        .any(|e| matches!(e.kind, ExprKind::CallValue { .. }))
+    {
+        return false;
+    }
+    // `std` calls what it made itself unless the program handed it a function.
+    own || typed
+        .params
+        .iter()
+        .map(|&p| typed.local(p).ty)
+        .chain(instance.1.as_slice().iter().copied())
+        .any(|ty| hands_over(map, ty))
+}
+
+/// Whether a value of `ty` can be a function of the program.
+fn hands_over(map: &DefMap, ty: Ty) -> bool {
+    match ty {
+        Ty::Fn(..) => true,
+        Ty::Closure(def, args) => {
+            map.def(def).is_some_and(|d| !map.is_std(d.module))
+                // Its signature is one of its arguments.
+                || args
+                    .as_slice()
+                    .iter()
+                    .any(|&a| !matches!(a, Ty::Fn(..)) && hands_over(map, a))
+        }
+        Ty::Adt(_, args) => args
+            .as_slice()
+            .iter()
+            .any(|&a| mote_base::stack_guard(|| hands_over(map, a))),
+        _ => false,
+    }
+}
+
 /// One function on the way from a root, and how far its calls are walked.
 struct Frame {
     instance: Instance,

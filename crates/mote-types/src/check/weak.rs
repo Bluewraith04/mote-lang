@@ -130,6 +130,54 @@ impl Checker<'_, '_> {
         }
     }
 
+    /// Whether a value of `ty` refers to one object of the heap.
+    fn refers(&self, ty: Ty) -> bool {
+        const BUFFERS: [(&str, &str); 5] = [
+            ("list", "List"),
+            ("mem", "Box"),
+            ("bytes", "Bytes"),
+            ("map", "Map"),
+            ("set", "Set"),
+        ];
+        match ty {
+            Ty::String | Ty::Param(_) | Ty::Proj(..) | Ty::Var(_) | Ty::Error => true,
+            Ty::Adt(def, _) => {
+                self.map.is_class(def)
+                    || BUFFERS
+                        .iter()
+                        .any(|&(module, name)| self.map.std_item(module, name) == Some(def))
+            }
+            _ => false,
+        }
+    }
+
+    /// Reports a question about the object of a value that has none.
+    pub(super) fn check_identity(&mut self) {
+        let asked =
+            ["same", "strong_count", "weak_count"].map(|name| self.map.std_item("mem", name));
+        let found = self.body.exprs.iter().find_map(|e| {
+            let ExprKind::Call {
+                callee: Callee::Function(def, args),
+                ..
+            } = &e.kind
+            else {
+                return None;
+            };
+            let ty = *args.as_slice().first()?;
+            (asked.contains(&Some(*def)) && !self.refers(ty)).then_some((ty, e.span))
+        });
+        if let Some((ty, span)) = found {
+            let name = self.name_of_ty(ty);
+            self.report(
+                Code::E3010,
+                span,
+                format!("`{name}` is not a class or a buffer"),
+                "Identity and counts belong to the objects of the heap.",
+                "compare the values with `==`",
+            );
+        }
+    }
+
     /// Reports every `Weak` of the body that is not of a class, and those made
     /// of objects nothing else holds.
     pub(super) fn check_weak(&mut self) {

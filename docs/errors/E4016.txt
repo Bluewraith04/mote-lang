@@ -1,0 +1,36 @@
+TITLE
+    borrow of a shared place
+
+RULE
+    No borrow is made of what a field of a class holds.
+
+WHY
+    Another reference to the object may replace the value while the borrow
+    lives.
+
+WRONG
+        class Log {
+            var lines: [Int; 4]
+        }
+
+        fn main() {
+            let log = Log { lines: [1, 2, 3, 4] }
+            let some = log.lines[0..2]
+        }
+
+RIGHT
+        class Log {
+            var lines: [Int; 4]
+        }
+
+        fn main() {
+            let log = Log { lines: [1, 2, 3, 4] }
+            let lines = log.lines
+            let some = lines[0..2]
+        }
+
+FIXES
+    1. Copy the field to a local first, and borrow from the local.
+
+SEE ALSO
+    E4015

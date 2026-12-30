@@ -18,7 +18,8 @@ impl Lowerer<'_, '_> {
     /// Writes the body being lowered, if it is one of the functions of pointers
     /// and raw memory.
     pub(super) fn memory_body(&mut self, declared: &[(Convention, Ty)]) -> bool {
-        const MEM: [&str; 36] = [
+        const MEM: [&str; 37] = [
+            "object_address",
             "payload_size",
             "payload_alignment",
             "class_drop",
@@ -105,6 +106,14 @@ impl Lowerer<'_, '_> {
             }
             "destroy_of" => Some(self.destroy_of("mem", "box_destroy", type_argument(0))),
             "class_destroy_of" => Some(self.destroy_of("mem", "class_destroy", type_argument(0))),
+            // Every such value begins with the address of its object.
+            "object_address" => {
+                let value = self.argument(0);
+                let ty = type_argument(0);
+                let slot = self.new_slot(ty);
+                self.store_to(slot, ty, value);
+                self.load_from(slot, Ty::Int(IntTy::USize))
+            }
             "class_drop" => {
                 let object = self.argument(0);
                 self.class_drop(type_argument(0), object);

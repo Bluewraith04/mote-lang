@@ -1,8 +1,8 @@
 //! Calls: arguments in the order of the parameters, defaults and built-ins.
 
-use mote_base::Span;
+use mote_base::{Code, Diag, Span};
 use mote_types::Ty;
-use mote_types::body::{Callee, ExprId};
+use mote_types::body::{Callee, ExprId, ExprKind};
 use mote_types::comptime::compile_op;
 use mote_types::defs::Builtin;
 use mote_types::sig::{Convention, SigKind};
@@ -11,6 +11,7 @@ use mote_types::{defaults_of, instance_body, item_signature};
 
 use super::{Diverged, Lowered, Lowerer, Ref, instance_name};
 use crate::ir::{Callee as IrCallee, CalleeRef, FaultKind, Intrinsic, Op, Type, ValueId};
+use crate::mono::{Instance, closed_instance};
 
 impl Lowerer<'_, '_> {
     pub(crate) fn lower_call(
@@ -89,6 +90,18 @@ impl Lowerer<'_, '_> {
                         values[first + p] = Some(value);
                     }
                 }
+                if let Some(receiver) = receiver
+                    && matches!(sig.receiver, Some((Convention::Var, _)))
+                    && !self.is_class(self.ty_of(receiver))
+                {
+                    self.lends_shared(receiver, Some((def, type_args)));
+                }
+                for &(param, arg) in args {
+                    let at = param as usize + usize::from(receiver.is_some());
+                    if declared[at].0 == Convention::Var {
+                        self.lends_shared(arg, Some((def, type_args)));
+                    }
+                }
                 // The callee owns what is moved to it.
                 if let (Some(receiver), Some((Convention::Move, _))) = (receiver, &sig.receiver) {
                     self.take(receiver);
@@ -134,6 +147,37 @@ impl Lowerer<'_, '_> {
                 Ok(results.first().copied())
             }
         }
+    }
+
+    /// Whether `id` is a place inside a class object, which other references
+    /// reach too.
+    fn is_shared(&self, id: ExprId) -> bool {
+        let body = self.typed();
+        match body.typed.expr(id).kind {
+            ExprKind::Field { base, .. } => {
+                self.is_class(body.typed.expr(base).ty) || self.is_shared(base)
+            }
+            ExprKind::Index { base, .. } => self.is_shared(base),
+            _ => false,
+        }
+    }
+
+    /// Reports a shared place that goes by `var` to code that may reach the
+    /// object again; `to` is the instance called, if it is known.
+    pub(super) fn lends_shared(&mut self, arg: ExprId, to: Option<Instance>) {
+        if !self.is_shared(arg) || to.is_some_and(|to| closed_instance(self.cx, to)) {
+            return;
+        }
+        let span = self.typed().typed.expr(arg).span;
+        let at = Span::new(span.file, span.lo() + self.offset, span.hi() + self.offset);
+        let diag = Diag::error(
+            Code::E4015,
+            "a field of a class cannot be `var` for code that may reach the object",
+        )
+        .primary(at, "other references to the object see this field")
+        .rule("A shared place is `var` only for a function that runs no code put into it.")
+        .help("take the value out with `mem.replace`, change it, and assign it back");
+        self.diags.push(diag);
     }
 
     /// The operand for an argument: the value, or the address for a `var`

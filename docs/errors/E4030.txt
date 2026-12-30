@@ -1,0 +1,41 @@
+TITLE
+    self of a Drop method escapes
+
+RULE
+    The `drop` of a class does not copy, store or move `self`.
+
+WHY
+    The object has no reference left, so one kept from `drop` would name an
+    object that is being destroyed.
+
+WRONG
+        class Node {
+            value: Int = 0
+        }
+
+        extend Node: Drop {
+            fn drop(var self) {
+                let again = self
+            }
+        }
+
+        fn main() {}
+
+RIGHT
+        class Node {
+            value: Int = 0
+        }
+
+        extend Node: Drop {
+            fn drop(var self) {
+                println(self.value)
+            }
+        }
+
+        fn main() {}
+
+FIXES
+    1. Copy the fields that are needed out of `self`.
+
+SEE ALSO
+    E3082

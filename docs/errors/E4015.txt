@@ -1,0 +1,55 @@
+TITLE
+    shared place passed as var to a non-closed function
+
+RULE
+    A field of a class goes by `var` only to a function that runs no code put
+    into it: no call of a function value and no `drop` of the program.
+
+WHY
+    That code could reach the object through another reference and change the
+    field while the function changes it.
+
+WRONG
+        class Counter {
+            var total: Int = 0
+        }
+
+        fn apply(var total: Int, step: fn(Int) -> Int) {
+            total = step(total)
+        }
+
+        fn twice(x: Int) -> Int {
+            x * 2
+        }
+
+        fn main() {
+            let counter = Counter {}
+            apply(var counter.total, twice)
+        }
+
+RIGHT
+        class Counter {
+            var total: Int = 0
+        }
+
+        fn apply(var total: Int, step: fn(Int) -> Int) {
+            total = step(total)
+        }
+
+        fn twice(x: Int) -> Int {
+            x * 2
+        }
+
+        fn main() {
+            let counter = Counter {}
+            var total = counter.total
+            apply(var total, twice)
+            counter.total = total
+        }
+
+FIXES
+    1. Move the value out, change the local, and assign it back.
+    2. Take the value with `mem.replace`, leaving another in the field.
+
+SEE ALSO
+    E4016

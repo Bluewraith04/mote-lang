@@ -76,6 +76,14 @@ pub(crate) fn admit(config: BuildConfig, file: FileId, node: &SyntaxNode) -> (bo
                 "A struct or an enum is declared `@move_only`.",
                 "remove the attribute",
             ));
+        } else if attr_name(&attr) == "borrow" && node.kind() == SyntaxKind::CLASS_ITEM {
+            diags.push(error(
+                Code::E2019,
+                node_span(file, attr.syntax()),
+                "`@borrow` is not allowed here",
+                "A class refers to an object of the heap, so it is not a borrow type.",
+                "remove the attribute",
+            ));
         } else if !takes(node.kind(), &attr_name(&attr)) {
             diags.push(attribute(file, &attr));
         }

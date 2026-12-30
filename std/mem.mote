@@ -829,6 +829,46 @@ pub(pkg) fn weak_release<C: ?Copyable>(var weak: Weak<C>) {
     }
 }
 
+/// The address of the object that a class or a buffer value refers to.
+fn object_address<T: ?Copyable>(value: T) -> USize {
+    // The compiler writes this body.
+    sys.contract_violated()
+}
+
+/// Whether two class or buffer values refer to one object.
+pub fn same<T: ?Copyable>(a: T, b: T) -> Bool {
+    object_address<T>(a) == object_address<T>(b)
+}
+
+/// The references to the object of `x`; 0 for one that is never freed.
+pub fn strong_count<T: ?Copyable>(x: T) -> Int {
+    let at = object_address<T>(x)
+    if at == 0 {
+        return 0
+    }
+    // SAFETY: a class or buffer value refers to a live object.
+    unsafe {
+        object.count(at) as Int
+    }
+}
+
+/// The weak references to the object of `x`.
+pub fn weak_count<T: ?Copyable>(x: T) -> Int {
+    let at = object_address<T>(x)
+    if at == 0 {
+        return 0
+    }
+    // SAFETY: a class or buffer value refers to a live object.
+    unsafe {
+        let found = object.weak_count(at) as Int
+        if found == 0 {
+            0
+        } else {
+            found - 1
+        }
+    }
+}
+
 /// The size and alignment of a block of memory.
 pub struct Layout {
     pub size: USize

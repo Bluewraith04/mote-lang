@@ -6,6 +6,7 @@ mod call;
 mod closure;
 mod comptime;
 mod control;
+mod dropped;
 mod expr;
 mod generic;
 mod index;
@@ -819,6 +820,7 @@ impl Checker<'_, '_> {
         self.settle_obligations();
         self.write_back();
         self.check_weak();
+        self.check_identity();
         self.check_literals();
         let mut body = std::mem::take(&mut self.body);
         let clean = !self
@@ -830,7 +832,8 @@ impl Checker<'_, '_> {
             flow::check(&body, &mut self.diags);
             escape::check(self.cx, self.map, &self.lent, &body, &mut self.diags);
             let params = &self.generics.params;
-            borrow::check(self.cx, self.map, self.def, params, &body, &mut self.diags);
+            let owned = borrow::check(self.cx, self.map, self.def, params, &body, &mut self.diags);
+            self.check_kept_self(&body, &owned);
         }
         body.params.shrink_to_fit();
         self.used.sort_unstable();
