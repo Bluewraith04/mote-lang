@@ -1,0 +1,58 @@
+struct Pair {
+    low: Int128,
+    high: Int128,
+}
+
+struct Before {
+    wide: Int128,
+    narrow: Int,
+}
+
+struct After {
+    narrow: Int,
+    wide: Int128,
+}
+
+fn pair(a: Int128) -> Pair {
+    Pair { low: a, high: a << 100 }
+}
+
+fn before(a: Int128) -> Before {
+    Before { wide: a << 90, narrow: 7 }
+}
+
+fn after(a: Int128) -> After {
+    After { narrow: 9, wide: a << 80 }
+}
+
+fn maybe(a: Int128) -> Option<Int128> {
+    if a > 0 {
+        Some(a << 70)
+    } else {
+        null
+    }
+}
+
+fn through(f: fn(Int128) -> Pair, a: Int128) -> Pair {
+    f(a)
+}
+
+fn main() {
+    let one: Int128 = 1
+    let p = pair(3)
+    println(p.low)
+    println(p.high == (one + 2) << 100)
+    let b = before(5)
+    println(b.wide >> 90)
+    println(b.narrow)
+    let a = after(6)
+    println(a.narrow)
+    println(a.wide >> 80)
+    match maybe(2) {
+        Some(v) => println(v >> 70)
+        null => println("none")
+    }
+    let q = through(pair, 4)
+    println(q.low)
+    println(q.high >> 100)
+}

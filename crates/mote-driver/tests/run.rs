@@ -108,6 +108,16 @@ fn a_128_bit_integer_passes_through_a_call() {
 }
 
 #[test]
+fn a_128_bit_integer_converts_to_and_from_a_float() {
+    passes("wide_float", "wide float done\n");
+}
+
+#[test]
+fn a_result_of_two_128_bit_integers_is_returned() {
+    passes("wide_return", "3\ntrue\n5\n7\n9\n6\n2\n4\n4\n");
+}
+
+#[test]
 fn exit_ends_the_program_with_its_status() {
     let ran = jit("exit_code", &scratch("run-exit"));
     assert_eq!(ran.status, Some(7));
