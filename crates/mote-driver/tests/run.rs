@@ -28,6 +28,26 @@ fn a_long_chain_of_boxes_is_freed_without_recursion() {
 }
 
 #[test]
+fn a_write_copies_only_what_is_shared() {
+    passes("cow", "cow ok\n");
+}
+
+#[test]
+fn buffers_give_the_same_results_while_compiling() {
+    passes("comptime_buffers", "75\n201905\n203\n25854\ntrue\n");
+}
+
+#[test]
+fn a_large_copy_is_reported_where_the_lint_is_on() {
+    let path = program("large_copy");
+    let cache = scratch("run-large-copy");
+    let quiet = mote(&["check", text(&path)], &cache);
+    assert_eq!((quiet.status, quiet.stderr.as_str()), (Some(0), ""));
+    let told = mote(&["check", text(&path), "--warn=large-copy"], &cache);
+    assert!(told.stderr.contains("warning[W4005]"), "{}", told.stderr);
+}
+
+#[test]
 fn lists_share_until_one_writes() {
     passes("lists", "first dropped\nsecond dropped\nlists ok\n");
 }

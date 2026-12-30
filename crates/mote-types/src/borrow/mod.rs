@@ -3,6 +3,7 @@
 
 mod build;
 mod flow;
+mod lints;
 
 use mote_base::{Code, Diag, FxHashMap, FxHashSet, Span};
 use mote_db::{Cx, Participant, query};
@@ -152,6 +153,8 @@ enum Event {
 struct Block {
     events: Vec<Event>,
     next: Vec<usize>,
+    /// Whether a loop begins here again.
+    head: bool,
 }
 
 /// Reports what is wrong with the ownership of a body and says what it moves.

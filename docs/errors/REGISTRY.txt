@@ -541,6 +541,8 @@ W3001 | warning | generics | bound can never be satisfied | active | - | - | - |
 W4001 | warning | memory | write after copy of the same buffer in a loop | active | - | cow-copy-in-loop | perf | warn
 W4002 | warning | memory | retired | retired | - | - | - | -
 W4003 | warning | memory | `var` binding never written through (unused-var-borrow) | active | - | unused-var-borrow | suspicious | warn
+W4004 | warning | memory | clone of a value that is not used again (redundant-clone) | active | - | redundant-clone | perf | warn
+W4005 | warning | memory | copy of a value over 256 bytes (large-copy, pedantic) | active | - | large-copy | pedantic | allow
 W4200 | warning | memory | unsafe block without SAFETY comment (undocumented-unsafe) | active | - | undocumented-unsafe | pedantic | allow
 W4201 | warning | memory | pub unsafe fn without "# Safety" (missing-safety-doc) | active | - | missing-safety-doc | style | warn
 W4202 | warning | memory | unsafe block with no unsafe operation (unused-unsafe) | active | - | unused-unsafe | suspicious | warn

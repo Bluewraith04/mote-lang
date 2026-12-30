@@ -5,6 +5,7 @@
 use mote_base::{Code, Diag, FxHashMap, FxHashSet, Span};
 use mote_db::Cx;
 
+use super::lints::{self, Candidates};
 use super::{Block, Escape, Event, How, Loan, LoanKind, Ownership, Place, Step, stores_borrow};
 use crate::body::{
     BinaryOp, Callee, Condition, ExprId, ExprKind, Literal, LocalId, LoopId, PatId, PatKind, Stmt,
@@ -121,9 +122,12 @@ struct Builder<'a, 'db> {
     written: FxHashSet<LocalId>,
     /// The locals used so far, in the order the walk met them.
     used: Vec<LocalId>,
+    /// Where in `used` the statement being walked begins.
+    since: usize,
     /// The locals that something borrows beyond the statement that does.
     pinned: FxHashSet<LocalId>,
     ownership: Ownership,
+    candidates: Candidates,
     reported: FxHashSet<(Code, Span)>,
     diags: &'a mut Vec<Diag>,
 }
@@ -895,6 +899,14 @@ impl Builder<'_, '_> {
         let mut sources = Vec::new();
         // A `var self` receiver is claimed once its arguments are evaluated.
         let mut later = None;
+        if let (Some(receiver), Callee::Function(def, _)) = (receiver, callee)
+            && self.clones(def)
+            && self
+                .place_of(receiver)
+                .is_some_and(|(place, _)| !self.used[self.since..].contains(&place.root))
+        {
+            self.candidates.cloned.push(receiver);
+        }
         if let Some(receiver) = receiver {
             let convention = own.unwrap_or(Convention::Read);
             match self.place_of(receiver) {
@@ -967,6 +979,10 @@ impl Builder<'_, '_> {
         }
         if let Some((place, within, receiver)) = later {
             self.access(place, &within, How::Write, receiver);
+            // What a method that changes its receiver takes may stay in it.
+            for &(_, arg) in args {
+                self.keeps(arg, None);
+            }
         }
         self.needed(&sources);
         lent
@@ -1103,6 +1119,69 @@ impl Builder<'_, '_> {
     fn copied(&mut self, id: ExprId, mode: Mode) {
         if mode == Mode::Value && !self.moved_type(self.body.expr(id).ty) {
             self.ownership.copies.insert(id);
+        }
+    }
+
+    /// Records that `holder` keeps the value of `id`, or the parts of the
+    /// literal it is, where they are copies.
+    fn keeps(&mut self, id: ExprId, holder: Option<LocalId>) {
+        let body = self.body;
+        match &body.expr(id).kind {
+            ExprKind::Construct { fields, .. } => {
+                for &(_, part) in fields {
+                    self.keeps(part, holder);
+                }
+            }
+            ExprKind::Array { elements } => {
+                for &part in elements {
+                    self.keeps(part, holder);
+                }
+            }
+            _ if self.ownership.copies.contains(&id) => {
+                self.candidates.kept.insert(id, holder);
+            }
+            _ => {}
+        }
+    }
+
+    /// Whether `method` is a `clone`.
+    fn clones(&self, method: DefId) -> bool {
+        let clone = self.map.lang_item(Lang::Clone);
+        self.map
+            .def(method)
+            .and_then(|data| data.owner)
+            .is_some_and(|owner| {
+                clone == Some(owner)
+                    || conformance(self.cx, owner).is_some_and(|c| clone == Some(c.trait_))
+            })
+    }
+
+    fn copy_lints(&mut self) {
+        let buffers = [
+            self.map.std_item("list", "List"),
+            self.map.std_item("map", "Map"),
+            self.map.std_item("set", "Set"),
+            self.map.std_item("bytes", "Bytes"),
+            self.map.std_item("mem", "Box"),
+        ];
+        let buffer = |ty: Ty| match ty {
+            Ty::String => true,
+            Ty::Adt(def, _) => buffers.contains(&Some(def)),
+            _ => false,
+        };
+        let owned = |local: LocalId| {
+            self.bindings[local as usize] == Binding::Owned
+                && !self.pinned.contains(&local)
+                && !self.ownership.borrowed.contains(&local)
+        };
+        let mut found = Vec::new();
+        for graph in self.done.iter().chain([&self.graph]) {
+            lints::copy_in_loop(self.body, graph, &self.candidates, buffer, &mut found);
+            lints::redundant_clones(graph, &self.candidates, owned, &mut found);
+        }
+        for (diag, at) in found {
+            let code = diag.code();
+            self.report(diag, code, at);
         }
     }
 
@@ -1249,6 +1328,7 @@ impl Builder<'_, '_> {
                 self.open();
                 let last = self.statements(stmts);
                 let used = self.used.len();
+                self.since = used;
                 let sources = tail.map_or_else(Vec::new, |tail| self.expr(tail, mode));
                 self.released_after(id, &last, used);
                 if id == body.root && self.returns_borrow {
@@ -1472,6 +1552,7 @@ impl Builder<'_, '_> {
     fn repeat(&mut self, id: LoopId, at: Span, enter: impl FnOnce(&mut Self, usize), body: ExprId) {
         let exit = self.block();
         let head = self.step();
+        self.graph[head].head = true;
         self.loops.push(Loop {
             id,
             head,
@@ -1497,6 +1578,9 @@ impl Builder<'_, '_> {
             return;
         };
         self.indices(place);
+        if !compound && target.path.is_empty() {
+            self.keeps(value, Some(target.root));
+        }
         if compound {
             self.access(target, &within, How::Write, place);
             return;
@@ -1525,6 +1609,7 @@ impl Builder<'_, '_> {
         let mut last = FxHashMap::default();
         for (at, stmt) in stmts.iter().enumerate() {
             let used = self.used.len();
+            self.since = used;
             let declared = self.scopes.last().map_or(0, Vec::len);
             self.statement(stmt);
             let new = self.scopes.last().map(|scope| &scope[declared..]);
@@ -1572,6 +1657,10 @@ impl Builder<'_, '_> {
                     if !self.borrows(self.body.local(local).ty) {
                         sources.retain(|s| !matches!(s, Source::Temporary(_)));
                     }
+                    if let Some(init) = *init {
+                        self.keeps(init, Some(local));
+                    }
+                    self.candidates.bound.insert(local);
                     self.declare(local, Binding::Owned);
                     if !sources.is_empty() {
                         self.hold(local, &sources, false);
@@ -1735,8 +1824,10 @@ pub(super) fn build(
         changed: FxHashSet::default(),
         written: FxHashSet::default(),
         used: Vec::new(),
+        since: 0,
         pinned: FxHashSet::default(),
         ownership: Ownership::default(),
+        candidates: Candidates::default(),
         reported: FxHashSet::default(),
         diags,
     };
@@ -1782,6 +1873,7 @@ pub(super) fn build(
     }
     builder.types();
     builder.unused_var_borrows();
+    builder.copy_lints();
     let pinned = &builder.pinned;
     #[allow(clippy::disallowed_methods)] // each list is filtered alone
     for released in builder.ownership.released.values_mut() {

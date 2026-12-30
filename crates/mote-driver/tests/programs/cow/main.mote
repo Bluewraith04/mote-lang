@@ -1,0 +1,57 @@
+//! A write copies what is shared, from the outside in, and nothing else.
+
+import std.mem
+import std.mem.alloc_stats
+
+fn check(passed: Bool) {
+    if !passed {
+        let zero = 0
+        let unused = 1 / zero
+    }
+}
+
+fn at(list: List<Int>) -> USize {
+    list.as_slice().as_ptr().address()
+}
+
+fn unique() {
+    var list = List.filled(4, 1)
+    let before = at(list)
+    list[0] = 2
+    check(at(list) == before)
+    let kept = list
+    check(at(kept) == before)
+    list[0] = 3
+    check(at(list) != before && at(kept) == before)
+    let after = at(list)
+    list[1] = 4
+    check(at(list) == after)
+}
+
+fn nested() {
+    var outer = List.filled(2, List.filled(3, 0))
+    let kept = outer
+    outer[0][0] = 1
+    check(outer[0][0] == 1 && kept[0][0] == 0)
+    check(at(outer[0]) != at(kept[0]))
+    check(at(outer[1]) == at(kept[1]))
+}
+
+fn laws() {
+    var one = Box.new(List.filled(2, 7))
+    check(one.is_unique())
+    let two = one
+    check(!one.is_unique() && !two.is_unique())
+    mem.set(var one, List.filled(1, 8))
+    check(one.is_unique() && two.is_unique())
+    check(mem.get(two).len() == 2)
+}
+
+fn main() {
+    let start = alloc_stats().live_blocks
+    unique()
+    nested()
+    laws()
+    check(alloc_stats().live_blocks == start)
+    println("cow ok")
+}

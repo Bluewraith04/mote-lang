@@ -1,0 +1,30 @@
+TITLE
+    copy of a value over 256 bytes (large-copy, pedantic)
+
+RULE
+    With this lint on, a value of more than 256 bytes is not copied.
+
+WHY
+    Copying a value that holds its elements in place takes time that grows
+    with its size.
+
+WRONG
+        fn main() {
+            let grid: [Int; 64] = [0; 64]
+            let other = grid
+            println(grid[0] + other[0])
+        }
+
+RIGHT
+        fn main() {
+            let grid: List<Int> = List.filled(64, 0)
+            let other = grid
+            println(grid[0] + other[0])
+        }
+
+FIXES
+    1. Pass the value to a parameter that reads it.
+    2. Hold the elements in a `List`, whose copies share them.
+
+SEE ALSO
+    W4004

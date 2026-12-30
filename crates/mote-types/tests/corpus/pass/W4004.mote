@@ -1,0 +1,20 @@
+struct Ticket {
+    id: Int
+}
+
+extend Ticket: Clone {
+    fn clone(self) -> Ticket {
+        Ticket { id: self.id }
+    }
+}
+
+fn read(ticket: Ticket) -> Int {
+    ticket.clone().id
+}
+
+fn main() {
+    let first = Ticket { id: 1 }
+    let second = first.clone()
+    let third = second.clone()
+    println(first.id + second.id + third.id + read(second))
+}

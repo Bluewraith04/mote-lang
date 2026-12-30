@@ -13,6 +13,7 @@ use mote_base::{
 };
 use mote_db::syntax::{Sources, file_text};
 use mote_db::{Cx, Db, DbOptions, Durability, Root};
+use mote_ir::lints::LargeCopies;
 use mote_ir::lower::instance_name;
 use mote_ir::lower::{START, lower_start};
 use mote_ir::mono::{MonoSet, mono_set, note_instantiations};
@@ -355,7 +356,7 @@ fn lower(cx: &Cx<'_>, s: &Settings<'_>) -> (Rendered, Option<Module>) {
     }
     let map = def_map(cx, ());
     let instances = mono_set(cx, ());
-    let roots: Vec<Root> = [
+    let mut roots: Vec<Root> = [
         Root::new::<MonoSet>(()),
         Root::new::<LayoutMarkers>(s.target),
     ]
@@ -367,6 +368,13 @@ fn lower(cx: &Cx<'_>, s: &Settings<'_>) -> (Rendered, Option<Module>) {
             .map(|&instance| Root::new::<LegalizedIr>((instance, s.target))),
     )
     .collect();
+    if s.lint_levels().resolve(Code::W4005) != Some(Level::Allow) {
+        let own = instances.0.iter().filter(|(def, _)| {
+            map.def(*def)
+                .is_some_and(|d| !map.is_std(d.module) && d.kind == DefKind::Function)
+        });
+        roots.extend(own.map(|&instance| Root::new::<LargeCopies>((instance, s.target))));
+    }
     let mut lowered = cx.all_diagnostics(&roots, s.lint_levels(), s.deny_warnings);
     note_instantiations(cx, &mut lowered);
     let report = merge(checked, lowered);

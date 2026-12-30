@@ -5,6 +5,7 @@ mod support;
 
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::process::Command;
 
 use support::{Ran, mote, mote_in, scratch, text};
 
@@ -140,7 +141,16 @@ fn programs_behave_the_same_after_formatting() {
         copy(&original, &formatted);
         let wrote = mote(&["fmt", text(&formatted)], &cache);
         assert_eq!(wrote.status, Some(0), "{original:?}: {}", wrote.stderr);
-        let run = |folder: &Path| mote(&["run", text(&folder.join("main.mote"))], &cache);
+        // One seed for both runs, so that a program that prints a hash agrees.
+        let run = |folder: &Path| {
+            let output = Command::new(env!("CARGO_BIN_EXE_mote"))
+                .args(["run", text(&folder.join("main.mote"))])
+                .env("MOTE_CACHE_DIR", &cache)
+                .env("MOTE_HASH_SEED", "1")
+                .output()
+                .expect("the mote binary starts");
+            Ran::of(&output)
+        };
         let (before, after) = (run(&original), run(&formatted));
         assert_eq!(before.stdout, after.stdout, "{original:?}");
         assert_eq!(before.status, after.status, "{original:?}");
