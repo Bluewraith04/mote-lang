@@ -1196,7 +1196,7 @@ fn require_size(size: Int) {
     }
 }
 
-extend<T: TotalOrd> List<T> {
+extend<T: TotalOrd + ?Copyable> List<T> {
     /// Sorts in order, keeping the order of equal elements.
     pub fn sort(var self) {
         self.sort_by(|a, b| a.cmp(b))
@@ -1220,7 +1220,7 @@ extend<T: ?Copyable> List<T> {
     }
 }
 
-extend<T: Eq> List<T> {
+extend<T: Eq + ?Copyable> List<T> {
     /// The index of the first element equal to `x`.
     pub fn index_of(self, x: T) -> Int? {
         var at = 0
@@ -1734,7 +1734,7 @@ pub fn collect<I: IntoIter>(source: I) -> List<I.Item> {
     items
 }
 
-extend<T: Eq> List<T>: Eq {
+extend<T: Eq + ?Copyable> List<T>: Eq {
     fn eq(self, other: Self) -> Bool {
         if self.len() != other.len() {
             return false
@@ -1750,7 +1750,7 @@ extend<T: Eq> List<T>: Eq {
     }
 }
 
-extend<T: Ord> List<T>: Ord {
+extend<T: Ord + ?Copyable> List<T>: Ord {
     /// The order of the first elements that are not equal, then of the lengths.
     fn compare(self, other: Self) -> Ordering? {
         var at = 0
@@ -1765,7 +1765,7 @@ extend<T: Ord> List<T>: Ord {
     }
 }
 
-extend<T: TotalOrd> List<T>: TotalOrd {
+extend<T: TotalOrd + ?Copyable> List<T>: TotalOrd {
     fn cmp(self, other: Self) -> Ordering {
         var at = 0
         while at < self.len() && at < other.len() {

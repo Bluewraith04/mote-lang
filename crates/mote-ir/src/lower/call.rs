@@ -6,9 +6,10 @@ use mote_types::body::{Callee, ExprId, ExprKind};
 use mote_types::comptime::compile_op;
 use mote_types::defs::Builtin;
 use mote_types::sig::{Convention, SigKind};
-use mote_types::ty::{DefKind, IntTy};
-use mote_types::{defaults_of, instance_body, item_signature};
+use mote_types::ty::{DefId, DefKind, IntTy};
+use mote_types::{adt_instance, defaults_of, instance_body, item_signature, normalize_concrete};
 
+use super::expr::Place;
 use super::{Diverged, Lowered, Lowerer, Ref, instance_name};
 use crate::ir::{Callee as IrCallee, CalleeRef, FaultKind, Intrinsic, Op, Type, ValueId};
 use crate::mono::{Instance, closed_instance};
@@ -43,6 +44,11 @@ impl Lowerer<'_, '_> {
                 let SigKind::Fn(sig) = &signature.kind else {
                     mote_base::ice!("a call of something that is not a function");
                 };
+                if let Some(receiver) = receiver
+                    && self.lends_hasher(def, receiver)
+                {
+                    return self.hasher_of(receiver);
+                }
                 let sig = &super::concrete(self.cx, sig.substitute(type_args.as_slice()));
                 let ir_sig = self.ir_signature(sig);
                 let count = sig.params.len();
@@ -165,6 +171,59 @@ impl Lowerer<'_, '_> {
             }
             _ => false,
         }
+    }
+
+    /// Whether `def` is `hasher` of a `Map` or a `Set`, which the compiler
+    /// writes where it is called: it lends a field of its receiver.
+    fn lends_hasher(&self, def: DefId, receiver: ExprId) -> bool {
+        let Ty::Adt(of, _) = self.typed().typed.expr(receiver).ty else {
+            return false;
+        };
+        let named = self
+            .map
+            .def(def)
+            .is_some_and(|d| d.name.as_str() == "hasher");
+        let owners = [("map", "Map"), ("set", "Set")];
+        named
+            && owners
+                .iter()
+                .any(|&(module, name)| self.map.std_item(module, name) == Some(of))
+    }
+
+    /// The address of the hasher of the map or set `receiver`, as a `Ref`.
+    fn hasher_of(&mut self, receiver: ExprId) -> Lowered {
+        let ty = self.typed().typed.expr(receiver).ty;
+        let place = if self.is_place(receiver) {
+            self.lower_place(receiver)?
+        } else {
+            self.spill(receiver)?
+        };
+        let place = match place {
+            Place::Var { .. } => self.spill(receiver)?,
+            other => other,
+        };
+        let Some(mut address) = self.place_address(&place) else {
+            return Ok(Some(self.b.emit1(Op::Null, Type::Ptr, None)));
+        };
+        let Ty::Adt(def, args) = ty else {
+            return Ok(Some(address));
+        };
+        // A `Set` keeps its hasher in the `Map` that is its one field.
+        let map = if self.map.std_item("set", "Set") == Some(def) {
+            let fields = adt_instance(self.cx, (def, args));
+            let Some(inner) = fields.and_then(|s| Some(s.variants.first()?.fields.first()?.ty))
+            else {
+                return Ok(Some(address));
+            };
+            address = self.field_address(ty, address, 0, 0).unwrap_or(address);
+            normalize_concrete(self.cx, inner)
+        } else {
+            ty
+        };
+        // A hasher without bytes has no field to name.
+        Ok(Some(
+            self.field_address(map, address, 0, 1).unwrap_or(address),
+        ))
     }
 
     /// Reports a shared place that goes by `var` to code that may reach the
