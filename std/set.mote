@@ -1,0 +1,308 @@
+//! Sets of values, walked in the order the values were put in.
+
+import pkg.clone.Clone
+import pkg.clone.Default
+import pkg.cmp.Eq
+import pkg.collections.TryReserveError
+import pkg.fmt.Debug
+import pkg.fmt.FmtError
+import pkg.fmt.Formatter
+import pkg.hash.BuildDefaultHasher
+import pkg.hash.BuildHasher
+import pkg.hash.FixedHasher
+import pkg.hash.Hash
+import pkg.hash.Hasher
+import pkg.hash.wrapping_add
+import pkg.iter.IntoIter
+import pkg.iter.Iter
+import pkg.map.Map
+import pkg.map.MapKeys
+
+/// Values each held once. Copies share them until one writes.
+pub struct Set<T: Eq + Hash, S: BuildHasher = BuildDefaultHasher> {
+    map: Map<T, Null, S>
+}
+
+extend<T: Eq + Hash> Set<T> {
+    pub fn new() -> Set<T> {
+        Set { map: Map.new() }
+    }
+
+    /// An empty set with room for `cap` values.
+    pub fn with_capacity(cap: Int) -> Set<T> {
+        Set { map: Map.with_capacity(cap) }
+    }
+}
+
+extend<T: Eq + Hash, S: BuildHasher> Set<T, S> {
+    pub fn with_hasher(move hasher: S) -> Set<T, S> {
+        Set { map: Map.with_hasher(hasher) }
+    }
+
+    pub fn with_capacity_and_hasher(cap: Int, move hasher: S) -> Set<T, S> {
+        Set { map: Map.with_capacity_and_hasher(cap, hasher) }
+    }
+
+    pub fn len(self) -> Int {
+        self.map.len()
+    }
+
+    pub fn is_empty(self) -> Bool {
+        self.map.is_empty()
+    }
+
+    pub fn capacity(self) -> Int {
+        self.map.capacity()
+    }
+
+    pub fn contains(self, value: T) -> Bool {
+        self.map.contains_key(value)
+    }
+
+    /// Puts `value` in, and says whether it was not there.
+    pub fn insert(var self, move value: T) -> Bool {
+        if self.map.contains_key(value) {
+            return false
+        }
+        let _ = self.map.insert(value, null)
+        true
+    }
+
+    /// Takes `value` out, and says whether it was there.
+    pub fn remove(var self, value: T) -> Bool {
+        self.map.remove_entry(value).is_some()
+    }
+
+    pub fn clear(var self) {
+        self.map.clear()
+    }
+
+    pub fn reserve(var self, additional: Int) {
+        self.map.reserve(additional)
+    }
+
+    pub fn try_reserve(var self, additional: Int) -> Result<Null, TryReserveError> {
+        self.map.try_reserve(additional)
+    }
+
+    pub fn shrink_to_fit(var self) {
+        self.map.shrink_to_fit()
+    }
+
+    /// Takes out the values `keep` does not hold for.
+    pub fn retain<F: var fn(T) -> Bool>(var self, var keep: F) {
+        for value in self.map.keys() {
+            if !keep(value) {
+                let _ = self.map.remove_entry(value)
+            }
+        }
+    }
+
+    pub fn first(self) -> T? {
+        let (value, _) = self.map.first()?
+        Some(value)
+    }
+
+    pub fn last(self) -> T? {
+        let (value, _) = self.map.last()?
+        Some(value)
+    }
+
+    pub fn pop_last(var self) -> T? {
+        let (value, _) = self.map.pop_last()?
+        Some(value)
+    }
+
+    pub fn iter(self) -> SetIter<T> {
+        SetIter { keys: self.map.keys() }
+    }
+
+    /// Takes every value out, and walks them in order.
+    pub fn drain(var self) -> SetIter<T> {
+        let keys = self.map.keys()
+        self.clear()
+        SetIter { keys: keys }
+    }
+
+    /// The values of this set, then those only `other` has.
+    pub fn union(self, other: Set<T, S>) -> SetUnion<T, S> {
+        SetUnion { first: self.iter(), second: other.difference(self) }
+    }
+
+    /// The values of this set that `other` has too.
+    pub fn intersection(self, other: Set<T, S>) -> SetIntersection<T, S> {
+        SetIntersection { values: self.iter(), other: other }
+    }
+
+    /// The values of this set that `other` does not have.
+    pub fn difference(self, other: Set<T, S>) -> SetDifference<T, S> {
+        SetDifference { values: self.iter(), other: other }
+    }
+
+    /// The values that just one of the two sets has.
+    pub fn symmetric_difference(self, other: Set<T, S>) -> SetSymmetricDifference<T, S> {
+        SetSymmetricDifference { first: self.difference(other), second: other.difference(self) }
+    }
+
+    pub fn is_subset(self, other: Set<T, S>) -> Bool {
+        if self.len() > other.len() {
+            return false
+        }
+        for value in self.iter() {
+            if !other.contains(value) {
+                return false
+            }
+        }
+        true
+    }
+
+    pub fn is_superset(self, other: Set<T, S>) -> Bool {
+        other.is_subset(self)
+    }
+
+    pub fn is_disjoint(self, other: Set<T, S>) -> Bool {
+        for value in self.iter() {
+            if other.contains(value) {
+                return false
+            }
+        }
+        true
+    }
+}
+
+/// The values of a set, in order.
+pub struct SetIter<T: Eq> {
+    keys: MapKeys<T, Null>
+}
+
+extend<T: Eq> SetIter<T>: Iter {
+    type Item = T
+
+    fn next(var self) -> T? {
+        self.keys.next()
+    }
+}
+
+pub struct SetUnion<T: Eq + Hash, S: BuildHasher> {
+    first: SetIter<T>
+    second: SetDifference<T, S>
+}
+
+extend<T: Eq + Hash, S: BuildHasher> SetUnion<T, S>: Iter {
+    type Item = T
+
+    fn next(var self) -> T? {
+        match self.first.next() {
+            Some(value) => Some(value),
+            null => self.second.next(),
+        }
+    }
+}
+
+pub struct SetIntersection<T: Eq + Hash, S: BuildHasher> {
+    values: SetIter<T>
+    other: Set<T, S>
+}
+
+extend<T: Eq + Hash, S: BuildHasher> SetIntersection<T, S>: Iter {
+    type Item = T
+
+    fn next(var self) -> T? {
+        loop {
+            let value = self.values.next()?
+            if self.other.contains(value) {
+                return Some(value)
+            }
+        }
+    }
+}
+
+pub struct SetDifference<T: Eq + Hash, S: BuildHasher> {
+    values: SetIter<T>
+    other: Set<T, S>
+}
+
+extend<T: Eq + Hash, S: BuildHasher> SetDifference<T, S>: Iter {
+    type Item = T
+
+    fn next(var self) -> T? {
+        loop {
+            let value = self.values.next()?
+            if !self.other.contains(value) {
+                return Some(value)
+            }
+        }
+    }
+}
+
+pub struct SetSymmetricDifference<T: Eq + Hash, S: BuildHasher> {
+    first: SetDifference<T, S>
+    second: SetDifference<T, S>
+}
+
+extend<T: Eq + Hash, S: BuildHasher> SetSymmetricDifference<T, S>: Iter {
+    type Item = T
+
+    fn next(var self) -> T? {
+        match self.first.next() {
+            Some(value) => Some(value),
+            null => self.second.next(),
+        }
+    }
+}
+
+extend<T: Eq + Hash, S: BuildHasher> Set<T, S>: IntoIter {
+    type Item = T
+    type Iter = SetIter<T>
+
+    fn into_iter(move self) -> SetIter<T> {
+        self.iter()
+    }
+}
+
+extend<T: Eq + Hash, S: BuildHasher> Set<T, S>: Clone {
+    fn clone(self) -> Self {
+        self
+    }
+}
+
+extend<T: Eq + Hash> Set<T>: Default {
+    fn default() -> Self {
+        Set.new()
+    }
+}
+
+/// Sets are equal where they have the same values, in whatever order.
+extend<T: Eq + Hash, S: BuildHasher> Set<T, S>: Eq {
+    fn eq(self, other: Self) -> Bool {
+        self.len() == other.len() && self.is_subset(other)
+    }
+}
+
+extend<T: Eq + Hash, S: BuildHasher> Set<T, S>: Hash {
+    fn hash<H: Hasher>(self, var h: H) {
+        var sum: UInt64 = 0
+        for value in self.iter() {
+            var one = FixedHasher.new()
+            value.hash(var one)
+            sum = wrapping_add(sum, one.finish())
+        }
+        h.write_len_prefix(self.len())
+        h.write_u64(sum)
+    }
+}
+
+extend<T: Eq + Hash + Debug, S: BuildHasher> Set<T, S>: Debug {
+    fn fmt(self, var f: Formatter) -> Result<Null, FmtError> {
+        f.write("{")?
+        var first = true
+        for value in self.iter() {
+            if !first {
+                f.write(", ")?
+            }
+            first = false
+            Debug.fmt(value, var f)?
+        }
+        f.write("}")
+    }
+}

@@ -88,6 +88,10 @@ struct Sum {
 }
 
 extend Sum: Hasher {
+    fn finish(self) -> UInt64 {
+        self.total as UInt64
+    }
+
     fn write_u8(var self, value: UInt8) {
         self.total += value as Int
     }

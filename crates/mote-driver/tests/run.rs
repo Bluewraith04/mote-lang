@@ -226,3 +226,8 @@ fn text_is_searched_split_and_parsed() {
 fn bytes_are_edited_and_read_as_numbers() {
     passes("bytes", "bytes ok\n");
 }
+
+#[test]
+fn maps_and_sets_keep_the_order_of_their_keys() {
+    passes("maps", "{\"a\": 1, \"b\": 2}{1, 2, 3}\nmaps ok\n");
+}

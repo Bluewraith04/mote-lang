@@ -508,7 +508,7 @@ impl Lowerer<'_, '_> {
         }
     }
 
-    fn ret(&mut self, value: Val) {
+    pub(super) fn ret(&mut self, value: Val) {
         let values = value.into_iter().collect();
         self.b.emit(Op::Ret(values), &[], None);
     }

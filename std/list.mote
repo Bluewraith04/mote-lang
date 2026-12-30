@@ -1579,6 +1579,11 @@ fn element<T: ?Copyable>(items: MutSlice<T>, at: Int) -> MutRef<T> {
     loop {}
 }
 
+/// The place of `value`, which the compiler writes.
+pub(pkg) fn place<T: ?Copyable>(var value: T) -> MutRef<T> {
+    loop {}
+}
+
 /// The elements of a slice, in order.
 @borrow
 pub struct SliceIter<T> {

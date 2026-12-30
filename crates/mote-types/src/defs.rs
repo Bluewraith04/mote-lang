@@ -133,8 +133,6 @@ pub enum Entity {
 /// The names of the prelude that stand for nothing this compiler implements.
 const UNSUPPORTED_PRELUDE: &[&str] = &[
     "List",
-    "Map",
-    "Set",
     "Slice",
     "MutSlice",
     "Weak",
@@ -179,8 +177,8 @@ const UNSUPPORTED_PRELUDE: &[&str] = &[
 
 /// The names of the prelude that `std` declares, and the variants among them.
 const DECLARED_PRELUDE: &[&str] = &[
-    "Box", "Bytes", "Clone", "Default", "Eq", "FromStr", "Ord", "Ordering", "TotalOrd", "Option",
-    "Some", "None", "Result", "Ok", "Err",
+    "Box", "Bytes", "Clone", "Default", "Eq", "FromStr", "Map", "Set", "Ord", "Ordering",
+    "TotalOrd", "Option", "Some", "None", "Result", "Ok", "Err",
 ];
 
 /// Whether `name` is a name of the prelude.

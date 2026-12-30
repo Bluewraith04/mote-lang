@@ -330,9 +330,16 @@ fn members(cx: &Cx<'_>, map: &DefMap, block: &DefData, diags: &mut Vec<Diag>) {
             "add `@move_only` to the type",
         ));
     }
-    // A walk over places gives each `MutRef` once.
-    let of_place =
+    // A walk over places gives each `MutRef` once, alone or in a tuple.
+    let is_place =
         |ty| matches!(ty, Ty::Adt(def, _) if map.std_item("list", "MutRef") == Some(def));
+    let of_place = |ty| match ty {
+        Ty::Adt(def, elements) if map.is_tuple(def) => elements
+            .as_slice()
+            .iter()
+            .all(|&e| is_place(e) || !is_move_only(cx, map, &generics.params, e)),
+        _ => is_place(ty),
+    };
     if header
         .types
         .iter()

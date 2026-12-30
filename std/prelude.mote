@@ -26,6 +26,7 @@ pub import pkg.list.MutRef
 pub import pkg.list.MutSlice
 pub import pkg.list.Ref
 pub import pkg.list.Slice
+pub import pkg.map.Map
 pub import pkg.mem.Box
 pub import pkg.ops.Close
 pub import pkg.ops.Drop
@@ -36,3 +37,4 @@ pub import pkg.range.RangeFull
 pub import pkg.range.RangeInclusive
 pub import pkg.range.RangeTo
 pub import pkg.result.Result
+pub import pkg.set.Set

@@ -6,6 +6,22 @@ import pkg.fmt.Debug
 import pkg.fmt.Display
 import pkg.fmt.FmtError
 import pkg.fmt.Formatter
+pub import pkg.map.Entry
+pub import pkg.map.Map
+pub import pkg.map.MapDrain
+pub import pkg.map.MapIter
+pub import pkg.map.MapIterMut
+pub import pkg.map.MapKeys
+pub import pkg.map.MapValues
+pub import pkg.map.MapValuesMut
+pub import pkg.map.OccupiedEntry
+pub import pkg.map.VacantEntry
+pub import pkg.set.Set
+pub import pkg.set.SetDifference
+pub import pkg.set.SetIntersection
+pub import pkg.set.SetIter
+pub import pkg.set.SetSymmetricDifference
+pub import pkg.set.SetUnion
 
 /// Why room could not be reserved.
 pub enum TryReserveError {

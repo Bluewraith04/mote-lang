@@ -2,6 +2,9 @@
 
 /// What a value is fed to.
 pub trait Hasher {
+    /// The hash of what was written.
+    fn finish(self) -> UInt64
+
     fn write_u8(var self, value: UInt8)
     fn write_u16(var self, value: UInt16)
     fn write_u32(var self, value: UInt32)
@@ -148,5 +151,293 @@ extend Bool: Hash {
 extend Char: Hash {
     fn hash<H: Hasher>(self, var h: H) {
         h.write_u32(self as UInt32)
+    }
+}
+
+/// Something that makes hashers which agree with each other.
+pub trait BuildHasher {
+    type Hasher: Hasher
+
+    fn build_hasher(self) -> Self.Hasher
+
+    /// The hash of one value.
+    fn hash_one<T: Hash>(self, value: T) -> UInt64 {
+        var h = self.build_hasher()
+        value.hash(var h)
+        h.finish()
+    }
+}
+
+const LOW: UInt64 = 0xFFFFFFFF
+
+/// The sum of two numbers, without the bit that does not fit.
+pub(pkg) fn wrapping_add(a: UInt64, b: UInt64) -> UInt64 {
+    let low = (a & LOW) + (b & LOW)
+    let high = ((a >> 32) + (b >> 32) + (low >> 32)) & LOW
+    (high << 32) | (low & LOW)
+}
+
+/// The low and the high half of the product of two numbers.
+fn full_multiply(a: UInt64, b: UInt64) -> (UInt64, UInt64) {
+    let low_low = (a & LOW) * (b & LOW)
+    let low_high = (a & LOW) * (b >> 32)
+    let high_low = (a >> 32) * (b & LOW)
+    let high_high = (a >> 32) * (b >> 32)
+    let middle = (low_low >> 32) + (low_high & LOW) + (high_low & LOW)
+    let low = (middle << 32) | (low_low & LOW)
+    let high = high_high + (low_high >> 32) + (high_low >> 32) + (middle >> 32)
+    (low, high)
+}
+
+/// The two halves of a product, folded into one number.
+fn mix(a: UInt64, b: UInt64) -> UInt64 {
+    let (low, high) = full_multiply(a, b)
+    low ^ high
+}
+
+fn rotated(value: UInt64, by: Int) -> UInt64 {
+    (value << by) | (value >> (64 - by))
+}
+
+/// The hasher a `Map` uses: each word is multiplied into the state.
+pub struct DefaultHasher {
+    state: UInt64
+}
+
+const DEFAULT_SEED: UInt64 = 0xA0761D6478BD642F
+
+const DEFAULT_PRIME: UInt64 = 0xE7037ED1A0B428DB
+
+extend DefaultHasher {
+    pub fn new() -> DefaultHasher {
+        DefaultHasher { state: DEFAULT_SEED }
+    }
+
+    pub fn with_seed(seed: UInt64) -> DefaultHasher {
+        DefaultHasher { state: seed ^ DEFAULT_SEED }
+    }
+
+    fn add(var self, word: UInt64) {
+        self.state = mix(self.state ^ word, DEFAULT_PRIME)
+    }
+}
+
+extend DefaultHasher: Hasher {
+    fn finish(self) -> UInt64 {
+        mix(self.state, DEFAULT_SEED ^ DEFAULT_PRIME)
+    }
+
+    fn write_u8(var self, value: UInt8) {
+        self.add(value as UInt64)
+    }
+
+    fn write_u16(var self, value: UInt16) {
+        self.add(value as UInt64)
+    }
+
+    fn write_u32(var self, value: UInt32) {
+        self.add(value as UInt64)
+    }
+
+    fn write_u64(var self, value: UInt64) {
+        self.add(value)
+    }
+}
+
+/// A hasher without a seed, quick and the same in every run.
+pub struct FixedHasher {
+    state: UInt64
+}
+
+const FIXED_PRIME: UInt64 = 0x517CC1B727220A95
+
+extend FixedHasher {
+    pub fn new() -> FixedHasher {
+        FixedHasher { state: 0 }
+    }
+
+    pub fn with_seed(seed: UInt64) -> FixedHasher {
+        FixedHasher { state: seed }
+    }
+
+    fn add(var self, word: UInt64) {
+        let (low, _) = full_multiply(rotated(self.state, 5) ^ word, FIXED_PRIME)
+        self.state = low
+    }
+}
+
+extend FixedHasher: Hasher {
+    fn finish(self) -> UInt64 {
+        self.state
+    }
+
+    fn write_u8(var self, value: UInt8) {
+        self.add(value as UInt64)
+    }
+
+    fn write_u16(var self, value: UInt16) {
+        self.add(value as UInt64)
+    }
+
+    fn write_u32(var self, value: UInt32) {
+        self.add(value as UInt64)
+    }
+
+    fn write_u64(var self, value: UInt64) {
+        self.add(value)
+    }
+}
+
+/// SipHash-1-3 over the bytes written, each number lowest byte first. Its
+/// results do not change, so they may be kept.
+pub struct StableHasher {
+    v0: UInt64
+    v1: UInt64
+    v2: UInt64
+    v3: UInt64
+    /// The bytes that do not yet make a word, the first one lowest.
+    tail: UInt64
+    held: Int
+    length: UInt64
+}
+
+extend StableHasher {
+    pub fn new() -> StableHasher {
+        StableHasher.with_keys(0, 0)
+    }
+
+    pub fn with_keys(k0: UInt64, k1: UInt64) -> StableHasher {
+        StableHasher {
+            v0: k0 ^ 0x736F6D6570736575,
+            v1: k1 ^ 0x646F72616E646F6D,
+            v2: k0 ^ 0x6C7967656E657261,
+            v3: k1 ^ 0x7465646279746573,
+            tail: 0,
+            held: 0,
+            length: 0,
+        }
+    }
+
+    fn round(var self) {
+        self.v0 = wrapping_add(self.v0, self.v1)
+        self.v1 = rotated(self.v1, 13) ^ self.v0
+        self.v0 = rotated(self.v0, 32)
+        self.v2 = wrapping_add(self.v2, self.v3)
+        self.v3 = rotated(self.v3, 16) ^ self.v2
+        self.v0 = wrapping_add(self.v0, self.v3)
+        self.v3 = rotated(self.v3, 21) ^ self.v0
+        self.v2 = wrapping_add(self.v2, self.v1)
+        self.v1 = rotated(self.v1, 17) ^ self.v2
+        self.v2 = rotated(self.v2, 32)
+    }
+
+    fn word(var self, word: UInt64) {
+        self.v3 ^= word
+        self.round()
+        self.v0 ^= word
+    }
+
+    /// Takes the low `count` bytes of `value`.
+    fn take(var self, value: UInt64, count: Int) {
+        var rest = value
+        var left = count
+        while left > 0 {
+            self.tail |= (rest & 0xFF) << (self.held * 8)
+            rest = rest >> 8
+            left -= 1
+            self.held += 1
+            if self.held == 8 {
+                self.word(self.tail)
+                self.tail = 0
+                self.held = 0
+            }
+        }
+        self.length = wrapping_add(self.length, count as UInt64)
+    }
+}
+
+extend StableHasher: Hasher {
+    fn finish(self) -> UInt64 {
+        var h = self
+        h.word(h.tail | (h.length << 56))
+        h.v2 ^= 0xFF
+        h.round()
+        h.round()
+        h.round()
+        h.v0 ^ h.v1 ^ h.v2 ^ h.v3
+    }
+
+    fn write_u8(var self, value: UInt8) {
+        self.take(value as UInt64, 1)
+    }
+
+    fn write_u16(var self, value: UInt16) {
+        self.take(value as UInt64, 2)
+    }
+
+    fn write_u32(var self, value: UInt32) {
+        self.take(value as UInt64, 4)
+    }
+
+    fn write_u64(var self, value: UInt64) {
+        self.take(value, 8)
+    }
+}
+
+/// Makes `DefaultHasher`s.
+pub struct BuildDefaultHasher {}
+
+extend BuildDefaultHasher {
+    pub fn new() -> BuildDefaultHasher {
+        BuildDefaultHasher {}
+    }
+}
+
+extend BuildDefaultHasher: BuildHasher {
+    type Hasher = DefaultHasher
+
+    fn build_hasher(self) -> DefaultHasher {
+        DefaultHasher.new()
+    }
+}
+
+/// Makes `FixedHasher`s.
+pub struct BuildFixedHasher {}
+
+extend BuildFixedHasher {
+    pub fn new() -> BuildFixedHasher {
+        BuildFixedHasher {}
+    }
+}
+
+extend BuildFixedHasher: BuildHasher {
+    type Hasher = FixedHasher
+
+    fn build_hasher(self) -> FixedHasher {
+        FixedHasher.new()
+    }
+}
+
+/// Makes `StableHasher`s with a pair of keys.
+pub struct BuildStableHasher {
+    k0: UInt64
+    k1: UInt64
+}
+
+extend BuildStableHasher {
+    pub fn new() -> BuildStableHasher {
+        BuildStableHasher { k0: 0, k1: 0 }
+    }
+
+    pub fn with_keys(k0: UInt64, k1: UInt64) -> BuildStableHasher {
+        BuildStableHasher { k0: k0, k1: k1 }
+    }
+}
+
+extend BuildStableHasher: BuildHasher {
+    type Hasher = StableHasher
+
+    fn build_hasher(self) -> StableHasher {
+        StableHasher.with_keys(self.k0, self.k1)
     }
 }

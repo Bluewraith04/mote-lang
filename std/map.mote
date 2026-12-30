@@ -1,0 +1,931 @@
+//! Maps from keys to values, walked in the order the keys were put in.
+
+import pkg.clone.Clone
+import pkg.clone.Default
+import pkg.cmp.Eq
+import pkg.collections.TryReserveError
+import pkg.fmt.Debug
+import pkg.fmt.FmtError
+import pkg.fmt.Formatter
+import pkg.fmt.stderr
+import pkg.hash.BuildDefaultHasher
+import pkg.hash.BuildHasher
+import pkg.hash.FixedHasher
+import pkg.hash.Hash
+import pkg.hash.Hasher
+import pkg.hash.wrapping_add
+import pkg.iter.IntoIter
+import pkg.iter.Iter
+import pkg.list.List
+import pkg.list.MutRef
+import pkg.list.MutSlice
+import pkg.list.Ref
+import pkg.list.Slice
+import pkg.list.place
+import pkg.mem
+import pkg.ops.Index
+import pkg.sys
+
+/// A key, its value and the hash of the key.
+struct Slot<K: ?Copyable, V: ?Copyable> {
+    hash: UInt64
+    key: K
+    value: V
+}
+
+/// The entries in order, and where to find each.
+///
+/// A removed entry leaves a gap in `slots`. `index` is a power of two of
+/// places, each `width` bytes, holding one more than a position in `slots`,
+/// or zero. A key is found by walking on from the place its hash picks, and
+/// no key stands further from that place than one before it does.
+pub(pkg) struct Table<K: ?Copyable, V: ?Copyable> {
+    slots: List<Slot<K, V>?>
+    index: List<UInt8>
+    width: Int
+    live: Int
+}
+
+/// The fewest places an index has.
+const PLACES: Int = 8
+
+/// The entries an index of `places` places can hold.
+fn most(places: Int) -> Int {
+    places - places / 8
+}
+
+/// The bytes one place of an index of `places` places takes.
+fn width_for(places: Int) -> Int {
+    if places <= 256 {
+        1
+    } else if places <= 65536 {
+        2
+    } else if places <= 4294967296 {
+        4
+    } else {
+        8
+    }
+}
+
+/// The places an index has for `count` entries.
+fn places_for(count: Int) -> Int {
+    var places = PLACES
+    while most(places) < count {
+        places *= 2
+    }
+    places
+}
+
+fn hash_of<K: Hash, S: BuildHasher>(hasher: S, key: K) -> UInt64 {
+    var h = hasher.build_hasher()
+    key.hash(var h)
+    h.finish()
+}
+
+extend<K: Eq, V: ?Copyable> Table<K, V> {
+    fn empty() -> Table<K, V> {
+        Table { slots: List.new(), index: List.new(), width: 1, live: 0 }
+    }
+
+    fn places(self) -> Int {
+        self.index.len() / self.width
+    }
+
+    fn read(self, place: Int) -> Int {
+        let at = place * self.width
+        var value = 0
+        var byte = self.width
+        while byte > 0 {
+            byte -= 1
+            value = value * 256 + self.index[at + byte] as Int
+        }
+        value
+    }
+
+    fn write(var self, place: Int, value: Int) {
+        let at = place * self.width
+        var rest = value
+        for byte in 0..self.width {
+            self.index[at + byte] = (rest % 256) as UInt8
+            rest = rest / 256
+        }
+    }
+
+    fn hash_at(self, position: Int) -> UInt64 {
+        match self.slots[position] {
+            Some(slot) => slot.hash,
+            null => sys.contract_violated(),
+        }
+    }
+
+    /// How far `place` is from the one `hash` picks.
+    fn distance(self, hash: UInt64, place: Int) -> Int {
+        let mask = self.places() - 1
+        (place - (hash & mask as UInt64) as Int) & mask
+    }
+
+    /// The place of the index that leads to `key`, if it is here.
+    fn find(self, hash: UInt64, key: K) -> Int? {
+        if self.live == 0 {
+            return null
+        }
+        let mask = self.places() - 1
+        var place = (hash & mask as UInt64) as Int
+        var far = 0
+        loop {
+            let held = self.read(place)
+            if held == 0 {
+                return null
+            }
+            let found = match self.slots[held - 1] {
+                Some(slot) => slot.hash == hash && slot.key == key,
+                null => false,
+            }
+            if found {
+                return Some(place)
+            }
+            if self.distance(self.hash_at(held - 1), place) < far {
+                return null
+            }
+            place = (place + 1) & mask
+            far += 1
+        }
+    }
+
+    /// The position in `slots` of `key`, if it is here.
+    fn position(self, hash: UInt64, key: K) -> Int? {
+        match self.find(hash, key) {
+            Some(place) => Some(self.read(place) - 1),
+            null => null,
+        }
+    }
+
+    /// Leads the index to the entry at `position`.
+    fn link(var self, position: Int) {
+        let mask = self.places() - 1
+        var held = position + 1
+        var hash = self.hash_at(position)
+        var place = (hash & mask as UInt64) as Int
+        var far = 0
+        loop {
+            let other = self.read(place)
+            if other == 0 {
+                self.write(place, held)
+                return
+            }
+            let other_hash = self.hash_at(other - 1)
+            let other_far = self.distance(other_hash, place)
+            if other_far < far {
+                self.write(place, held)
+                held = other
+                hash = other_hash
+                far = other_far
+            }
+            place = (place + 1) & mask
+            far += 1
+        }
+    }
+
+    /// Empties the place `place`, moving those after it back.
+    fn unlink(var self, place: Int) {
+        let mask = self.places() - 1
+        var hole = place
+        loop {
+            let next = (hole + 1) & mask
+            let held = self.read(next)
+            if held == 0 || self.distance(self.hash_at(held - 1), next) == 0 {
+                self.write(hole, 0)
+                return
+            }
+            self.write(hole, held)
+            hole = next
+        }
+    }
+
+    /// Closes the gaps and builds an index of `places` places.
+    fn rebuild(var self, places: Int) {
+        var kept: List<Slot<K, V>?> = List.with_capacity(most(places))
+        for position in 0..self.slots.len() {
+            if self.slots[position].is_some() {
+                kept.push(mem.replace(var self.slots[position], null))
+            }
+        }
+        self.slots = kept
+        self.width = width_for(places)
+        self.index = List.filled(places * self.width, 0)
+        for position in 0..self.slots.len() {
+            self.link(position)
+        }
+    }
+
+    /// Adds an entry whose key is not here, and gives its position.
+    fn add(var self, hash: UInt64, move key: K, move value: V) -> Int {
+        if self.slots.len() >= most(self.places()) {
+            self.rebuild(places_for(self.live + self.live / 2 + 1))
+        }
+        self.slots.push(Some(Slot { hash: hash, key: key, value: value }))
+        self.live += 1
+        let position = self.slots.len() - 1
+        self.link(position)
+        position
+    }
+
+    /// Takes the entry at `position`, which the index leads to at `place`.
+    fn take(var self, place: Int, position: Int) -> Slot<K, V> {
+        self.unlink(place)
+        let taken = mem.replace(var self.slots[position], null)
+        self.live -= 1
+        while self.slots.len() > 0 && self.slots[self.slots.len() - 1].is_none() {
+            let _ = self.slots.pop()
+        }
+        if self.slots.len() - self.live > self.slots.len() / 3 {
+            self.rebuild(places_for(self.live))
+        }
+        taken.unwrap()
+    }
+
+    /// The position of the first entry from `at` on, or the end.
+    fn next_from(self, at: Int) -> Int {
+        var position = at
+        while position < self.slots.len() && self.slots[position].is_none() {
+            position += 1
+        }
+        position
+    }
+
+    fn last_position(self) -> Int? {
+        if self.live == 0 {
+            return null
+        }
+        Some(self.slots.len() - 1)
+    }
+
+    /// The position of the entry that `index` entries come before.
+    fn nth(self, index: Int) -> Int? {
+        if index < 0 || index >= self.live {
+            return null
+        }
+        if self.live == self.slots.len() {
+            return Some(index)
+        }
+        var position = self.next_from(0)
+        for _ in 0..index {
+            position = self.next_from(position + 1)
+        }
+        Some(position)
+    }
+}
+
+/// The place of the value of the entry at `position`.
+fn value_mut<K: Eq, V: ?Copyable>(slots: MutSlice<Slot<K, V>?>, position: Int) -> MutRef<V> {
+    var open = slots
+    match var open[position] {
+        Some(var slot) => {
+            // SAFETY: the value is in the slots, which the result borrows,
+            // and `open` is only a name for them.
+            unsafe {
+                let at = mem.transmute<MutRef<V>, USize>(place(var slot.value))
+                mem.transmute<USize, MutRef<V>>(at)
+            }
+        }
+        null => sys.contract_violated(),
+    }
+}
+
+/// The place of the value of the entry at `position`, to be read.
+fn value_at<K: Eq, V: ?Copyable>(slots: Slice<Slot<K, V>?>, position: Int) -> Ref<V> {
+    // SAFETY: the place is only read, and the result borrows `slots`.
+    unsafe {
+        let open = mem.transmute<Slice<Slot<K, V>?>, MutSlice<Slot<K, V>?>>(slots)
+        let at = mem.transmute<MutRef<V>, USize>(value_mut(open, position))
+        mem.transmute<USize, Ref<V>>(at)
+    }
+}
+
+/// Values found by their keys. Copies share the entries until one writes.
+pub struct Map<K: Eq + Hash, V: ?Copyable, S: BuildHasher = BuildDefaultHasher> {
+    table: Table<K, V>
+    hasher: S
+}
+
+extend<K: Eq + Hash, V: ?Copyable> Map<K, V> {
+    pub fn new() -> Map<K, V> {
+        Map { table: Table.empty(), hasher: BuildDefaultHasher.new() }
+    }
+
+    /// An empty map with room for `cap` entries.
+    pub fn with_capacity(cap: Int) -> Map<K, V> {
+        var map: Map<K, V> = Map.new()
+        map.reserve(cap)
+        map
+    }
+
+    /// The map of `pairs`; a key keeps the value of its last pair.
+    pub fn from_entries<I: IntoIter<Item = (K, V)>>(move pairs: I) -> Map<K, V> {
+        var map: Map<K, V> = Map.new()
+        for (k, v) in pairs {
+            let _ = map.insert(k, v)
+        }
+        map
+    }
+}
+
+extend<K: Eq + Hash, V: ?Copyable, S: BuildHasher> Map<K, V, S> {
+    pub fn with_hasher(move hasher: S) -> Map<K, V, S> {
+        Map { table: Table.empty(), hasher: hasher }
+    }
+
+    pub fn with_capacity_and_hasher(cap: Int, move hasher: S) -> Map<K, V, S> {
+        var map: Map<K, V, S> = Map.with_hasher(hasher)
+        map.reserve(cap)
+        map
+    }
+
+    pub fn len(self) -> Int {
+        self.table.live
+    }
+
+    pub fn is_empty(self) -> Bool {
+        self.table.live == 0
+    }
+
+    /// The entries it can hold before it takes more room.
+    pub fn capacity(self) -> Int {
+        most(self.table.places())
+    }
+
+    pub fn contains_key(self, k: K) -> Bool {
+        self.table.position(hash_of(self.hasher, k), k).is_some()
+    }
+
+    /// The place of the value of `k`, if it is here.
+    pub fn get_ref(self, k: K) -> Ref<V>? {
+        match self.table.position(hash_of(self.hasher, k), k) {
+            Some(position) => Some(value_at(self.table.slots.as_slice(), position)),
+            null => null,
+        }
+    }
+
+    pub fn get_mut(var self, k: K) -> MutRef<V>? {
+        match self.table.position(hash_of(self.hasher, k), k) {
+            Some(position) => Some(value_mut(self.table.slots.as_mut_slice(), position)),
+            null => null,
+        }
+    }
+
+    /// Puts `v` under `k`, and gives the value that was there.
+    pub fn insert(var self, move k: K, move v: V) -> V? {
+        let hash = hash_of(self.hasher, k)
+        match self.table.position(hash, k) {
+            Some(position) => match var self.table.slots[position] {
+                Some(var slot) => Some(mem.replace(var slot.value, v)),
+                null => sys.contract_violated(),
+            },
+            null => {
+                let _ = self.table.add(hash, k, v)
+                null
+            }
+        }
+    }
+
+    /// Takes the value of `k` out; the others keep their order.
+    pub fn remove(var self, k: K) -> V? {
+        match self.table.find(hash_of(self.hasher, k), k) {
+            Some(found) => {
+                let slot = self.table.take(found, self.table.read(found) - 1)
+                Some(slot.value)
+            }
+            null => null,
+        }
+    }
+
+    pub fn remove_entry(var self, k: K) -> (K, V)? {
+        match self.table.find(hash_of(self.hasher, k), k) {
+            Some(found) => {
+                let slot = self.table.take(found, self.table.read(found) - 1)
+                Some((slot.key, slot.value))
+            }
+            null => null,
+        }
+    }
+
+    pub fn clear(var self) {
+        self.table = Table.empty()
+    }
+
+    /// Makes room for `additional` more entries.
+    pub fn reserve(var self, additional: Int) {
+        let wanted = self.len() + additional
+        if wanted > most(self.table.places()) {
+            self.table.rebuild(places_for(wanted))
+        }
+    }
+
+    pub fn try_reserve(var self, additional: Int) -> Result<Null, TryReserveError> {
+        if additional > Int.MAX / 16 - self.len() {
+            return Err(TryReserveError.CapacityOverflow)
+        }
+        self.table.slots.try_reserve(additional)?
+        self.reserve(additional)
+        Ok(null)
+    }
+
+    /// Gives back the room the entries do not need.
+    pub fn shrink_to_fit(var self) {
+        if self.len() == 0 {
+            self.clear()
+            return
+        }
+        self.table.rebuild(places_for(self.len()))
+        self.table.slots.shrink_to_fit()
+    }
+
+    /// Takes out the entries whose keys and values `keep` does not hold for.
+    pub fn retain<F: var fn(K, MutRef<V>) -> Bool>(var self, var keep: F) {
+        var removed = false
+        for position in 0..self.table.slots.len() {
+            let stays = match var self.table.slots[position] {
+                Some(var slot) => keep(slot.key, place(var slot.value)),
+                null => true,
+            }
+            if !stays {
+                self.table.slots[position] = null
+                self.table.live -= 1
+                removed = true
+            }
+        }
+        if removed {
+            self.table.rebuild(places_for(self.table.live))
+        }
+    }
+
+    /// The position of `k` in the order of the keys.
+    pub fn index_of(self, k: K) -> Int? {
+        match self.table.position(hash_of(self.hasher, k), k) {
+            Some(position) => {
+                if self.table.live == self.table.slots.len() {
+                    return Some(position)
+                }
+                var index = 0
+                var at = self.table.next_from(0)
+                while at < position {
+                    at = self.table.next_from(at + 1)
+                    index += 1
+                }
+                Some(index)
+            }
+            null => null,
+        }
+    }
+
+    pub fn pop_last(var self) -> (K, V)? {
+        match self.table.last_position() {
+            Some(position) => {
+                let hash = self.table.hash_at(position)
+                var place = (hash & (self.table.places() - 1) as UInt64) as Int
+                while self.table.read(place) != position + 1 {
+                    place = (place + 1) & (self.table.places() - 1)
+                }
+                let slot = self.table.take(place, position)
+                Some((slot.key, slot.value))
+            }
+            null => null,
+        }
+    }
+
+    /// The entry of `k`, to be read, changed or filled.
+    pub fn entry(var self, move k: K) -> Entry<K, V> {
+        let hash = hash_of(self.hasher, k)
+        match self.table.position(hash, k) {
+            Some(position) => Entry.Occupied(OccupiedEntry {
+                table: place(var self.table),
+                position: position,
+            }),
+            null => Entry.Vacant(VacantEntry {
+                table: place(var self.table),
+                hash: hash,
+                sought: k,
+            }),
+        }
+    }
+}
+
+extend<K: Eq + Hash, V, S: BuildHasher> Map<K, V, S> {
+    /// The value of `k`, if it is here.
+    pub fn get(self, k: K) -> V? {
+        match self.table.position(hash_of(self.hasher, k), k) {
+            Some(position) => match self.table.slots[position] {
+                Some(slot) => Some(slot.value),
+                null => null,
+            },
+            null => null,
+        }
+    }
+
+    /// The first entry in order.
+    pub fn first(self) -> (K, V)? {
+        self.get_index(0)
+    }
+
+    pub fn last(self) -> (K, V)? {
+        self.get_index(self.len() - 1)
+    }
+
+    /// The entry that `index` entries come before.
+    pub fn get_index(self, index: Int) -> (K, V)? {
+        match self.table.nth(index) {
+            Some(position) => match self.table.slots[position] {
+                Some(slot) => Some((slot.key, slot.value)),
+                null => null,
+            },
+            null => null,
+        }
+    }
+
+    pub fn keys(self) -> MapKeys<K, V> {
+        MapKeys { slots: self.table.slots, at: 0 }
+    }
+
+    pub fn values(self) -> MapValues<K, V> {
+        MapValues { slots: self.table.slots, at: 0 }
+    }
+
+    pub fn iter(self) -> MapIter<K, V> {
+        MapIter { slots: self.table.slots, at: 0 }
+    }
+
+    pub fn values_mut(var self) -> MapValuesMut<K, V> {
+        MapValuesMut { slots: self.table.slots.as_mut_slice(), at: 0 }
+    }
+
+    pub fn iter_mut(var self) -> MapIterMut<K, V> {
+        MapIterMut { slots: self.table.slots.as_mut_slice(), at: 0 }
+    }
+
+    /// Takes every entry out, and walks them in order.
+    pub fn drain(var self) -> MapDrain<K, V> {
+        let slots = self.table.slots
+        self.clear()
+        MapDrain { slots: slots, at: 0 }
+    }
+}
+
+/// The entry of a key in a map, there or not.
+@borrow
+pub enum Entry<K: Eq, V: ?Copyable> { Occupied(OccupiedEntry<K, V>), Vacant(VacantEntry<K, V>) }
+
+@borrow
+pub struct OccupiedEntry<K: Eq, V: ?Copyable> {
+    table: MutRef<Table<K, V>>
+    position: Int
+}
+
+@borrow
+pub struct VacantEntry<K: Eq, V: ?Copyable> {
+    table: MutRef<Table<K, V>>
+    hash: UInt64
+    sought: K
+}
+
+extend<K: Eq, V: ?Copyable> Entry<K, V> {
+    /// The value of the entry, which is `default` if there was none.
+    pub fn or_insert(move self, move default: V) -> MutRef<V> {
+        match self {
+            Entry.Occupied(found) => found.into_value(),
+            Entry.Vacant(empty) => empty.insert(default),
+        }
+    }
+
+    pub fn or_insert_with<F: move fn() -> V>(move self, move make: F) -> MutRef<V> {
+        match self {
+            Entry.Occupied(found) => found.into_value(),
+            Entry.Vacant(empty) => empty.insert(make()),
+        }
+    }
+
+    pub fn or_default(move self) -> MutRef<V> where V: Default {
+        match self {
+            Entry.Occupied(found) => found.into_value(),
+            Entry.Vacant(empty) => empty.insert(V.default()),
+        }
+    }
+
+    /// Changes the value with `change`, if there is one.
+    pub fn and_modify<F: move fn(MutRef<V>)>(move self, move change: F) -> Entry<K, V> {
+        match self {
+            Entry.Occupied(var found) => {
+                change(found.get_mut())
+                Entry.Occupied(found)
+            }
+            Entry.Vacant(empty) => Entry.Vacant(empty),
+        }
+    }
+
+    pub fn key(self) -> K {
+        match self {
+            Entry.Occupied(found) => found.key(),
+            Entry.Vacant(empty) => empty.key(),
+        }
+    }
+}
+
+extend<K: Eq, V: ?Copyable> OccupiedEntry<K, V> {
+    pub fn key(self) -> K {
+        match self.table.slots[self.position] {
+            Some(slot) => slot.key,
+            null => sys.contract_violated(),
+        }
+    }
+
+    pub fn get(self) -> Ref<V> {
+        value_at(self.table.slots.as_slice(), self.position)
+    }
+
+    pub fn get_mut(var self) -> MutRef<V> {
+        value_mut(self.table.slots.as_mut_slice(), self.position)
+    }
+
+    fn into_value(move self) -> MutRef<V> {
+        var found = self
+        found.get_mut()
+    }
+
+    /// Puts `value` in, and gives the value that was there.
+    pub fn insert(var self, move value: V) -> V {
+        match var self.table.slots[self.position] {
+            Some(var slot) => mem.replace(var slot.value, value),
+            null => sys.contract_violated(),
+        }
+    }
+
+    pub fn remove(move self) -> V {
+        var found = self
+        let slot = found.taken()
+        slot.value
+    }
+
+    pub fn remove_entry(move self) -> (K, V) {
+        var found = self
+        let slot = found.taken()
+        (slot.key, slot.value)
+    }
+
+    /// Takes the entry out of the map.
+    fn taken(var self) -> Slot<K, V> {
+        let mask = self.table.places() - 1
+        var place = (self.table.hash_at(self.position) & mask as UInt64) as Int
+        while self.table.read(place) != self.position + 1 {
+            place = (place + 1) & mask
+        }
+        self.table.take(place, self.position)
+    }
+}
+
+extend<K: Eq, V: ?Copyable> VacantEntry<K, V> {
+    pub fn key(self) -> K {
+        self.sought
+    }
+
+    pub fn into_key(move self) -> K {
+        self.sought
+    }
+
+    pub fn insert(move self, move value: V) -> MutRef<V> {
+        var empty = self
+        let position = empty.table.add(empty.hash, empty.sought, value)
+        value_mut(empty.table.slots.as_mut_slice(), position)
+    }
+}
+
+/// The keys of a map, in order.
+pub struct MapKeys<K: Eq, V> {
+    slots: List<Slot<K, V>?>
+    at: Int
+}
+
+extend<K: Eq, V> MapKeys<K, V>: Iter {
+    type Item = K
+
+    fn next(var self) -> K? {
+        while self.at < self.slots.len() {
+            let at = self.at
+            self.at += 1
+            match self.slots[at] {
+                Some(slot) => return Some(slot.key),
+                null => {}
+            }
+        }
+        null
+    }
+}
+
+/// The values of a map, in the order of the keys.
+pub struct MapValues<K: Eq, V> {
+    slots: List<Slot<K, V>?>
+    at: Int
+}
+
+extend<K: Eq, V> MapValues<K, V>: Iter {
+    type Item = V
+
+    fn next(var self) -> V? {
+        while self.at < self.slots.len() {
+            let at = self.at
+            self.at += 1
+            match self.slots[at] {
+                Some(slot) => return Some(slot.value),
+                null => {}
+            }
+        }
+        null
+    }
+}
+
+/// The entries of a map, in order.
+pub struct MapIter<K: Eq, V> {
+    slots: List<Slot<K, V>?>
+    at: Int
+}
+
+extend<K: Eq, V> MapIter<K, V>: Iter {
+    type Item = (K, V)
+
+    fn next(var self) -> (K, V)? {
+        while self.at < self.slots.len() {
+            let at = self.at
+            self.at += 1
+            match self.slots[at] {
+                Some(slot) => return Some((slot.key, slot.value)),
+                null => {}
+            }
+        }
+        null
+    }
+}
+
+/// The places of the values of a map, to be changed.
+@borrow
+pub struct MapValuesMut<K: Eq, V> {
+    slots: MutSlice<Slot<K, V>?>
+    at: Int
+}
+
+extend<K: Eq, V> MapValuesMut<K, V>: Iter {
+    type Item = MutRef<V>
+
+    fn next(var self) -> MutRef<V>? {
+        while self.at < self.slots.len() && self.slots[self.at].is_none() {
+            self.at += 1
+        }
+        if self.at >= self.slots.len() {
+            return null
+        }
+        let at = self.at
+        self.at += 1
+        match self.slots[at] {
+            Some(_) => Some(value_mut(self.slots, at)),
+            null => null,
+        }
+    }
+}
+
+/// The keys of a map with the places of their values.
+@borrow
+pub struct MapIterMut<K: Eq, V> {
+    slots: MutSlice<Slot<K, V>?>
+    at: Int
+}
+
+extend<K: Eq, V> MapIterMut<K, V>: Iter {
+    type Item = (K, MutRef<V>)
+
+    fn next(var self) -> (K, MutRef<V>)? {
+        while self.at < self.slots.len() && self.slots[self.at].is_none() {
+            self.at += 1
+        }
+        if self.at >= self.slots.len() {
+            return null
+        }
+        let at = self.at
+        self.at += 1
+        match self.slots[at] {
+            Some(slot) => {
+                let key = slot.key
+                Some((key, value_mut(self.slots, at)))
+            }
+            null => null,
+        }
+    }
+}
+
+/// The entries a map had, in order.
+pub struct MapDrain<K: Eq, V> {
+    slots: List<Slot<K, V>?>
+    at: Int
+}
+
+extend<K: Eq, V> MapDrain<K, V>: Iter {
+    type Item = (K, V)
+
+    fn next(var self) -> (K, V)? {
+        while self.at < self.slots.len() {
+            let at = self.at
+            self.at += 1
+            match self.slots[at] {
+                Some(slot) => return Some((slot.key, slot.value)),
+                null => {}
+            }
+        }
+        null
+    }
+}
+
+extend<K: Eq + Hash, V, S: BuildHasher> Map<K, V, S>: IntoIter {
+    type Item = (K, V)
+    type Iter = MapIter<K, V>
+
+    fn into_iter(move self) -> MapIter<K, V> {
+        self.iter()
+    }
+}
+
+/// Writes that a map has no entry for a key, before the fault.
+fn key_fault() {
+    var out = stderr()
+    let _ = out.write("fault: index out of bounds: key not found\n")
+}
+
+extend<K: Eq + Hash, V, S: BuildHasher> Map<K, V, S>: Index<K> {
+    type Output = V
+
+    fn index(self, i: K) -> V {
+        match self.get(i) {
+            Some(value) => value,
+            null => {
+                key_fault()
+                sys.reported_fault()
+            }
+        }
+    }
+}
+
+extend<K: Eq + Hash, V, S: BuildHasher> Map<K, V, S>: Clone {
+    fn clone(self) -> Self {
+        self
+    }
+}
+
+extend<K: Eq + Hash, V> Map<K, V>: Default {
+    fn default() -> Self {
+        Map.new()
+    }
+}
+
+/// Maps are equal where they have the same entries, in whatever order.
+extend<K: Eq + Hash, V: Eq, S: BuildHasher> Map<K, V, S>: Eq {
+    fn eq(self, other: Self) -> Bool {
+        if self.len() != other.len() {
+            return false
+        }
+        for (k, v) in self.iter() {
+            match other.get(k) {
+                Some(theirs) => if theirs != v {
+                    return false
+                },
+                null => return false,
+            }
+        }
+        true
+    }
+}
+
+extend<K: Eq + Hash, V: Hash, S: BuildHasher> Map<K, V, S>: Hash {
+    fn hash<H: Hasher>(self, var h: H) {
+        var sum: UInt64 = 0
+        for (k, v) in self.iter() {
+            var one = FixedHasher.new()
+            k.hash(var one)
+            v.hash(var one)
+            sum = wrapping_add(sum, one.finish())
+        }
+        h.write_len_prefix(self.len())
+        h.write_u64(sum)
+    }
+}
+
+extend<K: Eq + Hash + Debug, V: Debug, S: BuildHasher> Map<K, V, S>: Debug {
+    fn fmt(self, var f: Formatter) -> Result<Null, FmtError> {
+        f.write("{")?
+        var first = true
+        for (k, v) in self.iter() {
+            if !first {
+                f.write(", ")?
+            }
+            first = false
+            Debug.fmt(k, var f)?
+            f.write(": ")?
+            Debug.fmt(v, var f)?
+        }
+        f.write("}")
+    }
+}

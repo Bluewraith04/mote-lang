@@ -497,6 +497,9 @@ impl Lowerer<'_, '_> {
             self.get(declared);
         } else if self.map.std_item("mem", "set") == written {
             self.set(declared);
+        } else if self.map.std_item("list", "place") == written {
+            let at = self.argument_address(0);
+            self.ret(Some(at));
         } else if self.memory_body(declared) {
         } else if self.map.std_item("list", "element") == written
             || self.map.std_item("list", "element_ref") == written
