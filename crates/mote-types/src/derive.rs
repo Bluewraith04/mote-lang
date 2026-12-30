@@ -12,7 +12,7 @@ use mote_base::{
     Symbol, intern,
 };
 use mote_db::syntax::{AstId, ast_node, parse_file};
-use mote_db::{Cx, Db, DbOptions, Durability, query};
+use mote_db::{Cx, Db, DbOptions, Durability, Writer, input, query};
 use mote_syntax::ast::{self, AstNode, HasAttrs, HasDocComments, HasGenericParams, HasName};
 use mote_syntax::{SyntaxElement, SyntaxKind, SyntaxNode, literals};
 
@@ -126,12 +126,121 @@ query! {
         let (ast, name) = key;
         let input = derive_input(cx, ast);
         let found = input.0.as_ref().and_then(|input| {
-            run_generator(cx, name.as_str(), input.clone())
+            stored_or_run(cx, name.as_str(), input)
         });
         Arc::new(found.unwrap_or_else(|| DeriveOutput {
             items: Arc::from(""),
             errors: vec![(Arc::from("the generator did not finish"), None)],
         }))
+    }
+}
+
+/// Keeps what generators wrote between runs.
+pub trait DeriveStore: Send + Sync {
+    /// The bytes saved for `made_from`.
+    fn load(&self, made_from: &[u8]) -> Option<Vec<u8>>;
+
+    fn save(&self, made_from: &[u8], output: &[u8]);
+
+    /// Drops an entry that does not decode.
+    fn discard(&self, made_from: &[u8]);
+}
+
+#[derive(Clone)]
+pub struct StoreValue(Arc<dyn DeriveStore>);
+
+// The store changes no result.
+impl PartialEq for StoreValue {
+    fn eq(&self, _: &Self) -> bool {
+        true
+    }
+}
+
+impl Eq for StoreValue {}
+
+impl StableHash for StoreValue {
+    fn stable_hash(&self, _: &mut StableHasher) {}
+}
+
+input! {
+    pub struct DeriveStoreInput as fn derive_store(()) -> StoreValue
+}
+
+/// Gives the database a store of generator output.
+pub fn set_derive_store(writer: &mut Writer<'_>, store: Arc<dyn DeriveStore>) {
+    writer.set::<DeriveStoreInput>((), StoreValue(store), Durability::High);
+}
+
+/// What the generator writes, from the store when it holds it.
+fn stored_or_run(cx: &Cx<'_>, name: &str, input: &ConstValue) -> Option<DeriveOutput> {
+    let Some(StoreValue(store)) = derive_store(cx, ()) else {
+        return run_generator(cx, name, input.clone());
+    };
+    // Everything a generator of `std` reads.
+    let config = build_config(cx);
+    let steps = cx.limits().comptime_steps;
+    let made_from = format!("{config:?} {steps} {name} {input:?}").into_bytes();
+    if let Some(bytes) = store.load(&made_from) {
+        match read_output(&bytes) {
+            Some(output) => return Some(output),
+            None => store.discard(&made_from),
+        }
+    }
+    let output = run_generator(cx, name, input.clone())?;
+    store.save(&made_from, &write_output(&output));
+    Some(output)
+}
+
+/// The field of a message about the whole declaration.
+const NO_FIELD: u32 = u32::MAX;
+
+/// The items, then each message after its field; a text follows its length.
+fn write_output(output: &DeriveOutput) -> Vec<u8> {
+    fn text(bytes: &mut Vec<u8>, text: &str) {
+        bytes.extend_from_slice(&(text.len() as u64).to_le_bytes());
+        bytes.extend_from_slice(text.as_bytes());
+    }
+    let mut bytes = Vec::new();
+    text(&mut bytes, &output.items);
+    for (message, field) in &output.errors {
+        bytes.extend_from_slice(&field.unwrap_or(NO_FIELD).to_le_bytes());
+        text(&mut bytes, message);
+    }
+    bytes
+}
+
+fn read_output(mut bytes: &[u8]) -> Option<DeriveOutput> {
+    fn text(bytes: &mut &[u8]) -> Option<Arc<str>> {
+        let (length, rest) = bytes.split_first_chunk::<8>()?;
+        let length = usize::try_from(u64::from_le_bytes(*length)).ok()?;
+        let (text, rest) = rest.split_at_checked(length)?;
+        *bytes = rest;
+        std::str::from_utf8(text).ok().map(Arc::from)
+    }
+    let items = text(&mut bytes)?;
+    let mut errors = Vec::new();
+    while !bytes.is_empty() {
+        let (field, rest) = bytes.split_first_chunk::<4>()?;
+        bytes = rest;
+        let field = Some(u32::from_le_bytes(*field)).filter(|&f| f != NO_FIELD);
+        errors.push((text(&mut bytes)?, field));
+    }
+    Some(DeriveOutput { items, errors })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn output_reads_back_and_a_cut_entry_does_not() {
+        let output = DeriveOutput {
+            items: Arc::from("extend A {}"),
+            errors: vec![(Arc::from("no"), None), (Arc::from("field"), Some(2))],
+        };
+        let bytes = write_output(&output);
+        assert_eq!(read_output(&bytes), Some(output));
+        assert_eq!(read_output(&bytes[..bytes.len() - 1]), None);
     }
 }
 

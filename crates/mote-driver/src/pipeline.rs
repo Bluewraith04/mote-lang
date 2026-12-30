@@ -29,6 +29,7 @@ use mote_syntax::SyntaxKind;
 use mote_types::comptime::{set_embedded_file, set_engine};
 use mote_types::config::{BuildConfig, Profile, set_build_config};
 use mote_types::entry::{MainForm, leak_report, main_form, main_function};
+use mote_types::set_derive_store;
 use mote_types::ty::DefKind;
 use mote_types::{PackageSources, TyList, def_map, generics_of, package, set_package};
 
@@ -209,6 +210,9 @@ fn load(root: &Path, s: &Settings<'_>) -> Result<Loaded, Rendered> {
             },
         );
         set_engine(w, mote_ir::interp::engine);
+        if let Some(cache) = s.cache {
+            set_derive_store(w, Arc::new(cache.clone()));
+        }
     });
     for path in embeds {
         // A file that cannot be read is reported where it is named.
@@ -251,8 +255,11 @@ fn embedded_paths(text: &Arc<str>, file: FileId, limits: &Limits) -> Vec<String>
 /// Every `.mote` file under a folder.
 fn collect(folder: &Path, found: &mut Vec<PathBuf>) -> std::io::Result<()> {
     for entry in fs::read_dir(folder)? {
-        let path = entry?.path();
-        if path.is_dir() {
+        let entry = entry?;
+        let path = entry.path();
+        // The listing gives the type of all but a link without asking again.
+        let kind = entry.file_type()?;
+        if kind.is_dir() || (kind.is_symlink() && path.is_dir()) {
             collect(&path, found)?;
         } else if path.extension().is_some_and(|e| e == "mote") {
             found.push(path);
