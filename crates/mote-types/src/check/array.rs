@@ -132,6 +132,7 @@ impl Checker<'_, '_> {
         };
         let base = self.expr(&receiver, None);
         let ty = self.ty_of(base);
+        let (base, ty) = self.arena_value(base, ty, None);
         if let ast::Expr::RangeExpr(_) = written {
             if let Some(slice) = self.slicing(base, &written, None, span) {
                 return slice;

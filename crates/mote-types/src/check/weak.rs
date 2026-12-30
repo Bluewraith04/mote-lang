@@ -5,7 +5,7 @@ use mote_base::{Code, Span};
 
 use super::Checker;
 use crate::body::{Callee, ExprId, ExprKind, Literal};
-use crate::copy::{fits_weak, refers_to_class, weak_target};
+use crate::copy::{fits_weak, needs_drop, refers_to_class, weak_target};
 use crate::ty::{DefKind, Ty, TyList};
 
 /// The methods `Weak` has of its own.
@@ -148,6 +148,46 @@ impl Checker<'_, '_> {
                         .any(|&(module, name)| self.map.std_item(module, name) == Some(def))
             }
             _ => false,
+        }
+    }
+
+    /// Reports a value with drop code that goes into an arena that drops
+    /// nothing.
+    pub(super) fn check_arena_values(&mut self) {
+        const DROPS_NOTHING: [&str; 5] = [
+            "alloc",
+            "alloc_with",
+            "alloc_slice",
+            "try_alloc",
+            "try_alloc_slice",
+        ];
+        let Some(arena) = self.map.std_item("arena", "Arena") else {
+            return;
+        };
+        let module = self.map.def(arena).map(|d| d.module);
+        let found = self.body.exprs.iter().find_map(|e| {
+            let ExprKind::Call {
+                callee: Callee::Function(def, args),
+                ..
+            } = &e.kind
+            else {
+                return None;
+            };
+            let data = self.map.def(*def)?;
+            let asks = Some(data.module) == module && DROPS_NOTHING.contains(&data.name.as_str());
+            let ty = *args.as_slice().first()?;
+            let drops = asks && needs_drop(self.cx, self.map, ty);
+            drops.then_some((ty, e.span))
+        });
+        if let Some((ty, span)) = found {
+            let name = self.name_of_ty(ty);
+            self.report(
+                Code::E4041,
+                span,
+                format!("`{name}` has drop code, which this allocation never runs"),
+                "Only `alloc_dropping` takes a value that runs code when dropped.",
+                "use `alloc_dropping`, or store ids",
+            );
         }
     }
 

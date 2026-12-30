@@ -125,6 +125,7 @@ impl Checker<'_, '_> {
     pub(super) fn walk(&mut self, source: ExprId) -> Option<Walk> {
         self.select();
         let ty = self.ty_of(source);
+        let (source, ty) = self.arena_value(source, ty, None);
         // A range of literals is walked at the default type.
         if let Ty::Adt(_, args) = ty {
             for &arg in args.as_slice() {

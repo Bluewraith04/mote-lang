@@ -138,7 +138,13 @@ query! {
                 Some(((def, TyList::new(&[])), e.span))
             })
         });
-        let calls = calls.chain(drops).chain(faults);
+        // The compiler writes `drop_value_of`, which names `drop_value`.
+        let glue = map
+            .std_item("mem", "drop_value_of")
+            .filter(|&of| of == key.0)
+            .and_then(|_| map.std_item("mem", "drop_value"))
+            .map(|def| ((def, key.1), at));
+        let calls = calls.chain(drops).chain(faults).chain(glue);
         Arc::new(Callees(calls.filter(|&(callee, _)| seen.insert(callee)).collect()))
     }
 }

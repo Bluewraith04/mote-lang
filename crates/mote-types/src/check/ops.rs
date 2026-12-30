@@ -459,6 +459,10 @@ impl Checker<'_, '_> {
             ExprKind::Deref(reference) if self.is_read_reference(self.ty_of(reference)) => {
                 Place::ReadOnly
             }
+            // An `ArenaRef` names a shared place, written like a class field.
+            ExprKind::Deref(reference) if self.is_arena_ref(self.ty_of(reference)) => {
+                Place::Mutable
+            }
             // A `MutRef` names a place that may change.
             ExprKind::Deref(reference) => {
                 self.place(reference);

@@ -406,7 +406,7 @@ impl Checker<'_, '_> {
         {
             return len;
         }
-        let (receiver, ty) = self.dereferenced(receiver, ty);
+        let (receiver, ty) = self.arena_value(receiver, ty, Some(name));
         // The elements of an array or a list are changed through a slice of it.
         let (receiver, ty) = match self.elements_of(ty) {
             Some(Seq::Array(element, _) | Seq::List(element)) if name.as_str() == "iter_mut" => {

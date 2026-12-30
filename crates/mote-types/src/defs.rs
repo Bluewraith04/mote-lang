@@ -390,6 +390,7 @@ impl DefMap {
             Ty::StrSlice
         } else if def == self.std_item("list", "MutRef")
             || def == self.std_item("list", "Ref")
+            || def == self.std_item("arena", "ArenaRef")
             || def.and_then(|d| self.pointer(d)).is_some()
         {
             Ty::String

@@ -281,7 +281,7 @@ pub(pkg) unsafe fn destroy(object: USize, kind: USize, var drop: fn(USize, USize
 }
 
 /// Calls the function of one object at `glue` with `object`.
-unsafe fn run_glue(glue: USize, object: USize) {
+pub(pkg) unsafe fn run_glue(glue: USize, object: USize) {
     // The compiler writes this body.
     sys.contract_violated()
 }

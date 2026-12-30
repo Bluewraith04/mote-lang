@@ -145,6 +145,14 @@ pub fn is_weak(map: &DefMap, def: DefId) -> bool {
     map.std_item("mem", "Weak") == Some(def)
 }
 
+/// Whether `def` is an arena that owns the memory it gives out.
+pub fn owns_arena(map: &DefMap, def: DefId) -> bool {
+    let owners = ["Arena", "Scratch", "FixedArena"];
+    owners
+        .iter()
+        .any(|name| map.std_item("arena", name) == Some(def))
+}
+
 /// The name of `def` if its type argument is a class, and the code that
 /// says an argument is not one.
 pub fn refers_to_class(map: &DefMap, def: DefId) -> Option<(&'static str, Code)> {

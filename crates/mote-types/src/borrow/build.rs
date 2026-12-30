@@ -207,7 +207,11 @@ impl Builder<'_, '_> {
                 self.is_reference(self.body.expr(base).ty) || self.is_shared(base)
             }
             ExprKind::Index { base, .. } => self.is_shared(base),
-            ExprKind::Deref(reference) => self.is_shared(reference),
+            ExprKind::Deref(reference) => {
+                let def = self.map.std_item("arena", "ArenaRef");
+                matches!(self.body.expr(reference).ty, Ty::Adt(found, _) if Some(found) == def)
+                    || self.is_shared(reference)
+            }
             _ => false,
         }
     }
@@ -373,7 +377,9 @@ impl Builder<'_, '_> {
         // A value that is itself a view holds no elements.
         let reference = self.is_view(ty)
             || callable::closure(ty).is_some()
-            || matches!(ty, Ty::Adt(def, _) if declared_borrow(self.cx, def));
+            // A `FixedArena` borrows its bytes and lends its own places.
+            || matches!(ty, Ty::Adt(def, _) if declared_borrow(self.cx, def)
+                && self.map.std_item("arena", "FixedArena") != Some(def));
         if reference || convention == Convention::Move || !has_indirections(self.cx, ty) {
             return;
         }

@@ -1,5 +1,11 @@
 //! Moving values in and out of places, pointers and raw memory.
 
+pub import pkg.arena.Arena
+pub import pkg.arena.ArenaList
+pub import pkg.arena.ArenaRef
+pub import pkg.arena.ArenaString
+pub import pkg.arena.FixedArena
+pub import pkg.arena.Scratch
 import pkg.clone.Clone
 import pkg.cmp.Eq
 import pkg.cmp.Ord
@@ -106,7 +112,7 @@ unsafe fn load_unaligned<T: ?Copyable>(at: UnsafeRawPointer) -> T {
 }
 
 /// Writes `value` at an aligned address, dropping nothing.
-unsafe fn store<T: ?Copyable>(at: UnsafeMutableRawPointer, move value: T) {
+pub(pkg) unsafe fn store<T: ?Copyable>(at: UnsafeMutableRawPointer, move value: T) {
     // The compiler writes this body.
     sys.contract_violated()
 }
@@ -161,19 +167,21 @@ pub(pkg) fn slice_data<T: ?Copyable>(items: Slice<T>) -> UnsafePointer<T> {
 }
 
 /// The address of the first byte of a string.
-fn text_data(text: StrSlice) -> UnsafePointer<UInt8> {
+pub(pkg) fn text_data(text: StrSlice) -> UnsafePointer<UInt8> {
     // The compiler writes this body.
     sys.contract_violated()
 }
 
 /// The `len` elements at `data` as a slice.
-unsafe fn slice_at<T: ?Copyable>(data: UnsafePointer<T>, len: Int) -> Slice<T> {
+pub(pkg) unsafe fn slice_at<T: ?Copyable>(data: UnsafePointer<T>, len: Int) -> Slice<T> {
     // The compiler writes this body.
     sys.contract_violated()
 }
 
 /// The `len` elements at `data` as a slice that writes.
-unsafe fn mut_slice_at<T: ?Copyable>(data: UnsafeMutablePointer<T>, len: Int) -> MutSlice<T> {
+pub(pkg) unsafe fn mut_slice_at<T: ?Copyable>(data: UnsafeMutablePointer<T>, len: Int) -> MutSlice<
+    T,
+> {
     // The compiler writes this body.
     sys.contract_violated()
 }
@@ -531,6 +539,20 @@ pub(pkg) fn box_destroy<T: ?Copyable>(object: USize) {
 
 /// The address of `box_destroy` for a `T`.
 fn destroy_of<T: ?Copyable>() -> USize {
+    // The compiler writes this body.
+    sys.contract_violated()
+}
+
+/// Drops the value at `at`, which nothing reads afterwards.
+fn drop_value<T: ?Copyable>(at: USize) {
+    // SAFETY: the caller states a value that is owned here.
+    unsafe {
+        drop(load<T>(at as UnsafeRawPointer))
+    }
+}
+
+/// The address of `drop_value` for a `T`.
+pub(pkg) fn drop_value_of<T: ?Copyable>() -> USize {
     // The compiler writes this body.
     sys.contract_violated()
 }

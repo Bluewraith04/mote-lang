@@ -821,6 +821,7 @@ impl Checker<'_, '_> {
         self.write_back();
         self.check_weak();
         self.check_identity();
+        self.check_arena_values();
         self.check_literals();
         let mut body = std::mem::take(&mut self.body);
         let clean = !self

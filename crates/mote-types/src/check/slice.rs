@@ -1,7 +1,7 @@
 //! Views of values that stand one after another: slicing, and the coercions
 //! that make a view of a whole value.
 
-use mote_base::{Code, Span, intern};
+use mote_base::{Code, Span, Symbol, intern};
 use mote_syntax::SyntaxKind;
 use mote_syntax::ast::{self, AstNode};
 
@@ -75,12 +75,20 @@ impl Checker<'_, '_> {
         match self.table.resolve(ty) {
             Ty::Adt(def, args)
                 if Some(def) == self.map.std_item("list", "MutRef")
-                    || Some(def) == self.map.std_item("list", "Ref") =>
+                    || Some(def) == self.map.std_item("list", "Ref")
+                    || Some(def) == self.map.std_item("arena", "ArenaRef") =>
             {
-                args.as_slice().first().copied()
+                let item = args.as_slice().first();
+                item.map(|&t| self.table.resolve(t))
             }
             _ => None,
         }
+    }
+
+    /// Whether `ty` is an `ArenaRef`.
+    pub(super) fn is_arena_ref(&self, ty: Ty) -> bool {
+        let def = self.map.std_item("arena", "ArenaRef");
+        matches!(self.table.resolve(ty), Ty::Adt(found, _) if Some(found) == def)
     }
 
     /// Whether `ty` names a place that is only read.
@@ -96,6 +104,33 @@ impl Checker<'_, '_> {
         };
         let span = self.body.expr(id).span;
         (self.push(referred, span, ExprKind::Deref(id)), referred)
+    }
+
+    /// `id`, or the `List` or `String` inside it for an `ArenaList` or
+    /// `ArenaString`, unless that type has the member `name` itself.
+    pub(super) fn arena_value(&mut self, id: ExprId, ty: Ty, name: Option<Symbol>) -> (ExprId, Ty) {
+        let (id, ty) = self.dereferenced(id, ty);
+        let Ty::Adt(def, args) = self.table.resolve(ty) else {
+            return (id, ty);
+        };
+        let def = Some(def);
+        let inner = if def == self.map.std_item("arena", "ArenaList") {
+            let element = args.as_slice().first();
+            element.map(|&element| self.list_item("List", element))
+        } else if def == self.map.std_item("arena", "ArenaString") {
+            Some(Ty::String)
+        } else {
+            None
+        };
+        let Some(inner) = inner else {
+            return (id, ty);
+        };
+        if name.is_some_and(|name| self.member_names(ty).contains(&name.as_str())) {
+            return (id, ty);
+        }
+        let span = self.body.expr(id).span;
+        let field = ExprKind::Field { base: id, field: 0 };
+        (self.push(inner, span, field), inner)
     }
 
     /// The whole of `id` seen as a `ty`.

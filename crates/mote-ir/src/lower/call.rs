@@ -158,6 +158,11 @@ impl Lowerer<'_, '_> {
                 self.is_class(body.typed.expr(base).ty) || self.is_shared(base)
             }
             ExprKind::Index { base, .. } => self.is_shared(base),
+            ExprKind::Deref(reference) => {
+                let def = self.map.std_item("arena", "ArenaRef");
+                matches!(body.typed.expr(reference).ty, Ty::Adt(found, _) if Some(found) == def)
+                    || self.is_shared(reference)
+            }
             _ => false,
         }
     }
@@ -172,7 +177,7 @@ impl Lowerer<'_, '_> {
         let at = Span::new(span.file, span.lo() + self.offset, span.hi() + self.offset);
         let diag = Diag::error(
             Code::E4015,
-            "a field of a class cannot be `var` for code that may reach the object",
+            "a shared field cannot be `var` for code that may reach it",
         )
         .primary(at, "other references to the object see this field")
         .rule("A shared place is `var` only for a function that runs no code put into it.")

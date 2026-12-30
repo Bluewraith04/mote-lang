@@ -2,8 +2,9 @@ TITLE
     shared place passed as var to a non-closed function
 
 RULE
-    A field of a class goes by `var` only to a function that runs no code put
-    into it: no call of a function value and no `drop` of the program.
+    A field of a class or through an `ArenaRef` goes by `var` only to a
+    function that runs no code put into it: no call of a function value and
+    no `drop` of the program.
 
 WHY
     That code could reach the object through another reference and change the
