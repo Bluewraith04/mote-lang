@@ -1024,26 +1024,15 @@ extend String: Default {
     }
 }
 
-/// Feeds the bytes of a text, and a byte that no text holds.
-fn hash_text<H: Hasher>(text: StrSlice, var h: H) {
-    let bytes = text.as_bytes()
-    var at = 0
-    while at < bytes.len() {
-        h.write_u8(bytes[at])
-        at += 1
-    }
-    h.write_u8(0xFF)
-}
-
 extend StrSlice: Hash {
     fn hash<H: Hasher>(self, var h: H) {
-        hash_text(self, var h)
+        h.write_str(self)
     }
 }
 
 extend String: Hash {
     fn hash<H: Hasher>(self, var h: H) {
-        hash_text(self.as_str(), var h)
+        h.write_str(self.as_str())
     }
 }
 

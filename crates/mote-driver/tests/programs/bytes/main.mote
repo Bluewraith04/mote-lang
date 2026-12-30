@@ -73,10 +73,44 @@ fn text() {
     let copied = s.to_bytes()
     let moved = s.into_bytes()
     check(copied == moved)
+    let written = b"ab\xff\n"
+    check(written.len() == 4 && written[0] == 97 && written[2] == 255 && written[3] == 10)
+    check(a.find(b"o h") == Some(4))
     match String.from_utf8(moved) {
         Ok(back) => check(back == "text"),
         Err(_) => check(false),
     }
+}
+
+/// A hasher that keeps the sum of what it is fed.
+struct Sum {
+    total: Int
+}
+
+extend Sum: Hasher {
+    fn write_u8(var self, value: UInt8) {
+        self.total += value as Int
+    }
+
+    fn write_u16(var self, value: UInt16) {
+        self.total += value as Int
+    }
+
+    fn write_u32(var self, value: UInt32) {
+        self.total += value as Int
+    }
+
+    fn write_u64(var self, value: UInt64) {
+        self.total += value as Int
+    }
+}
+
+fn hashing() {
+    var sum = Sum { total: 0 }
+    "ab".to_string().hash(var sum)
+    check(sum.total == 2 + 97 + 98)
+    Bytes.from_slice(b"\x01\x02").hash(var sum)
+    check(sum.total == 2 + 97 + 98 + 2 + 3)
 }
 
 fn hexed() -> Int {
@@ -92,6 +126,7 @@ fn main() {
     editing()
     numbers()
     text()
+    hashing()
     check(HEXED == 8)
     check(alloc_stats().live_blocks == before)
     println("bytes ok")

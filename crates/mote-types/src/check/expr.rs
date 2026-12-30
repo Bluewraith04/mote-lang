@@ -191,6 +191,13 @@ impl Checker<'_, '_> {
                 Some(c) => (Ty::Char, Literal::Char(c)),
                 None => return self.poison(span),
             },
+            SyntaxKind::BYTE_STRING => {
+                let value = literals::string_value(token.kind(), text, &mut Vec::new());
+                // Each character of a byte string is one byte.
+                let bytes: Vec<u8> = value.chars().map(|c| c as u8).collect();
+                let ty = self.slice_of(Ty::Int(IntTy::U8));
+                (ty, Literal::Bytes(bytes.into()))
+            }
             SyntaxKind::STRING => {
                 let value = literals::string_value(token.kind(), text, &mut Vec::new());
                 (Ty::String, Literal::String(Arc::from(value)))
@@ -209,8 +216,7 @@ impl Checker<'_, '_> {
                 (Ty::Null, Literal::Null)
             }
             _ => {
-                self.unsupported(span, "byte strings");
-                return self.poison(span);
+                mote_base::ice!("a literal of an unknown kind")
             }
         };
         self.push(ty, span, ExprKind::Literal(value))

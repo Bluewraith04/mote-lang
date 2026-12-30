@@ -6,6 +6,58 @@ pub trait Hasher {
     fn write_u16(var self, value: UInt16)
     fn write_u32(var self, value: UInt32)
     fn write_u64(var self, value: UInt64)
+
+    fn write(var self, bytes: Slice<UInt8>) {
+        var at = 0
+        while at < bytes.len() {
+            self.write_u8(bytes[at])
+            at += 1
+        }
+    }
+
+    /// The low 8 bytes, then the high.
+    fn write_u128(var self, value: UInt128) {
+        self.write_u64(value as UInt64)
+        self.write_u64((value >> 64) as UInt64)
+    }
+
+    fn write_usize(var self, value: USize) {
+        self.write_u64(value as UInt64)
+    }
+
+    fn write_i8(var self, value: Int8) {
+        self.write_u8(value as UInt8)
+    }
+
+    fn write_i16(var self, value: Int16) {
+        self.write_u16(value as UInt16)
+    }
+
+    fn write_i32(var self, value: Int32) {
+        self.write_u32(value as UInt32)
+    }
+
+    fn write_i64(var self, value: Int) {
+        self.write_u64(value as UInt64)
+    }
+
+    fn write_i128(var self, value: Int128) {
+        self.write_u128(value as UInt128)
+    }
+
+    fn write_isize(var self, value: ISize) {
+        self.write_u64(value as UInt64)
+    }
+
+    /// The length of what follows, which keeps two sequences apart.
+    fn write_len_prefix(var self, len: Int) {
+        self.write_u64(len as UInt64)
+    }
+
+    fn write_str(var self, s: StrSlice) {
+        self.write_len_prefix(s.len())
+        self.write(s.as_bytes())
+    }
 }
 
 /// Equal values feed a hasher the same.

@@ -271,6 +271,12 @@ impl Lowerer<'_, '_> {
                 let t = self.value_type(ty)?;
                 Some(self.float_const(t, f64::from_bits(*bits)))
             }
+            Literal::Bytes(bytes) => {
+                let global = self.data_global(bytes.to_vec());
+                let data = self.b.emit1(Op::GlobalAddr(global), Type::Ptr, None);
+                let len = self.b.iconst(Type::I64, bytes.len() as u128);
+                Some(self.make_slice(len, data))
+            }
             Literal::String(text) => {
                 let global = self.string_global(text);
                 Some(self.b.emit1(Op::GlobalAddr(global), Type::Ptr, None))

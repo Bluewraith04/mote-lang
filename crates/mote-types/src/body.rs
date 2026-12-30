@@ -41,6 +41,8 @@ pub enum Literal {
     Bool(bool),
     Char(char),
     String(Arc<str>),
+    /// The bytes of a byte string.
+    Bytes(Arc<[u8]>),
     Null,
 }
 
