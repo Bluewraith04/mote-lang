@@ -295,6 +295,11 @@ impl fmt::Debug for SyntaxNode {
 }
 
 impl SyntaxToken {
+    /// The shared token under this cursor.
+    pub fn green(&self) -> &GreenToken {
+        &self.green
+    }
+
     pub fn kind(&self) -> SyntaxKind {
         self.green.kind()
     }

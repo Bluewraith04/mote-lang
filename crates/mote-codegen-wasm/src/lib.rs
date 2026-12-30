@@ -10,11 +10,12 @@
 mod error;
 mod func;
 mod runtime;
+mod wide;
 
 use std::collections::BTreeMap;
 
 use mote_ir::fault::{FaultSite, fault_record};
-use mote_ir::{Callee, Level, Loc, Module, Op};
+use mote_ir::{Callee, Level, Loc, Module, Op, Type};
 use wasm_encoder::{
     CodeSection, ConstExpr, DataSection, ElementSection, Elements, ExportKind, ExportSection,
     FunctionSection, GlobalSection, GlobalType, ImportSection, MemorySection, MemoryType,
@@ -24,7 +25,8 @@ use wasm_encoder::{
 
 pub use error::WasmError;
 
-use crate::func::{Env, emit, val_type};
+use crate::func::{Env, emit, val_types};
+use crate::wide::HELPERS;
 
 /// The size of the stack of the program, which starts the memory.
 const STACK_SIZE: u32 = 1 << 20;
@@ -246,8 +248,16 @@ pub fn compile(
                     callee: Callee::Indirect(sig),
                     ..
                 } => {
-                    let params = sig.params.iter().filter_map(|&t| val_type(t)).collect();
-                    let results = sig.rets.iter().filter_map(|&t| val_type(t)).collect();
+                    let params = sig
+                        .params
+                        .iter()
+                        .flat_map(|&t| val_types(t).iter().copied())
+                        .collect();
+                    let results = sig
+                        .rets
+                        .iter()
+                        .flat_map(|&t| val_types(t).iter().copied())
+                        .collect();
                     let ty = types.index(params, results);
                     indirect.insert((function.name.clone(), id as u32), ty);
                 }
@@ -255,7 +265,12 @@ pub fn compile(
             }
         }
     }
+    // The functions of 128 bit integers follow `_start`.
+    let start_index = runtime.first_user() + functions.len() as u32;
+    let wide = functions.iter().any(|f| f.values.contains(&Type::I128));
+    let helpers = if wide { &HELPERS[..] } else { &[] };
     let env = Env {
+        helpers: start_index + 1,
         functions: &indices,
         table: &table,
         indirect: &indirect,
@@ -294,9 +309,21 @@ pub fn compile(
             let params = f.blocks[0]
                 .params
                 .iter()
-                .filter_map(|&p| val_type(f.ty(p)))
+                .flat_map(|&p| val_types(f.ty(p)).iter().copied())
                 .collect();
-            let results = f.sig.rets.iter().filter_map(|&t| val_type(t)).collect();
+            let results = f
+                .sig
+                .rets
+                .iter()
+                .flat_map(|&t| val_types(t).iter().copied())
+                .collect();
+            types.index(params, results)
+        })
+        .collect();
+    let helper_types: Vec<u32> = helpers
+        .iter()
+        .map(|helper| {
+            let (params, results) = helper.signature();
             types.index(params, results)
         })
         .collect();
@@ -341,6 +368,9 @@ pub fn compile(
         declared.function(ty);
     }
     declared.function(start);
+    for &ty in &helper_types {
+        declared.function(ty);
+    }
     module_bytes.section(&declared);
 
     if !table.is_empty() {
@@ -377,7 +407,6 @@ pub fn compile(
     );
     module_bytes.section(&global_section);
 
-    let start_index = runtime.first_user() + functions.len() as u32;
     let mut exports = ExportSection::new();
     exports.export("memory", ExportKind::Memory, 0);
     exports.export("_start", ExportKind::Func, start_index);
@@ -420,6 +449,9 @@ pub fn compile(
     ));
     starter.instruction(&wasm_encoder::Instruction::End);
     code.function(&starter);
+    for helper in helpers {
+        code.function(&helper.body(start_index + 1));
+    }
     module_bytes.section(&code);
 
     let mut segments = DataSection::new();
@@ -451,6 +483,9 @@ pub fn compile(
         names.append(indices[&function.name], &function.name);
     }
     names.append(start_index, "_start");
+    for (at, helper) in (start_index + 1..).zip(helpers) {
+        names.append(at, helper.name());
+    }
     let mut name_section = NameSection::new();
     name_section.functions(&names);
     module_bytes.section(&name_section);

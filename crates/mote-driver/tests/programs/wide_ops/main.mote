@@ -1,0 +1,141 @@
+struct Pair {
+    low: Int128
+    high: UInt128
+}
+
+fn arithmetic(a: Int128, b: Int128) {
+    println(a + b)
+    println(a - b)
+    println(a * b)
+    println(a / b)
+    println(a % b)
+    println(-a)
+}
+
+fn unsigned(a: UInt128, b: UInt128) {
+    println(a + b)
+    println(a * b)
+    println(a / b)
+    println(a % b)
+    println(a - b)
+}
+
+fn bits(a: Int128, b: Int128, u: UInt128) {
+    println(a & b)
+    println(a | b)
+    println(a ^ b)
+    println(~a)
+    println(~u)
+}
+
+fn shifts(a: Int128, u: UInt128, by: Int) {
+    println(a << by)
+    println(a >> by)
+    println(u << by)
+    println(u >> by)
+}
+
+fn order(a: Int128, b: Int128) {
+    println(a == b)
+    println(a != b)
+    println(a < b)
+    println(a <= b)
+    println(a > b)
+    println(a >= b)
+}
+
+fn unsigned_order(a: UInt128, b: UInt128) {
+    println(a < b)
+    println(a <= b)
+    println(a > b)
+    println(a >= b)
+}
+
+fn widths(a: Int128, small: Int8, byte: UInt8, int: Int, word: UInt64) {
+    println(a as Int8)
+    println(a as UInt16)
+    println(a as Int32)
+    println(a as Int)
+    println(a as UInt64)
+    println(a as UInt128)
+    println(small as Int128)
+    println(small as UInt128)
+    println(byte as Int128)
+    println(int as Int128)
+    println(int as UInt128)
+    println(word as Int128)
+}
+
+fn choose(x: Int128) -> Int {
+    match x {
+        1 => 10
+        -1 => 20
+        100000000000000000000 => 30
+        _ => 40
+    }
+}
+
+fn exchanged(p: Pair) {
+    var q = p
+    q.low = p.high as Int128
+    q.high = p.low as UInt128
+    println(q.low)
+    println(q.high)
+}
+
+fn main() {
+    let a: Int128 = -123456789012345678901234567
+    let b: Int128 = 1000000007
+    let big: Int128 = 170141183460469231731687303715884105727
+    let least: Int128 = -big - 1
+    let u: UInt128 = 340282366920938463463374607431768211455
+    let v: UInt128 = 18446744073709551557
+
+    arithmetic(a, b)
+    arithmetic(b, a)
+    arithmetic(a, -7)
+    arithmetic(-9000000000000000000, -3000000000000000000)
+    println(big / -1)
+    println(least / 7)
+    println(least % 7)
+    // A product of exactly the least value.
+    println((least / 2) * 2)
+    unsigned(u >> 40, 0x1_0000_0000)
+    unsigned(v, v)
+    println(v * (v - 30))
+    bits(a, b, v)
+    bits(least, -1, u)
+    let amounts: [Int; 6] = [0, 1, 63, 64, 65, 127]
+    for by in amounts {
+        shifts(a, u, by)
+    }
+    order(a, b)
+    order(b, a)
+    order(a, a)
+    order(least, big)
+    order(18446744073709551615, 18446744073709551616)
+    unsigned_order(u, v)
+    unsigned_order(v, u)
+    unsigned_order(v, v)
+    widths(a, -5, 250, -9, 18446744073709551615)
+    println(choose(1) + choose(-1) * 100 + choose(100000000000000000000) * 10000)
+    println(choose(big))
+
+    exchanged(Pair { low: a, high: v })
+
+    var list: List<Int128> = List.new()
+    list.push(a)
+    list.push(b)
+    list.push(big)
+    list.push(least)
+    var total: Int128 = 0
+    for x in list {
+        total += x / 4
+    }
+    println(total)
+    var sum: UInt128 = 0
+    for i in 0..200 {
+        sum = sum * 3 / 2 + i as UInt128
+    }
+    println(sum)
+}

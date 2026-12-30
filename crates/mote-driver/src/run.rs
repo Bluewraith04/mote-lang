@@ -35,6 +35,7 @@ pub fn command(flags: &CompileFlags, out: &mut Output<'_>) -> u8 {
         };
         return run_wasm(&bytes, flags, &prepared, out);
     }
+    let timer = mote_base::trace::span("pass", "JIT compile");
     let program = match compile_with(module, prepared.opt, &|loc| place(&analysis.sources, loc)) {
         Ok(program) => program,
         Err(errors) => {
@@ -46,6 +47,7 @@ pub fn command(flags: &CompileFlags, out: &mut Output<'_>) -> u8 {
             return FAILED;
         }
     };
+    drop(timer);
     out.finish();
     match program.run(entry(module)) {
         Ok(()) => 0,

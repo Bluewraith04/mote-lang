@@ -331,6 +331,12 @@ impl<M: Module> Translator<'_, '_, M> {
                     OvfOp::AddU => self.b.ins().uadd_overflow(a, b),
                     OvfOp::SubS => self.b.ins().ssub_overflow(a, b),
                     OvfOp::SubU => self.b.ins().usub_overflow(a, b),
+                    OvfOp::MulS if self.b.func.dfg.value_type(a) == types::I128 => {
+                        self.smul128(a, b)
+                    }
+                    OvfOp::MulU if self.b.func.dfg.value_type(a) == types::I128 => {
+                        self.umul128(a, b)
+                    }
                     OvfOp::MulS => self.b.ins().smul_overflow(a, b),
                     OvfOp::MulU => self.b.ins().umul_overflow(a, b),
                 };
@@ -593,6 +599,56 @@ impl<M: Module> Translator<'_, '_, M> {
             BinOp::Fmul => self.b.ins().fmul(a, b),
             BinOp::Fdiv => self.b.ins().fdiv(a, b),
         }
+    }
+
+    /// The product of unsigned 128 bit integers and whether it overflowed, from
+    /// the products of their halves. Cranelift has no such instruction.
+    fn umul128(&mut self, a: Value, b: Value) -> (Value, Value) {
+        let (a_low, a_high) = self.b.ins().isplit(a);
+        let (b_low, b_high) = self.b.ins().isplit(b);
+        let low = self.b.ins().imul(a_low, b_low);
+        let mut high = self.b.ins().umulhi(a_low, b_low);
+        let a_set = self.b.ins().icmp_imm_u(IntCC::NotEqual, a_high, 0);
+        let b_set = self.b.ins().icmp_imm_u(IntCC::NotEqual, b_high, 0);
+        let mut over = self.b.ins().band(a_set, b_set);
+        // Each cross product is added to the high half and may not exceed it.
+        for (x, y) in [(a_high, b_low), (b_high, a_low)] {
+            let past = self.b.ins().umulhi(x, y);
+            let past = self.b.ins().icmp_imm_u(IntCC::NotEqual, past, 0);
+            let cross = self.b.ins().imul(x, y);
+            let (sum, carry) = self.b.ins().uadd_overflow(high, cross);
+            high = sum;
+            over = self.b.ins().bor(over, past);
+            over = self.b.ins().bor(over, carry);
+        }
+        (self.b.ins().iconcat(low, high), over)
+    }
+
+    /// `umul128` of the magnitudes, with the sign put back. A magnitude of
+    /// 2^127 fits only when the product is negative.
+    fn smul128(&mut self, a: Value, b: Value) -> (Value, Value) {
+        let (_, a_high) = self.b.ins().isplit(a);
+        let (_, b_high) = self.b.ins().isplit(b);
+        let a_negative = self.b.ins().icmp_imm_s(IntCC::SignedLessThan, a_high, 0);
+        let b_negative = self.b.ins().icmp_imm_s(IntCC::SignedLessThan, b_high, 0);
+        let a_negated = self.b.ins().ineg(a);
+        let b_negated = self.b.ins().ineg(b);
+        let a = self.b.ins().select(a_negative, a_negated, a);
+        let b = self.b.ins().select(b_negative, b_negated, b);
+        let (magnitude, over) = self.umul128(a, b);
+        let negative = self.b.ins().bxor(a_negative, b_negative);
+        let (low, high) = self.b.ins().isplit(magnitude);
+        let top = self.b.ins().icmp_imm_s(IntCC::SignedLessThan, high, 0);
+        let positive = self.b.ins().bxor_imm_u(negative, 1);
+        let low_set = self.b.ins().icmp_imm_u(IntCC::NotEqual, low, 0);
+        let past_min = self.b.ins().icmp_imm_s(IntCC::NotEqual, high, i64::MIN);
+        let beyond = self.b.ins().bor(low_set, past_min);
+        let beyond = self.b.ins().bor(positive, beyond);
+        let beyond = self.b.ins().band(top, beyond);
+        let over = self.b.ins().bor(over, beyond);
+        let negated = self.b.ins().ineg(magnitude);
+        let value = self.b.ins().select(negative, negated, magnitude);
+        (value, over)
     }
 
     /// Calls the runtime for the division of 128 bit integers.

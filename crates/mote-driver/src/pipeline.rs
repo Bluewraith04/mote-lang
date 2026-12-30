@@ -7,6 +7,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use mote_base::text::{LINE_WIDTH, display_width};
+use mote_base::trace::span;
 use mote_base::{
     BytePos, Code, Diag, DiagSink, FileId, Level, Limits, LintLevels, NormPath, RenderOptions,
     Report, Severity, SourceMap, SourceProvider, Span, Target,
@@ -28,6 +29,7 @@ use mote_syntax::SyntaxKind;
 use mote_types::comptime::{set_embedded_file, set_engine};
 use mote_types::config::{BuildConfig, Profile, set_build_config};
 use mote_types::entry::{MainForm, leak_report, main_form, main_function};
+use mote_types::set_derive_store;
 use mote_types::ty::DefKind;
 use mote_types::{PackageSources, TyList, def_map, generics_of, package, set_package};
 
@@ -138,6 +140,7 @@ struct Loaded {
 }
 
 fn load(root: &Path, s: &Settings<'_>) -> Result<Loaded, Rendered> {
+    let _timer = span("pass", "load");
     let render = s.render;
     // A bare file name has an empty parent. Under `.`, it has a folder to read
     // and is spelled as the files found there are.
@@ -207,6 +210,9 @@ fn load(root: &Path, s: &Settings<'_>) -> Result<Loaded, Rendered> {
             },
         );
         set_engine(w, mote_ir::interp::engine);
+        if let Some(cache) = s.cache {
+            set_derive_store(w, Arc::new(cache.clone()));
+        }
     });
     for path in embeds {
         // A file that cannot be read is reported where it is named.
@@ -249,8 +255,11 @@ fn embedded_paths(text: &Arc<str>, file: FileId, limits: &Limits) -> Vec<String>
 /// Every `.mote` file under a folder.
 fn collect(folder: &Path, found: &mut Vec<PathBuf>) -> std::io::Result<()> {
     for entry in fs::read_dir(folder)? {
-        let path = entry?.path();
-        if path.is_dir() {
+        let entry = entry?;
+        let path = entry.path();
+        // The listing gives the type of all but a link without asking again.
+        let kind = entry.file_type()?;
+        if kind.is_dir() || (kind.is_symlink() && path.is_dir()) {
             collect(&path, found)?;
         } else if path.extension().is_some_and(|e| e == "mote") {
             found.push(path);
@@ -262,6 +271,7 @@ fn collect(folder: &Path, found: &mut Vec<PathBuf>) -> std::io::Result<()> {
 /// The key of the lowered module of a package: its files and every setting
 /// that changes what is lowered.
 fn lowered_key(inputs: &[(String, Vec<u8>)], s: &Settings<'_>) -> mote_base::Fingerprint {
+    let _timer = span("pass", "cache key");
     let mut key = KeyBuilder::new("lowered")
         .text(s.target.spec().triple)
         .text(s.profile.name())
@@ -316,21 +326,28 @@ pub(crate) fn analyze(root: &Path, s: &Settings<'_>) -> Result<Analysis, Rendere
         }
     }
     let (rendered, module) = db.run(|cx| lower(cx, s)).map_err(|_| cancelled(s.render))?;
-    if let (Some(cache), Some(module), true) = (s.cache, &module, rendered.is_empty()) {
-        let text = print_module(module);
-        // A module is kept only when reading it back gives the same module.
-        if parse_module(&text).is_ok_and(|read| read == *module) {
-            cache.put("lowered", key, text.as_bytes());
-        }
-    }
-    Ok(Analysis {
+    let analysis = Analysis {
         db,
         sources,
         root_file,
         rendered,
         module,
         cached: false,
-    })
+    };
+    // A module from the cache is not asked for the form of its `main` again,
+    // so one with a `main` of no valid form is not kept.
+    if let (Some(cache), Some(module), true) =
+        (s.cache, &analysis.module, analysis.rendered.is_empty())
+        && form_of_main(&analysis) != Some(MainForm::Invalid)
+    {
+        let _timer = span("pass", "write lowered cache");
+        let text = print_module(module);
+        // A module is kept only when reading it back gives the same module.
+        if parse_module(&text).is_ok_and(|read| read == *module) {
+            cache.put("lowered", key, text.as_bytes());
+        }
+    }
+    Ok(analysis)
 }
 
 fn cancelled(render: RenderOptions) -> Rendered {
@@ -348,14 +365,18 @@ fn cancelled(render: RenderOptions) -> Rendered {
 /// generator takes.
 fn lower(cx: &Cx<'_>, s: &Settings<'_>) -> (Rendered, Option<Module>) {
     let sources = cx.sources();
+    let timer = span("pass", "check");
     let mut checked = mote_types::check(cx, s.lint_levels(), s.deny_warnings);
     note_instantiations(cx, &mut checked);
+    drop(timer);
     let checked = merge(checked, long_lines(cx, s));
     if checked.errors > 0 {
         return (render_report(&checked, &sources, s.render), None);
     }
     let map = def_map(cx, ());
+    let timer = span("pass", "monomorphize");
     let instances = mono_set(cx, ());
+    drop(timer);
     let mut roots: Vec<Root> = [
         Root::new::<MonoSet>(()),
         Root::new::<LayoutMarkers>(s.target),
@@ -375,8 +396,10 @@ fn lower(cx: &Cx<'_>, s: &Settings<'_>) -> (Rendered, Option<Module>) {
         });
         roots.extend(own.map(|&instance| Root::new::<LargeCopies>((instance, s.target))));
     }
+    let timer = span("pass", "lower");
     let mut lowered = cx.all_diagnostics(&roots, s.lint_levels(), s.deny_warnings);
     note_instantiations(cx, &mut lowered);
+    drop(timer);
     let report = merge(checked, lowered);
     if report.errors > 0 {
         return (render_report(&report, &sources, s.render), None);
@@ -391,12 +414,15 @@ fn lower(cx: &Cx<'_>, s: &Settings<'_>) -> (Rendered, Option<Module>) {
             ),
         }
     }
+    let timer = span("pass", "start function");
     add_start(cx, s.target, &mut module);
+    drop(timer);
     (render_report(&report, &sources, s.render), Some(module))
 }
 
 /// The lines of the package that are wider than the limit, if the lint is on.
 fn long_lines(cx: &Cx<'_>, s: &Settings<'_>) -> Report {
+    let _timer = span("pass", "long lines lint");
     let mut sink = DiagSink::new();
     sink.levels = s.lint_levels();
     let files = match sink.levels.resolve(Code::W0310) {
@@ -492,6 +518,7 @@ fn generic_main(analysis: &Analysis) -> bool {
 }
 
 fn form_of_main(analysis: &Analysis) -> Option<MainForm> {
+    let _timer = span("pass", "check main");
     let form = analysis.db.run(|cx| {
         let main = main_function(&def_map(cx, ()))?;
         Some(main_form(cx, main))
@@ -509,7 +536,7 @@ pub(crate) fn check_main(
     let problem = match module.get(ENTRY) {
         None if generic_main(analysis) => Some("`main` takes no type parameters"),
         None => Some("the program has no `main` function"),
-        Some(_) if form_of_main(analysis) == Some(MainForm::Invalid) => {
+        Some(_) if !analysis.cached && form_of_main(analysis) == Some(MainForm::Invalid) => {
             Some("`main` takes no parameters and gives nothing or a `Result<Null, E>` of an error")
         }
         Some(_) => None,

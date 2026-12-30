@@ -768,6 +768,69 @@ pub enum Op {
     Unreachable,
 }
 
+/// Calls `$f` on every operand of `$op`, walking its lists with `$iter`.
+macro_rules! operands {
+    ($op:expr, $f:ident, $iter:ident) => {
+        match $op {
+            Op::Iconst(_) | Op::Fconst(_) | Op::Null | Op::Slot(_) => {}
+            Op::GlobalAddr(_) | Op::FuncAddr(_) => {}
+            Op::Unreachable | Op::Own { .. } => {}
+            Op::Retain { ptr, .. } | Op::DropValue { ptr, .. } => $f(ptr),
+            Op::Unary(_, a) | Op::Cast(_, a) | Op::TagOf(a) => $f(a),
+            Op::Binary(_, a, b) | Op::Overflow(_, a, b) | Op::ICmp(_, a, b) | Op::FCmp(_, a, b) => {
+                $f(a);
+                $f(b);
+            }
+            Op::Select(a, b, c) => {
+                $f(a);
+                $f(b);
+                $f(c);
+            }
+            Op::Load { ptr, .. } | Op::LoadAgg { ptr } | Op::FieldAddr { ptr, .. } => $f(ptr),
+            Op::Store { value, ptr, .. } | Op::StoreAgg { value, ptr } => {
+                $f(value);
+                $f(ptr);
+            }
+            Op::PtrAdd { ptr, offset, .. } => {
+                $f(ptr);
+                $f(offset);
+            }
+            Op::Memcpy { dst, src, .. } => {
+                $f(dst);
+                $f(src);
+            }
+            Op::Make { fields, .. } | Op::VariantMake { fields, .. } => {
+                fields.$iter().for_each($f);
+            }
+            Op::Extract { agg, .. } | Op::VariantField { agg, .. } => $f(agg),
+            Op::Insert { agg, value, .. } => {
+                $f(agg);
+                $f(value);
+            }
+            Op::Call { args, .. } => args.$iter().for_each($f),
+            Op::Br(edge) => edge.args.$iter().for_each($f),
+            Op::CondBr { cond, then, other } => {
+                $f(cond);
+                then.args.$iter().for_each(&mut $f);
+                other.args.$iter().for_each($f);
+            }
+            Op::Switch {
+                value,
+                default,
+                cases,
+            } => {
+                $f(value);
+                default.args.$iter().for_each(&mut $f);
+                for (_, edge) in cases {
+                    edge.args.$iter().for_each(&mut $f);
+                }
+            }
+            Op::Ret(values) => values.$iter().for_each($f),
+            Op::Fault { operands, .. } => operands.$iter().for_each($f),
+        }
+    };
+}
+
 impl Op {
     pub fn is_terminator(&self) -> bool {
         matches!(
@@ -783,71 +846,13 @@ impl Op {
 
     /// Calls `f` on every operand.
     pub fn for_each_use(&self, mut f: impl FnMut(ValueId)) {
-        let mut clone = self.clone();
-        clone.for_each_use_mut(|v| {
-            f(*v);
-        });
+        let mut each = |v: &ValueId| f(*v);
+        operands!(self, each, iter)
     }
 
     /// Calls `f` on every operand, which it may replace.
     pub fn for_each_use_mut(&mut self, mut f: impl FnMut(&mut ValueId)) {
-        match self {
-            Op::Iconst(_) | Op::Fconst(_) | Op::Null | Op::Slot(_) => {}
-            Op::GlobalAddr(_) | Op::FuncAddr(_) => {}
-            Op::Unreachable | Op::Own { .. } => {}
-            Op::Retain { ptr, .. } | Op::DropValue { ptr, .. } => f(ptr),
-            Op::Unary(_, a) | Op::Cast(_, a) | Op::TagOf(a) => f(a),
-            Op::Binary(_, a, b) | Op::Overflow(_, a, b) | Op::ICmp(_, a, b) | Op::FCmp(_, a, b) => {
-                f(a);
-                f(b);
-            }
-            Op::Select(a, b, c) => {
-                f(a);
-                f(b);
-                f(c);
-            }
-            Op::Load { ptr, .. } | Op::LoadAgg { ptr } | Op::FieldAddr { ptr, .. } => f(ptr),
-            Op::Store { value, ptr, .. } | Op::StoreAgg { value, ptr } => {
-                f(value);
-                f(ptr);
-            }
-            Op::PtrAdd { ptr, offset, .. } => {
-                f(ptr);
-                f(offset);
-            }
-            Op::Memcpy { dst, src, .. } => {
-                f(dst);
-                f(src);
-            }
-            Op::Make { fields, .. } | Op::VariantMake { fields, .. } => {
-                fields.iter_mut().for_each(f);
-            }
-            Op::Extract { agg, .. } | Op::VariantField { agg, .. } => f(agg),
-            Op::Insert { agg, value, .. } => {
-                f(agg);
-                f(value);
-            }
-            Op::Call { args, .. } => args.iter_mut().for_each(f),
-            Op::Br(edge) => edge.args.iter_mut().for_each(f),
-            Op::CondBr { cond, then, other } => {
-                f(cond);
-                then.args.iter_mut().for_each(&mut f);
-                other.args.iter_mut().for_each(f);
-            }
-            Op::Switch {
-                value,
-                default,
-                cases,
-            } => {
-                f(value);
-                default.args.iter_mut().for_each(&mut f);
-                for (_, edge) in cases {
-                    edge.args.iter_mut().for_each(&mut f);
-                }
-            }
-            Op::Ret(values) => values.iter_mut().for_each(f),
-            Op::Fault { operands, .. } => operands.iter_mut().for_each(f),
-        }
+        operands!(self, f, iter_mut)
     }
 
     /// The edges of a terminator, in order.

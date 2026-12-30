@@ -51,6 +51,9 @@ fn run_as(args: &[String], out: &mut dyn Write, err: &mut dyn Write, std_interna
     {
         flags.std_internals = std_internals;
     }
+    if invocation.global.time_passes {
+        mote_base::trace::enable(true);
+    }
     let mut output = Output::new(invocation.global, out, err);
     match invocation.command {
         Command::Help(topic) => match args::help(topic.as_deref()) {

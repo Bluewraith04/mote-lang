@@ -10,7 +10,10 @@ use support::{
 };
 
 /// Programs that start and end.
-const PROGRAMS: [&str; 43] = [
+const PROGRAMS: [&str; 46] = [
+    "wide",
+    "wide_call",
+    "wide_ops",
     "heap",
     "unsafe_memory",
     "slices",
@@ -583,29 +586,94 @@ fn a_program_that_cannot_be_built_stops_the_wasm_build_with_the_message_of_run()
     }
 }
 
+/// A type, an operator, operands within the limit and operands past it.
+type Limit = (&'static str, &'static str, [&'static str; 4]);
+
+const MAX: &str = "170141183460469231731687303715884105727";
+const MIN: &str = "-170141183460469231731687303715884105727 - 1";
+const UMAX: &str = "340282366920938463463374607431768211455";
+const TWO_63: &str = "9223372036854775808";
+const TWO_64: &str = "18446744073709551616";
+
 #[test]
-fn a_128_bit_integer_is_refused_for_wasm_and_runs_elsewhere() {
-    let folder = scratch("targets-wide");
+fn a_128_bit_fault_is_the_same_on_the_jit_and_wasm() {
+    let limits: [Limit; 13] = [
+        ("Int128", "+", ["0", MAX, MAX, "1"]),
+        ("Int128", "+", ["0", MIN, MIN, "-1"]),
+        ("Int128", "-", [MIN, "-1", MIN, "1"]),
+        ("Int128", "-", ["-1", MAX, "-2", MAX]),
+        (
+            "Int128",
+            "*",
+            [TWO_63, "-18446744073709551616", TWO_63, TWO_64],
+        ),
+        ("Int128", "*", [MAX, "-1", MIN, "-1"]),
+        ("UInt128", "+", [UMAX, "0", UMAX, "1"]),
+        ("UInt128", "-", ["1", "1", "0", "1"]),
+        ("UInt128", "*", [TWO_64, TWO_63, TWO_64, TWO_64]),
+        ("Int128", "/", [MIN, "1", MIN, "-1"]),
+        ("Int128", "%", [MIN, "1", "1", "0"]),
+        ("UInt128", "/", ["1", "1", "1", "0"]),
+        ("UInt128", "<<", ["1", "127", "1", "128"]),
+    ];
+    let folder = scratch("targets-wide-limits");
     let cache = folder.join("cache");
-    let output = folder.join("wide.wasm");
+    for (number, (ty, operator, [a, b, c, d])) in limits.into_iter().enumerate() {
+        let right = if operator == "<<" { "Int" } else { ty };
+        let source = folder.join(format!("limit{number}.mote"));
+        let output = folder.join(format!("limit{number}.wasm"));
+        let program = format!(
+            "fn apply(a: {ty}, b: {right}) -> {ty} {{\n    a {operator} b\n}}\n\n\
+             fn main() {{\n    let a: {ty} = {a}\n    let b: {right} = {b}\n    \
+             println(apply(a, b))\n    let c: {ty} = {c}\n    let d: {right} = {d}\n    \
+             println(apply(c, d))\n}}\n"
+        );
+        fs::write(&source, &program).expect("the source is written");
+        let jit = mote(&["run", text(&source)], &cache);
+        let built = mote(
+            &[
+                "build",
+                text(&source),
+                "--target=wasm32-wasi",
+                &format!("--output={}", text(&output)),
+            ],
+            &cache,
+        );
+        assert_eq!(built.status, Some(0), "{program}{}", built.stderr);
+        assert_eq!(jit.status, Some(101), "{program}{}", jit.stderr);
+        assert_eq!(jit.stdout.lines().count(), 1, "{program}{}", jit.stderr);
+        assert_eq!(run_wasm(&output), jit, "{program}");
+    }
+}
+
+#[test]
+fn a_conversion_between_a_128_bit_integer_and_a_float_is_refused_for_wasm() {
+    let folder = scratch("targets-wide-float");
+    let source = folder.join("float.mote");
+    let output = folder.join("float.wasm");
+    fs::write(
+        &source,
+        "fn convert(a: Int128) -> Float {\n    a as Float\n}\n\n\
+         fn main() {\n    println(convert(1) > 0.5)\n}\n",
+    )
+    .expect("the source is written");
     let built = mote(
         &[
             "build",
-            text(&program("wide")),
+            text(&source),
             "--target=wasm32-wasi",
             &format!("--output={}", text(&output)),
         ],
-        &cache,
+        &folder.join("cache"),
     );
-    assert_eq!(built.status, Some(1));
+    assert_eq!(built.status, Some(1), "{}", built.stderr);
     assert!(
-        built.stderr.starts_with("error[E8775]") && built.stderr.contains("a 128 bit integer"),
+        built.stderr.starts_with("error[E8775]")
+            && built.stderr.contains("a 128 bit integer and a float"),
         "{}",
         built.stderr
     );
     assert!(!output.exists());
-    let jit = jit("wide", &cache);
-    assert_eq!((jit.stdout.as_str(), jit.status), ("wide ok\n", Some(0)));
 }
 
 /// Builds `name` for `target` and gives the bytes of the file.

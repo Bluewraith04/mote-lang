@@ -5,17 +5,32 @@
 //! its entries. Removing it costs time and changes no result.
 
 use std::path::PathBuf;
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex, OnceLock};
 
 use mote_base::{Fingerprint, StableHasher};
 use mote_db::store::{Lookup, Store};
+use mote_types::DeriveStore;
 
 /// Changes when what is stored changes meaning.
-const FORMAT: u32 = 1;
+const FORMAT: u32 = 2;
 
+/// A clone shares the entries and the notes.
+#[derive(Clone)]
 pub struct Cache {
     store: Store,
-    notes: Mutex<Vec<String>>,
+    notes: Arc<Mutex<Vec<String>>>,
+}
+
+/// `std` is part of every program, and is hashed once.
+fn std_fingerprint() -> Fingerprint {
+    static HASHED: OnceLock<Fingerprint> = OnceLock::new();
+    *HASHED.get_or_init(|| {
+        let mut hasher = StableHasher::new();
+        for (_, text) in mote_types::STD_SOURCES {
+            hasher.write_bytes(text.as_bytes());
+        }
+        hasher.finish()
+    })
 }
 
 /// Builds the key of an entry from the parts it was made from.
@@ -27,10 +42,7 @@ impl KeyBuilder {
         hasher.write_bytes(kind.as_bytes());
         hasher.write_u32(FORMAT);
         hasher.write_bytes(env!("CARGO_PKG_VERSION").as_bytes());
-        // `std` is part of every program.
-        for (_, text) in mote_types::STD_SOURCES {
-            hasher.write_bytes(text.as_bytes());
-        }
+        hasher.write_bytes(&std_fingerprint().0.to_le_bytes());
         KeyBuilder(hasher)
     }
 
@@ -56,7 +68,7 @@ impl Cache {
         let folder = format!("{}-{FORMAT}", env!("CARGO_PKG_VERSION"));
         Cache {
             store: Store::open(root.join(folder)),
-            notes: Mutex::new(Vec::new()),
+            notes: Arc::default(),
         }
     }
 
@@ -102,5 +114,24 @@ impl Cache {
             .into_iter()
             .map(|note| format!("warning[W8020]: persisted cache entry ignored: {note}"))
             .collect()
+    }
+}
+
+impl DeriveStore for Cache {
+    fn load(&self, made_from: &[u8]) -> Option<Vec<u8>> {
+        self.get(
+            "derive",
+            KeyBuilder::new("derive").bytes(made_from).finish(),
+        )
+    }
+
+    fn save(&self, made_from: &[u8], output: &[u8]) {
+        let key = KeyBuilder::new("derive").bytes(made_from).finish();
+        self.put("derive", key, output);
+    }
+
+    fn discard(&self, made_from: &[u8]) {
+        let key = KeyBuilder::new("derive").bytes(made_from).finish();
+        self.reject("derive", key);
     }
 }
