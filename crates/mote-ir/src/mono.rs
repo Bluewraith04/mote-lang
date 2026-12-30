@@ -5,7 +5,7 @@ use std::sync::Arc;
 use mote_base::{ChainStep, Code, Diag, Note, Report, Span, StableHash, StableHasher};
 use mote_base::{FxHashMap, FxHashSet};
 use mote_db::{Cx, query};
-use mote_types::body::{Callee, ExprKind, TypedBody};
+use mote_types::body::{Callee, ExprKind, Literal, TypedBody};
 use mote_types::callable;
 use mote_types::comptime::compile_op;
 use mote_types::copy::is_list;
@@ -74,7 +74,29 @@ query! {
             body.typed.staged.iter().any(|&(from, to)| from <= at && at < to)
         };
         // What drops also calls the `drop` methods of its types.
-        let types = body.typed.exprs.iter().map(|e| (e.ty, e.span));
+        // A literal that is only viewed as a slice makes no `String`.
+        let viewed: FxHashSet<u32> = body
+            .typed
+            .exprs
+            .iter()
+            .filter_map(|e| match e.kind {
+                ExprKind::Slice { base, .. } => {
+                    let literal = matches!(
+                        body.typed.expr(base).kind,
+                        ExprKind::Literal(Literal::String(_))
+                    );
+                    literal.then_some(base)
+                }
+                _ => None,
+            })
+            .collect();
+        let types = body
+            .typed
+            .exprs
+            .iter()
+            .enumerate()
+            .filter(|(at, _)| !viewed.contains(&(*at as u32)))
+            .map(|(_, e)| (e.ty, e.span));
         let types = types.chain(body.typed.locals.iter().map(|l| (l.ty, l.span)));
         // A body the compiler writes may name a type only as its argument.
         let at = body.typed.expr(body.typed.root).span;
