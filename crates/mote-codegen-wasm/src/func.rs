@@ -17,7 +17,7 @@ use mote_ir::{
 use wasm_encoder::{BlockType, Ieee32, Ieee64, Instruction as I, MemArg, MemArgTarget, ValType};
 
 use crate::error::WasmError;
-use crate::{ENTROPY, FAULT, SEED_VARIABLE, STACK_POINTER, SYS_EXIT, SYS_WRITE};
+use crate::{Runtime, STACK_POINTER};
 
 /// The addresses and indices a function refers to.
 pub(crate) struct Env<'a> {
@@ -29,6 +29,7 @@ pub(crate) struct Env<'a> {
     pub globals: &'a BTreeMap<String, u32>,
     /// The fault record of an instruction, by function and instruction.
     pub faults: &'a BTreeMap<(String, u32), u32>,
+    pub runtime: Runtime,
 }
 
 /// The Wasm type a value of `ty` has, if it has one.
@@ -399,7 +400,7 @@ impl<'a> Emitter<'a> {
                     }
                     None => self.out.push(I::I64Const(0)),
                 }
-                self.out.push(I::Call(FAULT));
+                self.out.push(I::Call(self.env.runtime.fault()));
                 self.out.push(I::Unreachable);
             }
             Op::Unreachable => self.out.push(I::Unreachable),
@@ -754,10 +755,12 @@ impl<'a> Emitter<'a> {
                             callee.name
                         ),
                     },
-                    Callee::Intrinsic(Intrinsic::SysWrite) => Some(SYS_WRITE),
-                    Callee::Intrinsic(Intrinsic::SysExit) => Some(SYS_EXIT),
-                    Callee::Intrinsic(Intrinsic::Entropy) => Some(ENTROPY),
-                    Callee::Intrinsic(Intrinsic::SeedVariable) => Some(SEED_VARIABLE),
+                    Callee::Intrinsic(Intrinsic::SysWrite) => Some(self.env.runtime.sys_write()),
+                    Callee::Intrinsic(Intrinsic::SysExit) => Some(self.env.runtime.sys_exit()),
+                    Callee::Intrinsic(Intrinsic::Entropy) => Some(self.env.runtime.entropy()),
+                    Callee::Intrinsic(Intrinsic::SeedVariable) => {
+                        Some(self.env.runtime.seed_variable())
+                    }
                     Callee::Intrinsic(
                         Intrinsic::PtrDistance
                         | Intrinsic::PageMap

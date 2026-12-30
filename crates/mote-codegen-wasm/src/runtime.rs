@@ -5,7 +5,7 @@
 
 use wasm_encoder::{BlockType, Function, Instruction as I, MemArg, MemArgTarget, ValType};
 
-use crate::{ENVIRON_GET, ENVIRON_SIZES_GET, FD_WRITE, PROC_EXIT, RANDOM_GET, SCRATCH, SYS_WRITE};
+use crate::{ENVIRON_GET, ENVIRON_SIZES_GET, FD_WRITE, PROC_EXIT, RANDOM_GET, SCRATCH};
 
 // The status of a program that faults.
 const FAULT_STATUS: i32 = mote_ir::fault::FAULT_STATUS;
@@ -141,7 +141,7 @@ pub(crate) fn sys_exit() -> Function {
 /// `(record: i32, first: i64)`: writes the report of a fault record to
 /// standard error, with `first` in decimal between its two texts when the
 /// record says so, and ends the process with the fault status.
-pub(crate) fn fault() -> Function {
+pub(crate) fn fault(sys_write: u32) -> Function {
     // Locals: 2 = length of the first text, 3 = length of the second,
     // 4 = where the digits start; 5 = the number left to write; 6 = whether
     // it is negative.
@@ -149,7 +149,7 @@ pub(crate) fn fault() -> Function {
     let write = |from: &[I<'static>]| {
         let mut body = vec![I::I64Const(2)];
         body.extend_from_slice(from);
-        body.push(I::Call(SYS_WRITE));
+        body.push(I::Call(sys_write));
         body.push(I::Drop);
         body
     };

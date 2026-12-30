@@ -1,9 +1,9 @@
 //! The direct Wasm back end: machine-ready IR becomes one finished module for
 //! `wasm32-wasi`.
 //!
-//! The module imports `fd_write`, `proc_exit`, `random_get` and the two
-//! `environ` functions from
-//! `wasi_snapshot_preview1` and exports its memory and `_start`. Linear memory
+//! The module imports `fd_write` and `proc_exit` from
+//! `wasi_snapshot_preview1`, with `random_get` and the two `environ` functions
+//! where it takes a seed, and exports its memory and `_start`. Linear memory
 //! holds the stack of the program first, then a scratch area, the string
 //! literals and the fault records.
 
@@ -40,18 +40,45 @@ const PAGE: u32 = 65536;
 /// The index of the stack pointer, the one global.
 pub(crate) const STACK_POINTER: u32 = 0;
 
-// The indices of the functions every module has.
+// The indices of the imports; the last three are of a module that takes a seed.
 pub(crate) const FD_WRITE: u32 = 0;
 pub(crate) const PROC_EXIT: u32 = 1;
 pub(crate) const RANDOM_GET: u32 = 2;
 pub(crate) const ENVIRON_SIZES_GET: u32 = 3;
 pub(crate) const ENVIRON_GET: u32 = 4;
-pub(crate) const SYS_WRITE: u32 = 5;
-pub(crate) const SYS_EXIT: u32 = 6;
-pub(crate) const FAULT: u32 = 7;
-pub(crate) const ENTROPY: u32 = 8;
-pub(crate) const SEED_VARIABLE: u32 = 9;
-const FIRST_USER: u32 = 10;
+
+/// The indices of the runtime functions, which follow the imports.
+#[derive(Clone, Copy)]
+pub(crate) struct Runtime {
+    /// Whether the module takes a seed, and so has what reads one.
+    pub seeded: bool,
+}
+
+impl Runtime {
+    pub fn sys_write(self) -> u32 {
+        if self.seeded { 5 } else { 2 }
+    }
+
+    pub fn sys_exit(self) -> u32 {
+        self.sys_write() + 1
+    }
+
+    pub fn fault(self) -> u32 {
+        self.sys_write() + 2
+    }
+
+    pub fn entropy(self) -> u32 {
+        self.sys_write() + 3
+    }
+
+    pub fn seed_variable(self) -> u32 {
+        self.sys_write() + 4
+    }
+
+    fn first_user(self) -> u32 {
+        self.sys_write() + if self.seeded { 5 } else { 3 }
+    }
+}
 
 /// The parameters and results of a function type.
 type FuncType = (Vec<ValType>, Vec<ValType>);
@@ -128,10 +155,24 @@ pub fn compile(
             name: entry.to_string(),
         }]);
     };
+    let seeded = functions.iter().any(|f| {
+        f.insts.iter().any(|inst| {
+            matches!(
+                inst.op,
+                Op::Call {
+                    callee: Callee::Intrinsic(
+                        mote_ir::Intrinsic::Entropy | mote_ir::Intrinsic::SeedVariable,
+                    ),
+                    ..
+                }
+            )
+        })
+    });
+    let runtime = Runtime { seeded };
     let indices: BTreeMap<String, u32> = functions
         .iter()
         .enumerate()
-        .map(|(at, f)| (f.name.clone(), FIRST_USER + at as u32))
+        .map(|(at, f)| (f.name.clone(), runtime.first_user() + at as u32))
         .collect();
 
     // Data: string literals by symbol, then one record per fault instruction.
@@ -220,6 +261,7 @@ pub fn compile(
         indirect: &indirect,
         globals: &globals,
         faults: &faults,
+        runtime,
     };
     let mut errors = Vec::new();
     let mut bodies = Vec::new();
@@ -280,7 +322,8 @@ pub fn compile(
         "proc_exit",
         wasm_encoder::EntityType::Function(proc_exit),
     );
-    for name in ["random_get", "environ_sizes_get", "environ_get"] {
+    let seed_imports = ["random_get", "environ_sizes_get", "environ_get"];
+    for name in seed_imports.into_iter().filter(|_| seeded) {
         imports.import(
             "wasi_snapshot_preview1",
             name,
@@ -290,7 +333,8 @@ pub fn compile(
     module_bytes.section(&imports);
 
     let mut declared = FunctionSection::new();
-    for ty in [sys_write, sys_exit, fault, entropy, seed_variable] {
+    let seeding = [entropy, seed_variable].into_iter().filter(|_| seeded);
+    for ty in [sys_write, sys_exit, fault].into_iter().chain(seeding) {
         declared.function(ty);
     }
     for &ty in &user {
@@ -333,7 +377,7 @@ pub fn compile(
     );
     module_bytes.section(&global_section);
 
-    let start_index = FIRST_USER + functions.len() as u32;
+    let start_index = runtime.first_user() + functions.len() as u32;
     let mut exports = ExportSection::new();
     exports.export("memory", ExportKind::Memory, 0);
     exports.export("_start", ExportKind::Func, start_index);
@@ -358,9 +402,11 @@ pub fn compile(
     let mut code = CodeSection::new();
     code.function(&runtime::sys_write());
     code.function(&runtime::sys_exit());
-    code.function(&runtime::fault());
-    code.function(&runtime::entropy());
-    code.function(&runtime::seed_variable());
+    code.function(&runtime::fault(runtime.sys_write()));
+    if seeded {
+        code.function(&runtime::entropy());
+        code.function(&runtime::seed_variable());
+    }
     for body in bodies {
         let mut wasm = wasm_encoder::Function::new(body.locals);
         for instruction in &body.instructions {
@@ -370,7 +416,7 @@ pub fn compile(
     }
     let mut starter = wasm_encoder::Function::new([]);
     starter.instruction(&wasm_encoder::Instruction::Call(
-        FIRST_USER + entry_index as u32,
+        runtime.first_user() + entry_index as u32,
     ));
     starter.instruction(&wasm_encoder::Instruction::End);
     code.function(&starter);
@@ -389,14 +435,18 @@ pub fn compile(
     let mut names = NameMap::new();
     names.append(FD_WRITE, "wasi.fd_write");
     names.append(PROC_EXIT, "wasi.proc_exit");
-    names.append(RANDOM_GET, "wasi.random_get");
-    names.append(ENVIRON_SIZES_GET, "wasi.environ_sizes_get");
-    names.append(ENVIRON_GET, "wasi.environ_get");
-    names.append(SYS_WRITE, "mote.sys_write");
-    names.append(SYS_EXIT, "mote.sys_exit");
-    names.append(FAULT, "mote.fault");
-    names.append(ENTROPY, "mote.entropy");
-    names.append(SEED_VARIABLE, "mote.seed_variable");
+    if seeded {
+        names.append(RANDOM_GET, "wasi.random_get");
+        names.append(ENVIRON_SIZES_GET, "wasi.environ_sizes_get");
+        names.append(ENVIRON_GET, "wasi.environ_get");
+    }
+    names.append(runtime.sys_write(), "mote.sys_write");
+    names.append(runtime.sys_exit(), "mote.sys_exit");
+    names.append(runtime.fault(), "mote.fault");
+    if seeded {
+        names.append(runtime.entropy(), "mote.entropy");
+        names.append(runtime.seed_variable(), "mote.seed_variable");
+    }
     for function in &functions {
         names.append(indices[&function.name], &function.name);
     }
