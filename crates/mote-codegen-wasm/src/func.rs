@@ -30,17 +30,21 @@ pub(crate) struct Env<'a> {
     /// The fault record of an instruction, by function and instruction.
     pub faults: &'a BTreeMap<(String, u32), u32>,
     pub runtime: Runtime,
+    /// The index of the first function of `wide`.
+    pub helpers: u32,
 }
 
-/// The Wasm type a value of `ty` has, if it has one.
-pub(crate) fn val_type(ty: Type) -> Option<ValType> {
-    Some(match ty {
-        Type::I1 | Type::I8 | Type::I16 | Type::I32 | Type::Ptr => ValType::I32,
-        Type::I64 => ValType::I64,
-        Type::F32 => ValType::F32,
-        Type::F64 => ValType::F64,
-        Type::I128 | Type::Vec(..) | Type::Agg(_) => return None,
-    })
+/// The Wasm types a value of `ty` is held in: two for a 128 bit integer, the
+/// low half first.
+pub(crate) fn val_types(ty: Type) -> &'static [ValType] {
+    match ty {
+        Type::I1 | Type::I8 | Type::I16 | Type::I32 | Type::Ptr => &[ValType::I32],
+        Type::I64 => &[ValType::I64],
+        Type::I128 => &[ValType::I64, ValType::I64],
+        Type::F32 => &[ValType::F32],
+        Type::F64 => &[ValType::F64],
+        Type::Vec(..) | Type::Agg(_) => &[],
+    }
 }
 
 /// What in a function has no Wasm form, if anything.
@@ -52,13 +56,23 @@ pub(crate) fn unsupported(f: &Function) -> Option<WasmError> {
     let all = f.values.iter().chain(&f.sig.params).chain(&f.sig.rets);
     for &ty in all {
         match ty {
-            Type::I128 => return Some(fail("a 128 bit integer")),
             Type::Vec(..) => return Some(fail("a vector")),
             Type::Agg(_) => return Some(fail("an aggregate value")),
             _ => {}
         }
     }
-    None
+    let converts = f.insts.iter().any(|inst| {
+        let Op::Cast(op, a) = inst.op else {
+            return false;
+        };
+        let of_floats = matches!(
+            op,
+            CastOp::Sitofp | CastOp::Uitofp | CastOp::FptosiSat | CastOp::FptouiSat
+        );
+        let result = inst.results.first().map(|&r| f.ty(r));
+        of_floats && (f.ty(a) == Type::I128 || result == Some(Type::I128))
+    });
+    converts.then(|| fail("a conversion between a 128 bit integer and a float"))
 }
 
 enum Frame {
@@ -70,10 +84,10 @@ enum Frame {
     Other,
 }
 
-struct Emitter<'a> {
+pub(crate) struct Emitter<'a> {
     f: &'a Function,
-    env: &'a Env<'a>,
-    out: Vec<I<'static>>,
+    pub(crate) env: &'a Env<'a>,
+    pub(crate) out: Vec<I<'static>>,
     local_of: Vec<u32>,
     /// The types of the locals after the parameters, in order.
     locals: Vec<ValType>,
@@ -141,16 +155,18 @@ impl<'a> Emitter<'a> {
     fn new(f: &'a Function, env: &'a Env<'a>) -> Emitter<'a> {
         let entry_params: &[ValueId] = &f.blocks[0].params;
         let mut local_of = vec![u32::MAX; f.values.len()];
-        for (at, &param) in entry_params.iter().enumerate() {
-            local_of[param.index()] = at as u32;
+        let mut param_count = 0;
+        for &param in entry_params {
+            local_of[param.index()] = param_count;
+            param_count += val_types(f.ty(param)).len() as u32;
         }
-        let param_count = entry_params.len() as u32;
         let mut locals = Vec::new();
+        // Values are grouped by the type of their first local.
         for want in [ValType::I32, ValType::I64, ValType::F32, ValType::F64] {
             for (at, &ty) in f.values.iter().enumerate() {
-                if local_of[at] == u32::MAX && val_type(ty) == Some(want) {
+                if local_of[at] == u32::MAX && val_types(ty).first() == Some(&want) {
                     local_of[at] = param_count + locals.len() as u32;
-                    locals.push(want);
+                    locals.extend_from_slice(val_types(ty));
                 }
             }
         }
@@ -221,25 +237,37 @@ impl<'a> Emitter<'a> {
 
     // Locals and values ------------------------------------------------------
 
-    fn temp(&mut self, ty: ValType) -> u32 {
+    pub(crate) fn temp(&mut self, ty: ValType) -> u32 {
         self.locals.push(ty);
         self.param_count + self.locals.len() as u32 - 1
     }
 
-    fn ty(&self, v: ValueId) -> Type {
+    pub(crate) fn ty(&self, v: ValueId) -> Type {
         self.f.ty(v)
     }
 
-    fn get(&mut self, v: ValueId) {
-        self.out.push(I::LocalGet(self.local_of[v.index()]));
+    /// Pushes a value, the low half of a 128 bit one first.
+    pub(crate) fn get(&mut self, v: ValueId) {
+        for half in 0..val_types(self.ty(v)).len() {
+            self.get_half(v, half);
+        }
     }
 
-    fn set(&mut self, v: ValueId) {
-        self.out.push(I::LocalSet(self.local_of[v.index()]));
+    /// Pushes one local of a value.
+    pub(crate) fn get_half(&mut self, v: ValueId, half: usize) {
+        let local = self.local_of[v.index()] + half as u32;
+        self.out.push(I::LocalGet(local));
+    }
+
+    /// Takes a value off the stack.
+    pub(crate) fn set(&mut self, v: ValueId) {
+        for half in (0..val_types(self.ty(v)).len() as u32).rev() {
+            self.out.push(I::LocalSet(self.local_of[v.index()] + half));
+        }
     }
 
     /// Cuts the i32 on the stack to the width of `ty`.
-    fn mask(&mut self, ty: Type) {
+    pub(crate) fn mask(&mut self, ty: Type) {
         let bits = match ty {
             Type::I1 => 1,
             Type::I8 => 0xFF,
@@ -251,7 +279,7 @@ impl<'a> Emitter<'a> {
     }
 
     /// Sign extends the i32 on the stack from the width of `ty`.
-    fn sext(&mut self, ty: Type) {
+    pub(crate) fn sext(&mut self, ty: Type) {
         match ty {
             Type::I8 => self.out.push(I::I32Extend8S),
             Type::I16 => self.out.push(I::I32Extend16S),
@@ -265,7 +293,7 @@ impl<'a> Emitter<'a> {
         self.sext(ty);
     }
 
-    fn is_wide(ty: Type) -> bool {
+    pub(crate) fn is_wide(ty: Type) -> bool {
         ty == Type::I64
     }
 
@@ -393,8 +421,8 @@ impl<'a> Emitter<'a> {
                 self.out.push(I::I32Const(site as i32));
                 match operands.first() {
                     Some(&first) => {
-                        self.get(first);
-                        if !Self::is_wide(self.ty(first)) {
+                        self.get_half(first, 0);
+                        if !matches!(self.ty(first), Type::I64 | Type::I128) {
                             self.out.push(I::I64ExtendI32U);
                         }
                     }
@@ -453,6 +481,9 @@ impl<'a> Emitter<'a> {
         narrow: I<'static>,
         wide: I<'static>,
     ) {
+        if ty == Type::I128 {
+            return self.compare_case_wide(value, case, wide);
+        }
         self.get(value);
         if Self::is_wide(ty) {
             self.out.push(I::I64Const(case as u64 as i64));
@@ -470,6 +501,10 @@ impl<'a> Emitter<'a> {
         let inst = f.inst(id);
         let results = &inst.results;
         match &inst.op {
+            Op::Iconst(bits) if self.ty(results[0]) == Type::I128 => {
+                self.constant_wide(*bits);
+                self.set(results[0]);
+            }
             Op::Iconst(bits) => {
                 let ty = self.ty(results[0]);
                 if Self::is_wide(ty) {
@@ -517,6 +552,9 @@ impl<'a> Emitter<'a> {
                 self.float_compare(*pred, *a, *b);
                 self.set(results[0]);
             }
+            Op::Select(c, a, b) if self.ty(results[0]) == Type::I128 => {
+                self.select_wide(*c, *a, *b, results[0]);
+            }
             Op::Select(c, a, b) => {
                 self.get(*a);
                 self.get(*b);
@@ -527,6 +565,10 @@ impl<'a> Emitter<'a> {
             Op::Cast(op, a) => {
                 let to = self.ty(results[0]);
                 self.cast(*op, *a, to);
+                self.set(results[0]);
+            }
+            Op::Load { ptr, align } if self.ty(results[0]) == Type::I128 => {
+                self.load_wide(*ptr, *align);
                 self.set(results[0]);
             }
             Op::Load { ptr, align } => {
@@ -543,6 +585,9 @@ impl<'a> Emitter<'a> {
                 };
                 self.out.push(load);
                 self.set(results[0]);
+            }
+            Op::Store { value, ptr, align } if self.ty(*value) == Type::I128 => {
+                self.store_wide(*value, *ptr, *align);
             }
             Op::Store { value, ptr, align } => {
                 self.get(*ptr);
@@ -809,6 +854,11 @@ impl<'a> Emitter<'a> {
 
     fn unary(&mut self, op: UnOp, a: ValueId, result: ValueId) {
         let ty = self.ty(a);
+        if ty == Type::I128 {
+            self.unary_wide(op, a);
+            self.set(result);
+            return;
+        }
         match (op, ty) {
             (UnOp::Fneg, Type::F32) => {
                 self.get(a);
@@ -845,9 +895,10 @@ impl<'a> Emitter<'a> {
     }
 
     /// Pushes the shift amount in the width of the value it shifts.
-    fn get_amount(&mut self, amount: ValueId, wide: bool) {
-        self.get(amount);
-        match (Self::is_wide(self.ty(amount)), wide) {
+    pub(crate) fn get_amount(&mut self, amount: ValueId, wide: bool) {
+        // The low half says how far.
+        self.get_half(amount, 0);
+        match (matches!(self.ty(amount), Type::I64 | Type::I128), wide) {
             (true, false) => self.out.push(I::I32WrapI64),
             (false, true) => self.out.push(I::I64ExtendI32U),
             _ => {}
@@ -871,6 +922,11 @@ impl<'a> Emitter<'a> {
                 BinOp::Fdiv => I::F64Div,
                 other => ice!("`{other:?}` on a float"),
             });
+            self.set(result);
+            return;
+        }
+        if ty == Type::I128 {
+            self.binary_wide(op, a, b);
             self.set(result);
             return;
         }
@@ -965,6 +1021,7 @@ impl<'a> Emitter<'a> {
             }
             Type::I32 | Type::Ptr => self.overflow32(op, a, b, value, flag),
             Type::I64 => self.overflow64(op, a, b, value, flag),
+            Type::I128 => self.overflow_wide(op, a, b, value, flag),
             other => ice!("overflow arithmetic on {other:?}"),
         }
     }
@@ -1128,6 +1185,9 @@ impl<'a> Emitter<'a> {
 
     fn int_compare(&mut self, pred: IntPred, a: ValueId, b: ValueId) {
         let ty = self.ty(a);
+        if ty == Type::I128 {
+            return self.compare_wide(pred, a, b);
+        }
         let signed = matches!(
             pred,
             IntPred::Slt | IntPred::Sle | IntPred::Sgt | IntPred::Sge
@@ -1232,6 +1292,9 @@ impl<'a> Emitter<'a> {
     fn cast(&mut self, op: CastOp, a: ValueId, to: Type) {
         let from = self.ty(a);
         let to_wide = Self::is_wide(to);
+        if from == Type::I128 || to == Type::I128 {
+            return self.cast_wide(op, a, to);
+        }
         match op {
             CastOp::Zext => {
                 self.get(a);

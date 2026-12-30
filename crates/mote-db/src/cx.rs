@@ -264,7 +264,13 @@ impl<'db> Cx<'db> {
         let mut done: Vec<(usize, T)> = Vec::with_capacity(keys.len());
         let mut failed: Option<Box<dyn Any + Send>> = None;
         std::thread::scope(|scope| {
-            let handles: Vec<_> = (0..threads).map(|_| scope.spawn(work)).collect();
+            let spawn = |_| {
+                let thread = std::thread::Builder::new().stack_size(mote_base::COMPILER_STACK);
+                thread
+                    .spawn_scoped(scope, work)
+                    .unwrap_or_else(|error| mote_base::ice!("a worker did not start: {error}"))
+            };
+            let handles: Vec<_> = (0..threads).map(spawn).collect();
             for handle in handles {
                 match handle.join() {
                     Ok(results) => done.extend(results),

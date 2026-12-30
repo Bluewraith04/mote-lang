@@ -71,6 +71,7 @@ const MAX_ERRORS: usize = 16;
 
 /// Everything the verifier finds wrong, at most a handful of errors.
 pub fn verify(f: &Function) -> Vec<VerifyError> {
+    let _timer = mote_base::trace::span("pass", "verify IR");
     let mut v = Verifier {
         f,
         errors: Vec::new(),

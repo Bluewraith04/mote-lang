@@ -3,6 +3,7 @@
 use std::fs;
 use std::path::{Path, PathBuf};
 
+use mote_base::trace::span;
 use mote_base::{Code, Diag, RenderOptions, Target};
 use mote_codegen_cranelift::{
     BuildTarget, ObjectFormat, check_module, data_object, function_object, host_target,
@@ -64,6 +65,7 @@ pub(crate) fn wasm_module(
     analysis: &Analysis,
     render: RenderOptions,
 ) -> Result<Vec<u8>, Rendered> {
+    let _timer = span("pass", "Wasm code generation");
     mote_codegen_wasm::compile(module, entry(module), &|loc| place(&analysis.sources, loc)).map_err(
         |errors| {
             let mut all = Rendered::default();
@@ -120,10 +122,12 @@ fn native_objects(
     prepared: &Prepared<'_>,
     cache: Option<&Cache>,
 ) -> Result<Vec<Input>, Vec<mote_codegen_cranelift::CodegenError>> {
+    let timer = span("pass", "check module");
     let errors = check_module(module);
     if !errors.is_empty() {
         return Err(errors);
     }
+    drop(timer);
     let triple = target.target.spec().triple;
     let opt = prepared.opt.name();
     let locate = |loc| place(&prepared.analysis.sources, loc);
@@ -145,6 +149,7 @@ fn native_objects(
     };
 
     let mut inputs = Vec::new();
+    let timer = span("pass", "runtime object");
     let runtime = cached(
         "runtime",
         KeyBuilder::new("runtime")
@@ -157,6 +162,8 @@ fn native_objects(
         name: "runtime".to_string(),
         bytes: runtime,
     });
+    drop(timer);
+    let timer = span("pass", "data object");
     let globals: Vec<_> = module.functions().iter().map(|f| &f.globals).collect();
     let data = cached(
         "data",
@@ -170,6 +177,8 @@ fn native_objects(
         name: "data".to_string(),
         bytes: data,
     });
+    drop(timer);
+    let _timer = span("pass", "function objects");
     for function in module.functions() {
         let mut key = KeyBuilder::new("function")
             .text(triple)
@@ -226,7 +235,9 @@ fn build_native(
         entry: target.entry().to_string(),
         inputs,
     };
+    let timer = span("pass", "link");
     let image = link(&plan).map_err(|e| at_root(analysis, |span| e.diag(span), render))?;
+    drop(timer);
     let path = output_path(flags, extension);
     write_file(&path, &image, true).map_err(|e| write_error(prepared, &path, &e))?;
     Ok(Artifact {
@@ -238,6 +249,7 @@ fn build_native(
 /// Writes the file next to its place and moves it there, so a failed write
 /// leaves no half file.
 fn write_file(output: &Path, image: &[u8], executable: bool) -> std::io::Result<()> {
+    let _timer = span("pass", "write output");
     let mut temporary = output.as_os_str().to_owned();
     temporary.push(".tmp");
     let temporary = PathBuf::from(temporary);

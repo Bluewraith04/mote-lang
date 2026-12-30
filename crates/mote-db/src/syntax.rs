@@ -6,7 +6,7 @@ use mote_base::FxHashMap;
 use mote_base::{
     FileId, Id, LineIndex, NormPath, SourceProvider, StableHash, StableHasher, Symbol, intern,
 };
-use mote_syntax::{Green, GreenNode, GreenToken, Parse, SyntaxElement, SyntaxKind, SyntaxNode};
+use mote_syntax::{GreenNode, GreenToken, Parse, SyntaxElement, SyntaxKind, SyntaxNode};
 
 use crate::cx::Cx;
 use crate::db::Writer;
@@ -430,7 +430,7 @@ fn read_node(
             SyntaxElement::Token(token) => {
                 if !is_trivia(token.kind()) {
                     after_eq |= token.kind() == SyntaxKind::EQ;
-                    shape.push(Part::Token(green_token(node, token.text_range().start)));
+                    shape.push(Part::Token(token.green().clone()));
                 }
                 continue;
             }
@@ -492,20 +492,6 @@ fn is_body(parent: SyntaxKind, child: SyntaxKind, after_eq: bool) -> bool {
         CONST_ITEM | STATIC_ITEM | ASSOC_CONST => after_eq,
         _ => false,
     }
-}
-
-/// The shared token of `node` that starts at `offset`.
-fn green_token(node: &SyntaxNode, offset: u32) -> GreenToken {
-    let mut at = node.text_range().start;
-    for child in node.green().children() {
-        if at == offset
-            && let Green::Token(token) = child
-        {
-            return token.clone();
-        }
-        at += child.len();
-    }
-    mote_base::ice!("no token at offset {offset}")
 }
 
 /// The files of one revision, for rendering diagnostics.

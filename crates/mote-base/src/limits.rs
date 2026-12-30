@@ -84,6 +84,10 @@ fn exceeded(code: Code, name: &str, value: u32, at: Span) -> Diag {
         .rule("the compiler bounds recursion and table sizes")
 }
 
+/// The stack of a thread that compiles. It is reserved, and large enough that
+/// a fresh segment is rare: one is slow to make and to release.
+pub const COMPILER_STACK: usize = 64 << 20;
+
 /// Runs `body` on a fresh stack segment when the current one is nearly used up.
 pub fn stack_guard<R>(body: impl FnOnce() -> R) -> R {
     stacker::maybe_grow(128 * 1024, 4 * 1024 * 1024, body)

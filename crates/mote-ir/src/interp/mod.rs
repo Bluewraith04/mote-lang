@@ -147,6 +147,7 @@ impl Loader for Functions<'_, '_> {
 /// Evaluates an expression: the [`mote_types::comptime::Engine`].
 pub fn engine(cx: &Cx<'_>, request: &Request) -> Outcome {
     let target = build_config(cx).target;
+    let timer = mote_base::trace::span("comptime", "lower");
     let (lowering, refs) = lower_thunk(cx, request, target);
     let (function, diags) = owned(lowering);
     let Some(function) = function else {
@@ -164,6 +165,8 @@ pub fn engine(cx: &Cx<'_>, request: &Request) -> Outcome {
         refs,
         failed: Vec::new(),
     };
+    drop(timer);
+    let _timer = mote_base::trace::span("comptime", "interpret");
     let ran = machine::run(cx, &mut loader, Arc::new(function), at);
     let (value, memory) = match ran {
         Ok(done) => done,

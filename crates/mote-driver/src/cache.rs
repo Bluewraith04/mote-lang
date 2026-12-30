@@ -5,17 +5,29 @@
 //! its entries. Removing it costs time and changes no result.
 
 use std::path::PathBuf;
-use std::sync::Mutex;
+use std::sync::{Mutex, OnceLock};
 
 use mote_base::{Fingerprint, StableHasher};
 use mote_db::store::{Lookup, Store};
 
 /// Changes when what is stored changes meaning.
-const FORMAT: u32 = 1;
+const FORMAT: u32 = 2;
 
 pub struct Cache {
     store: Store,
     notes: Mutex<Vec<String>>,
+}
+
+/// `std` is part of every program, and is hashed once.
+fn std_fingerprint() -> Fingerprint {
+    static HASHED: OnceLock<Fingerprint> = OnceLock::new();
+    *HASHED.get_or_init(|| {
+        let mut hasher = StableHasher::new();
+        for (_, text) in mote_types::STD_SOURCES {
+            hasher.write_bytes(text.as_bytes());
+        }
+        hasher.finish()
+    })
 }
 
 /// Builds the key of an entry from the parts it was made from.
@@ -27,10 +39,7 @@ impl KeyBuilder {
         hasher.write_bytes(kind.as_bytes());
         hasher.write_u32(FORMAT);
         hasher.write_bytes(env!("CARGO_PKG_VERSION").as_bytes());
-        // `std` is part of every program.
-        for (_, text) in mote_types::STD_SOURCES {
-            hasher.write_bytes(text.as_bytes());
-        }
+        hasher.write_bytes(&std_fingerprint().0.to_le_bytes());
         KeyBuilder(hasher)
     }
 

@@ -5,7 +5,7 @@ use std::io::{IsTerminal, Write};
 
 use mote_base::{
     ColorChoice, Diag, DiagSink, RenderOptions, Report, SourceProvider, render_human,
-    render_json_line,
+    render_json_line, trace,
 };
 
 use crate::args::{Color, Format, Global};
@@ -157,8 +157,30 @@ impl<'a> Output<'a> {
             );
             let _ = writeln!(self.out, "{summary}");
         }
+        if self.global.time_passes {
+            self.time_passes();
+        }
         let _ = self.out.flush();
         let _ = self.err.flush();
+    }
+
+    /// Prints the self time of each step, summed over the threads.
+    fn time_passes(&mut self) {
+        let times = trace::self_times(trace::drain());
+        let total: u64 = times.iter().map(|t| t.nanos).sum();
+        let ms = |nanos: u64| nanos as f64 / 1e6;
+        let _ = writeln!(self.err, "{:>10} {:>8}  step", "ms", "count");
+        for time in times.iter().filter(|t| t.nanos >= 100_000) {
+            let _ = writeln!(
+                self.err,
+                "{:>10.1} {:>8}  {} {}",
+                ms(time.nanos),
+                time.count,
+                time.phase,
+                time.name
+            );
+        }
+        let _ = writeln!(self.err, "{:>10.1} {:>8}  total", ms(total), "");
     }
 }
 

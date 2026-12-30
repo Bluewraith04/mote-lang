@@ -105,6 +105,14 @@ const FLAGS: &[Flag] = &[
     ),
     flag("help", Some('h'), None, false, Scope::All, "print the help"),
     flag(
+        "time-passes",
+        None,
+        None,
+        false,
+        Scope::Compile,
+        "print the time each step of the compiler takes",
+    ),
+    flag(
         "no-db-cache",
         None,
         None,
@@ -419,6 +427,8 @@ pub struct Global {
     pub verbose: u8,
     pub quiet: bool,
     pub jobs: Option<usize>,
+    /// Whether the time of each step is printed.
+    pub time_passes: bool,
 }
 
 /// The flags of the commands that compile a program.
@@ -838,6 +848,7 @@ pub fn parse(args: &[String]) -> Result<Invocation, UsageError> {
     }
     global.verbose = given.iter().filter(|g| g.flag.name == "verbose").count() as u8;
     global.quiet = has("quiet");
+    global.time_passes = has("time-passes");
     if global.quiet && global.verbose > 0 {
         let at = value_of("quiet").map(|g| g.at);
         return Err(usage(

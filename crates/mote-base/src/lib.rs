@@ -32,7 +32,7 @@ pub use hash::{Fingerprint, FxHashMap, FxHashSet, Seeded, StableHash, StableHash
 pub use ice::{ice_context, install_ice_hook};
 pub use ids::{Arena, ArenaFull, Id, IdMap, IdSet};
 pub use intern::{Ident, Symbol, intern, sym};
-pub use limits::{Limits, stack_guard};
+pub use limits::{COMPILER_STACK, Limits, stack_guard};
 pub use lint::{Level, LintGroup, LintLevels};
 pub use registry::{Code, CodeInfo, Status};
 pub use render::{ColorChoice, RenderOptions, render_human, render_json_line, render_json_summary};
