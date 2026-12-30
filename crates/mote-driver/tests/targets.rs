@@ -10,7 +10,8 @@ use support::{
 };
 
 /// Programs that start and end.
-const PROGRAMS: [&str; 46] = [
+const PROGRAMS: [&str; 47] = [
+    "wide_return",
     "wide",
     "wide_call",
     "wide_ops",

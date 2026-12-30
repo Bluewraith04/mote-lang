@@ -54,6 +54,16 @@ fn a_128_bit_integer_passes_through_a_built_call() {
 }
 
 #[test]
+fn a_built_program_converts_between_128_bit_integers_and_floats() {
+    same_as_run("wide_float");
+}
+
+#[test]
+fn a_built_program_returns_two_128_bit_integers() {
+    same_as_run("wide_return");
+}
+
+#[test]
 fn exit_ends_the_built_program_with_its_status() {
     same_as_run("exit_code");
     let folder = scratch("build-exit-status");

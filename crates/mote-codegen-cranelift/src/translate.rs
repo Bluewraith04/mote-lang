@@ -697,6 +697,10 @@ impl<M: Module> Translator<'_, '_, M> {
                     self.b.ins().bitcast(to_ty, MemFlagsData::new(), a)
                 }
             }
+            CastOp::Sitofp if from == Type::I128 => self.int128_to_float(to_ty, a, true),
+            CastOp::Uitofp if from == Type::I128 => self.int128_to_float(to_ty, a, false),
+            CastOp::FptosiSat if to == Type::I128 => self.float_to_int128(a, true),
+            CastOp::FptouiSat if to == Type::I128 => self.float_to_int128(a, false),
             CastOp::Sitofp => {
                 let a = self.widen(from, a, true);
                 self.b.ins().fcvt_from_sint(to_ty, a)
@@ -710,6 +714,105 @@ impl<M: Module> Translator<'_, '_, M> {
             CastOp::Fpext => self.b.ins().fpromote(to_ty, a),
             CastOp::Fptrunc => self.b.ins().fdemote(to_ty, a),
         }
+    }
+
+    /// Rounds a 128 bit integer to the nearest float, ties to even. Cranelift
+    /// has no such instruction.
+    fn int128_to_float(&mut self, to_ty: types::Type, a: Value, signed: bool) -> Value {
+        let (_, high) = self.b.ins().isplit(a);
+        let negative = if signed {
+            self.b.ins().icmp_imm_s(IntCC::SignedLessThan, high, 0)
+        } else {
+            self.b.ins().iconst(types::I8, 0)
+        };
+        let negated = self.b.ins().ineg(a);
+        let magnitude = self.b.ins().select(negative, negated, a);
+
+        // The top 64 bits are converted, and their lowest bit records whether
+        // any bit below them is set, so that the one rounding is correct.
+        let (_, high) = self.b.ins().isplit(magnitude);
+        let zeros = self.b.ins().clz(high);
+        let width = self.b.ins().iconst(types::I64, 64);
+        let shift = self.b.ins().isub(width, zeros);
+        let kept = self.b.ins().ushr(magnitude, shift);
+        let back = self.b.ins().ishl(kept, shift);
+        let inexact = self.b.ins().icmp(IntCC::NotEqual, back, magnitude);
+        let sticky = self.b.ins().uextend(types::I64, inexact);
+        let (top, _) = self.b.ins().isplit(kept);
+        let top = self.b.ins().bor(top, sticky);
+        let top = self.b.ins().fcvt_from_uint(to_ty, top);
+
+        // 2^shift, made from its bits.
+        let scale = if to_ty == types::F32 {
+            let exponent = self.b.ins().iadd_imm_s(shift, 127);
+            let bits = self.b.ins().ishl_imm_u(exponent, 23);
+            let bits = self.b.ins().ireduce(types::I32, bits);
+            self.b.ins().bitcast(to_ty, MemFlagsData::new(), bits)
+        } else {
+            let exponent = self.b.ins().iadd_imm_s(shift, 1023);
+            let bits = self.b.ins().ishl_imm_u(exponent, 52);
+            self.b.ins().bitcast(to_ty, MemFlagsData::new(), bits)
+        };
+        let value = self.b.ins().fmul(top, scale);
+        let opposite = self.b.ins().fneg(value);
+        self.b.ins().select(negative, opposite, value)
+    }
+
+    /// A saturating conversion to a 128 bit integer, made from the two 64 bit
+    /// halves of the magnitude. NaN gives 0.
+    fn float_to_int128(&mut self, a: Value, signed: bool) -> Value {
+        let a = if self.b.func.dfg.value_type(a) == types::F32 {
+            self.b.ins().fpromote(types::F64, a)
+        } else {
+            a
+        };
+        let two_64 = self.f64_power_of_two(64);
+        let inverse = self.f64_power_of_two(-64);
+        let magnitude = self.b.ins().fabs(a);
+        let scaled = self.b.ins().fmul(magnitude, inverse);
+        // Zero when the magnitude is below 2^64.
+        let high = self.b.ins().fcvt_to_uint_sat(types::I64, scaled);
+        let whole = self.b.ins().fcvt_from_uint(types::F64, high);
+        let taken = self.b.ins().fmul(whole, two_64);
+        let rest = self.b.ins().fsub(magnitude, taken);
+        let low = self.b.ins().fcvt_to_uint_sat(types::I64, rest);
+        let value = self.b.ins().iconcat(low, high);
+
+        let zero = self.f64_const(0.0);
+        let negative = self.b.ins().fcmp(FloatCC::LessThan, a, zero);
+        if signed {
+            let limit = self.f64_power_of_two(127);
+            let past = self
+                .b
+                .ins()
+                .fcmp(FloatCC::GreaterThanOrEqual, magnitude, limit);
+            let negated = self.b.ins().ineg(value);
+            let value = self.b.ins().select(negative, negated, value);
+            let min = self.constant(types::I128, 1 << 127);
+            let max = self.constant(types::I128, u128::MAX >> 1);
+            let end = self.b.ins().select(negative, min, max);
+            self.b.ins().select(past, end, value)
+        } else {
+            let limit = self.f64_power_of_two(128);
+            let past = self
+                .b
+                .ins()
+                .fcmp(FloatCC::GreaterThanOrEqual, magnitude, limit);
+            let max = self.constant(types::I128, u128::MAX);
+            let value = self.b.ins().select(past, max, value);
+            let none = self.constant(types::I128, 0);
+            self.b.ins().select(negative, none, value)
+        }
+    }
+
+    fn f64_const(&mut self, value: f64) -> Value {
+        self.b
+            .ins()
+            .f64const(ir::immediates::Ieee64::with_bits(value.to_bits()))
+    }
+
+    fn f64_power_of_two(&mut self, exponent: i32) -> Value {
+        self.f64_const(2f64.powi(exponent))
     }
 
     /// Widens an integer narrower than 32 bits, which the conversions do not take.
