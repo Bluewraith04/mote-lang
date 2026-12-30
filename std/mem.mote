@@ -829,6 +829,79 @@ pub(pkg) fn weak_release<C: ?Copyable>(var weak: Weak<C>) {
     }
 }
 
+/// A reference to an object held as a bare address, for code that keeps a
+/// pointer. It is not counted: `retain` adds a reference, and `release` or
+/// `take_retained` gives it up.
+pub struct Unmanaged<T> {
+    object: USize
+}
+
+extend<T> Unmanaged<T> {
+    /// Adds a reference to the object of `target`, held until `release`.
+    pub fn retain(target: T) -> Unmanaged<T> {
+        var held = target
+        let at = class_object<T>(var held)
+        // SAFETY: a class value refers to a live object.
+        unsafe {
+            object.retain(at)
+        }
+        Unmanaged<T> { object: at }
+    }
+
+    /// The reference that `to_raw` gave.
+    ///
+    /// # Safety
+    /// The pointer came from `to_raw` of an `Unmanaged<T>` whose reference is
+    /// still held.
+    pub unsafe fn from_raw(p: UnsafeMutableRawPointer) -> Unmanaged<T> {
+        Unmanaged<T> { object: p as USize }
+    }
+
+    /// The address of the object.
+    pub fn to_raw(self) -> UnsafeMutableRawPointer {
+        // SAFETY: a pointer is only made; using it is unsafe.
+        unsafe {
+            self.object as UnsafeMutableRawPointer
+        }
+    }
+
+    /// The object, with a reference of its own; the held one stays.
+    ///
+    /// # Safety
+    /// The reference is still held.
+    pub unsafe fn peek(self) -> T {
+        // SAFETY: the caller states a live object.
+        unsafe {
+            object.retain(self.object)
+            self.take_retained()
+        }
+    }
+
+    /// Gives up the held reference.
+    ///
+    /// # Safety
+    /// The reference is still held, and is not used again.
+    pub unsafe fn release(self) {
+        // SAFETY: the caller states the held reference, dropped here.
+        unsafe {
+            let _ = self.take_retained()
+        }
+    }
+
+    /// The object, which takes over the held reference.
+    ///
+    /// # Safety
+    /// The reference is still held, and is not used again.
+    pub unsafe fn take_retained(self) -> T {
+        var at = self.object
+        // SAFETY: a class value is one address, and the caller states that
+        // it owns a reference.
+        unsafe {
+            load<T>(place<USize>(var at) as UnsafeRawPointer)
+        }
+    }
+}
+
 /// The address of the object that a class or a buffer value refers to.
 fn object_address<T: ?Copyable>(value: T) -> USize {
     // The compiler writes this body.

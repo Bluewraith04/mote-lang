@@ -5,7 +5,7 @@ use mote_base::{Code, Span};
 
 use super::Checker;
 use crate::body::{Callee, ExprId, ExprKind, Literal};
-use crate::copy::{fits_weak, weak_target};
+use crate::copy::{fits_weak, refers_to_class, weak_target};
 use crate::ty::{DefKind, Ty, TyList};
 
 /// The methods `Weak` has of its own.
@@ -206,15 +206,21 @@ impl Checker<'_, '_> {
         let types = self.body.locals.iter().map(|l| (l.ty, l.span));
         let types = types.chain(self.body.exprs.iter().map(|e| (e.ty, e.span)));
         let found = types
-            .filter_map(|(ty, span)| Some((weak_target(self.map, ty)?, span)))
-            .find(|&(target, _)| !fits_weak(self.map, target));
-        if let Some((target, span)) = found {
+            .filter_map(|(ty, span)| {
+                let Ty::Adt(def, args) = ty else {
+                    return None;
+                };
+                let (name, code) = refers_to_class(self.map, def)?;
+                Some((name, code, *args.as_slice().first()?, span))
+            })
+            .find(|&(.., target, _)| !fits_weak(self.map, target));
+        if let Some((holder, code, target, span)) = found {
             let name = self.name_of_ty(target);
             self.report(
-                Code::E2091,
+                code,
                 span,
-                format!("`Weak<{name}>`, but `{name}` is not a class"),
-                "Only the object of a class can be referred to weakly.",
+                format!("`{holder}<{name}>`, but `{name}` is not a class"),
+                "It refers to the object of a class.",
                 "declare the type as a class",
             );
         }

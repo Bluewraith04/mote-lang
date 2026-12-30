@@ -338,15 +338,15 @@ impl TypeScope<'_, '_> {
     fn instance(&mut self, def: DefId, written: Vec<Ty>, name: Symbol, span: Span) -> Ty {
         match self.arguments_of(def, written, name, span) {
             Some(args) => {
-                if crate::copy::is_weak(self.map, def)
+                if let Some((name, code)) = crate::copy::refers_to_class(self.map, def)
                     && let Some(&target) = args.first()
                     && !crate::copy::fits_weak(self.map, target)
                 {
                     self.diags.push(crate::report::error(
-                        Code::E2091,
+                        code,
                         span,
-                        "`Weak<T>` needs a class type",
-                        "Only the object of a class can be referred to weakly.",
+                        format!("`{name}<T>` needs a class type"),
+                        "It refers to the object of a class.",
                         "declare the type as a class",
                     ));
                     return Ty::Error;

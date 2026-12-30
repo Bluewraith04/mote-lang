@@ -1,7 +1,7 @@
 //! Which types are copied by use and which are moved, and which run code when
 //! they are dropped.
 
-use mote_base::{FxHashSet, Symbol};
+use mote_base::{Code, FxHashSet, Symbol};
 use mote_db::{Cx, query};
 use mote_syntax::ast::{self, AstNode};
 
@@ -143,6 +143,15 @@ pub fn is_list(map: &DefMap, def: DefId) -> bool {
 /// Whether `def` is `Weak`, whose copies each hold a weak reference.
 pub fn is_weak(map: &DefMap, def: DefId) -> bool {
     map.std_item("mem", "Weak") == Some(def)
+}
+
+/// The name of `def` if its type argument is a class, and the code that
+/// says an argument is not one.
+pub fn refers_to_class(map: &DefMap, def: DefId) -> Option<(&'static str, Code)> {
+    if is_weak(map, def) {
+        return Some(("Weak", Code::E2091));
+    }
+    (map.std_item("mem", "Unmanaged") == Some(def)).then_some(("Unmanaged", Code::E3010))
 }
 
 /// The `C` of a `Weak<C>`.
