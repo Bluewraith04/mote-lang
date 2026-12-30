@@ -771,6 +771,11 @@ impl Lowerer<'_, '_> {
                     }
                     self.set_flag(local, &path, false);
                 }
+                // The value stays where it was read, as an element does.
+                None if self.temp_slot(from).is_none() && self.is_place(from) => {
+                    self.copy_bindings(&bound);
+                    return;
+                }
                 None => self.take(from),
             }
             let ty = typed.typed.expr(from).ty;
