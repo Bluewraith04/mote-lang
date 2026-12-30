@@ -1,0 +1,1228 @@
+//! Growable buffers of bytes.
+
+import pkg.clone.Clone
+import pkg.clone.Default
+import pkg.cmp.Eq
+import pkg.cmp.Ord
+import pkg.cmp.Ordering
+import pkg.cmp.TotalOrd
+import pkg.collections.TryReserveError
+import pkg.error.Error
+import pkg.fmt.Debug
+import pkg.fmt.Display
+import pkg.fmt.FmtError
+import pkg.fmt.Formatter
+import pkg.hash.Hash
+import pkg.hash.Hasher
+import pkg.list.List
+import pkg.list.MutSlice
+import pkg.list.Slice
+import pkg.mem.transmute
+import pkg.ops.Index
+import pkg.ops.IndexMut
+import pkg.pattern.Pattern
+import pkg.pattern.Searcher
+import pkg.range.RangeBounds
+import pkg.sys
+
+/// Why bytes could not be read or written.
+pub enum BytesError {
+    /// The bytes ended too soon.
+    UnexpectedEof,
+    /// A byte of a hexadecimal text that is no digit.
+    InvalidHex { index: Int, byte: UInt8 },
+    /// A hexadecimal text of an odd length.
+    InvalidHexLength,
+    VarintOverflow,
+    BufferTooSmall { needed: Int, available: Int },
+}
+
+fn parts_of(error: BytesError) -> (Int, Int, Int) {
+    match error {
+        BytesError.UnexpectedEof => (0, 0, 0),
+        BytesError.InvalidHex { index: index, byte: byte } => (1, index, byte as Int),
+        BytesError.InvalidHexLength => (2, 0, 0),
+        BytesError.VarintOverflow => (3, 0, 0),
+        BytesError.BufferTooSmall { needed: needed, available: available } => {
+            (4, needed, available)
+        }
+    }
+}
+
+extend BytesError: Eq {
+    fn eq(self, other: Self) -> Bool {
+        let (a, b, c) = parts_of(self)
+        let (x, y, z) = parts_of(other)
+        a == x && b == y && c == z
+    }
+}
+
+extend BytesError: Clone {
+    fn clone(self) -> Self {
+        self
+    }
+}
+
+extend BytesError: Display {
+    fn fmt(self, var f: Formatter) -> Result<Null, FmtError> {
+        match self {
+            BytesError.UnexpectedEof => f.write("unexpected end of bytes"),
+            BytesError.InvalidHex { index: index, byte: _ } => {
+                f.write("no hexadecimal digit at ")?
+                Display.fmt(index, var f)
+            }
+            BytesError.InvalidHexLength => f.write("odd number of hexadecimal digits"),
+            BytesError.VarintOverflow => f.write("variable length integer too large"),
+            BytesError.BufferTooSmall { needed: needed, available: _ } => {
+                f.write("the buffer is shorter than ")?
+                Display.fmt(needed, var f)
+            }
+        }
+    }
+}
+
+extend BytesError: Debug {
+    fn fmt(self, var f: Formatter) -> Result<Null, FmtError> {
+        match self {
+            BytesError.UnexpectedEof => f.write("UnexpectedEof"),
+            BytesError.InvalidHex { index: index, byte: byte } => {
+                f.write("InvalidHex { index: ")?
+                Display.fmt(index, var f)?
+                f.write(", byte: ")?
+                Display.fmt(byte, var f)?
+                f.write(" }")
+            }
+            BytesError.InvalidHexLength => f.write("InvalidHexLength"),
+            BytesError.VarintOverflow => f.write("VarintOverflow"),
+            BytesError.BufferTooSmall { needed: needed, available: available } => {
+                f.write("BufferTooSmall { needed: ")?
+                Display.fmt(needed, var f)?
+                f.write(", available: ")?
+                Display.fmt(available, var f)?
+                f.write(" }")
+            }
+        }
+    }
+}
+
+extend BytesError: Error {
+    fn code(self) -> String? {
+        "bytes.error"
+    }
+}
+
+/// An owned buffer of bytes, whose copies share it until one writes.
+pub struct Bytes {
+    list: List<UInt8>
+}
+
+/// The bytes of `bytes` read as a text, which only a search does.
+fn searched(bytes: Slice<UInt8>) -> StrSlice {
+    // SAFETY: a search for a text reads bytes and makes no character of them.
+    unsafe {
+        transmute<Slice<UInt8>, StrSlice>(bytes)
+    }
+}
+
+/// The value of a hexadecimal digit.
+fn hex_value(byte: UInt8) -> UInt8? {
+    if byte >= 48 && byte <= 57 {
+        Some(byte - 48)
+    } else if byte >= 65 && byte <= 70 {
+        Some(byte - 55)
+    } else if byte >= 97 && byte <= 102 {
+        Some(byte - 87)
+    } else {
+        null
+    }
+}
+
+extend Bytes {
+    pub fn new() -> Bytes {
+        Bytes { list: List.new() }
+    }
+
+    pub fn with_capacity(cap: Int) -> Bytes {
+        Bytes { list: List.with_capacity(cap) }
+    }
+
+    pub fn from_slice(s: Slice<UInt8>) -> Bytes {
+        Bytes { list: List.from_slice(s) }
+    }
+
+    /// The bytes of `list`, without a copy.
+    pub fn from_list(move list: List<UInt8>) -> Bytes {
+        Bytes { list: list }
+    }
+
+    /// The list of these bytes, without a copy.
+    pub fn into_list(move self) -> List<UInt8> {
+        self.list
+    }
+
+    /// `n` bytes of `byte`.
+    pub fn filled(n: Int, byte: UInt8) -> Bytes {
+        Bytes { list: List.filled(n, byte) }
+    }
+
+    pub fn len(self) -> Int {
+        self.list.len()
+    }
+
+    pub fn is_empty(self) -> Bool {
+        self.list.is_empty()
+    }
+
+    pub fn capacity(self) -> Int {
+        self.list.capacity()
+    }
+
+    pub fn as_slice(self) -> Slice<UInt8> {
+        self.list.as_slice()
+    }
+
+    pub fn as_mut_slice(var self) -> MutSlice<UInt8> {
+        self.list.as_mut_slice()
+    }
+
+    pub fn get(self, i: Int) -> UInt8? {
+        self.list.get(i)
+    }
+
+    pub fn push(var self, b: UInt8) {
+        self.list.push(b)
+    }
+
+    pub fn pop(var self) -> UInt8? {
+        self.list.pop()
+    }
+
+    pub fn extend_from_slice(var self, s: Slice<UInt8>) {
+        self.list.extend_from_slice(s)
+    }
+
+    pub fn truncate(var self, new_len: Int) {
+        self.list.truncate(new_len)
+    }
+
+    pub fn clear(var self) {
+        self.list.clear()
+    }
+
+    pub fn reserve(var self, additional: Int) {
+        self.list.reserve(additional)
+    }
+
+    pub fn try_reserve(var self, additional: Int) -> Result<Null, TryReserveError> {
+        self.list.try_reserve(additional)
+    }
+
+    pub fn shrink_to_fit(var self) {
+        self.list.shrink_to_fit()
+    }
+
+    pub fn insert(var self, i: Int, b: UInt8) {
+        self.list.insert(i, b)
+    }
+
+    pub fn remove(var self, i: Int) -> UInt8 {
+        self.list.remove(i)
+    }
+
+    pub fn split_off(var self, at: Int) -> Bytes {
+        Bytes { list: self.list.split_off(at) }
+    }
+
+    pub fn resize(var self, new_len: Int, value: UInt8) {
+        self.list.resize(new_len, value)
+    }
+
+    /// Copies the bytes in `src` to `dest`, which may overlap them.
+    pub fn copy_within<R: RangeBounds<Int>>(var self, src: R, dest: Int) {
+        let (start, end) = self.list.resolve(src)
+        let count = end - start
+        if dest < 0 || dest > self.len() - count {
+            sys.contract_violated()
+        }
+        if dest <= start {
+            var i = 0
+            while i < count {
+                self.list[dest + i] = self.list[start + i]
+                i += 1
+            }
+        } else {
+            var i = count
+            while i > 0 {
+                i -= 1
+                self.list[dest + i] = self.list[start + i]
+            }
+        }
+    }
+
+    pub fn fill(var self, value: UInt8) {
+        self.list.fill(value)
+    }
+
+    pub fn swap(var self, i: Int, j: Int) {
+        self.list.swap(i, j)
+    }
+
+    pub fn reverse(var self) {
+        self.list.reverse()
+    }
+
+    pub fn sort(var self) {
+        self.list.sort()
+    }
+
+    /// The text of these bytes, with U+FFFD for what is not UTF-8.
+    pub fn to_string_lossy(self) -> String {
+        String.from_utf8_lossy(self.as_slice())
+    }
+
+    /// Where `needle` first stands.
+    pub fn find(self, needle: Slice<UInt8>) -> Int? {
+        var searcher = searched(needle).into_searcher(searched(self.as_slice()))
+        match searcher.next_match() {
+            Some((start, _)) => Some(start),
+            null => null,
+        }
+    }
+
+    pub fn starts_with(self, prefix: Slice<UInt8>) -> Bool {
+        let length = prefix.len()
+        length <= self.len() && self.as_slice()[..length] == prefix
+    }
+
+    pub fn ends_with(self, suffix: Slice<UInt8>) -> Bool {
+        let length = suffix.len()
+        length <= self.len() && self.as_slice()[self.len() - length..] == suffix
+    }
+
+    /// Two hexadecimal digits for each byte.
+    pub fn to_hex(self) -> String {
+        var out = String.with_capacity(self.len() * 2)
+        let digits = "0123456789abcdef".as_bytes()
+        var at = 0
+        while at < self.len() {
+            let byte = self.list[at]
+            out.push(digits[(byte >> 4) as Int] as Char)
+            out.push(digits[(byte & 15) as Int] as Char)
+            at += 1
+        }
+        out
+    }
+
+    /// The bytes that pairs of hexadecimal digits write.
+    pub fn from_hex(s: StrSlice) -> Result<Bytes, BytesError> {
+        let text = s.as_bytes()
+        if text.len() % 2 != 0 {
+            return Err(BytesError.InvalidHexLength)
+        }
+        var out = Bytes.with_capacity(text.len() / 2)
+        var at = 0
+        var high: UInt8 = 0
+        while at < text.len() {
+            match hex_value(text[at]) {
+                Some(value) => {
+                    if at % 2 == 0 {
+                        high = value
+                    } else {
+                        out.push((high << 4) | value)
+                    }
+                }
+                null => return Err(BytesError.InvalidHex { index: at, byte: text[at] }),
+            }
+            at += 1
+        }
+        Ok(out)
+    }
+
+    /// Whether `width` bytes stand at `offset`.
+    fn holds(self, offset: Int, width: Int) -> Bool {
+        offset >= 0 && offset <= self.len() - width
+    }
+
+    fn require(self, offset: Int, width: Int) {
+        if !self.holds(offset, width) {
+            sys.contract_violated()
+        }
+    }
+
+    /// The number of `width` bytes at `offset`, at most 8 of them.
+    fn load(self, offset: Int, width: Int, big: Bool) -> UInt64 {
+        self.require(offset, width)
+        var value: UInt64 = 0
+        var i = 0
+        while i < width {
+            let at = if big { offset + i } else { offset + width - 1 - i }
+            value = (value << 8) | (self.list[at] as UInt64)
+            i += 1
+        }
+        value
+    }
+
+    fn save(var self, offset: Int, width: Int, big: Bool, value: UInt64) {
+        self.require(offset, width)
+        var rest = value
+        var i = 0
+        while i < width {
+            let at = if big { offset + width - 1 - i } else { offset + i }
+            self.list[at] = rest as UInt8
+            rest = rest >> 8
+            i += 1
+        }
+    }
+
+    fn load_wide(self, offset: Int, big: Bool) -> UInt128 {
+        self.require(offset, 16)
+        var value: UInt128 = 0
+        var i = 0
+        while i < 16 {
+            let at = if big { offset + i } else { offset + 15 - i }
+            value = (value << 8) | (self.list[at] as UInt128)
+            i += 1
+        }
+        value
+    }
+
+    fn save_wide(var self, offset: Int, big: Bool, value: UInt128) {
+        self.require(offset, 16)
+        var rest = value
+        var i = 0
+        while i < 16 {
+            let at = if big { offset + 15 - i } else { offset + i }
+            self.list[at] = rest as UInt8
+            rest = rest >> 8
+            i += 1
+        }
+    }
+}
+
+extend Bytes {
+    pub fn read_u16_le(self, offset: Int) -> UInt16 {
+        self.load(offset, 2, false) as UInt16
+    }
+
+    pub fn try_read_u16_le(self, offset: Int) -> UInt16? {
+        if !self.holds(offset, 2) {
+            return null
+        }
+        Some(self.read_u16_le(offset))
+    }
+
+    pub fn write_u16_le(var self, offset: Int, v: UInt16) {
+        self.save(offset, 2, false, v as UInt64)
+    }
+
+    pub fn try_write_u16_le(var self, offset: Int, v: UInt16) -> Result<Null, BytesError> {
+        if !self.holds(offset, 2) {
+            return Err(BytesError.BufferTooSmall { needed: offset + 2, available: self.len() })
+        }
+        self.write_u16_le(offset, v)
+        Ok(null)
+    }
+
+    pub fn push_u16_le(var self, v: UInt16) {
+        let at = self.len()
+        self.resize(at + 2, 0)
+        self.write_u16_le(at, v)
+    }
+}
+
+extend Bytes {
+    pub fn read_u16_be(self, offset: Int) -> UInt16 {
+        self.load(offset, 2, true) as UInt16
+    }
+
+    pub fn try_read_u16_be(self, offset: Int) -> UInt16? {
+        if !self.holds(offset, 2) {
+            return null
+        }
+        Some(self.read_u16_be(offset))
+    }
+
+    pub fn write_u16_be(var self, offset: Int, v: UInt16) {
+        self.save(offset, 2, true, v as UInt64)
+    }
+
+    pub fn try_write_u16_be(var self, offset: Int, v: UInt16) -> Result<Null, BytesError> {
+        if !self.holds(offset, 2) {
+            return Err(BytesError.BufferTooSmall { needed: offset + 2, available: self.len() })
+        }
+        self.write_u16_be(offset, v)
+        Ok(null)
+    }
+
+    pub fn push_u16_be(var self, v: UInt16) {
+        let at = self.len()
+        self.resize(at + 2, 0)
+        self.write_u16_be(at, v)
+    }
+}
+
+extend Bytes {
+    pub fn read_u32_le(self, offset: Int) -> UInt32 {
+        self.load(offset, 4, false) as UInt32
+    }
+
+    pub fn try_read_u32_le(self, offset: Int) -> UInt32? {
+        if !self.holds(offset, 4) {
+            return null
+        }
+        Some(self.read_u32_le(offset))
+    }
+
+    pub fn write_u32_le(var self, offset: Int, v: UInt32) {
+        self.save(offset, 4, false, v as UInt64)
+    }
+
+    pub fn try_write_u32_le(var self, offset: Int, v: UInt32) -> Result<Null, BytesError> {
+        if !self.holds(offset, 4) {
+            return Err(BytesError.BufferTooSmall { needed: offset + 4, available: self.len() })
+        }
+        self.write_u32_le(offset, v)
+        Ok(null)
+    }
+
+    pub fn push_u32_le(var self, v: UInt32) {
+        let at = self.len()
+        self.resize(at + 4, 0)
+        self.write_u32_le(at, v)
+    }
+}
+
+extend Bytes {
+    pub fn read_u32_be(self, offset: Int) -> UInt32 {
+        self.load(offset, 4, true) as UInt32
+    }
+
+    pub fn try_read_u32_be(self, offset: Int) -> UInt32? {
+        if !self.holds(offset, 4) {
+            return null
+        }
+        Some(self.read_u32_be(offset))
+    }
+
+    pub fn write_u32_be(var self, offset: Int, v: UInt32) {
+        self.save(offset, 4, true, v as UInt64)
+    }
+
+    pub fn try_write_u32_be(var self, offset: Int, v: UInt32) -> Result<Null, BytesError> {
+        if !self.holds(offset, 4) {
+            return Err(BytesError.BufferTooSmall { needed: offset + 4, available: self.len() })
+        }
+        self.write_u32_be(offset, v)
+        Ok(null)
+    }
+
+    pub fn push_u32_be(var self, v: UInt32) {
+        let at = self.len()
+        self.resize(at + 4, 0)
+        self.write_u32_be(at, v)
+    }
+}
+
+extend Bytes {
+    pub fn read_u64_le(self, offset: Int) -> UInt64 {
+        self.load(offset, 8, false)
+    }
+
+    pub fn try_read_u64_le(self, offset: Int) -> UInt64? {
+        if !self.holds(offset, 8) {
+            return null
+        }
+        Some(self.read_u64_le(offset))
+    }
+
+    pub fn write_u64_le(var self, offset: Int, v: UInt64) {
+        self.save(offset, 8, false, v)
+    }
+
+    pub fn try_write_u64_le(var self, offset: Int, v: UInt64) -> Result<Null, BytesError> {
+        if !self.holds(offset, 8) {
+            return Err(BytesError.BufferTooSmall { needed: offset + 8, available: self.len() })
+        }
+        self.write_u64_le(offset, v)
+        Ok(null)
+    }
+
+    pub fn push_u64_le(var self, v: UInt64) {
+        let at = self.len()
+        self.resize(at + 8, 0)
+        self.write_u64_le(at, v)
+    }
+}
+
+extend Bytes {
+    pub fn read_u64_be(self, offset: Int) -> UInt64 {
+        self.load(offset, 8, true)
+    }
+
+    pub fn try_read_u64_be(self, offset: Int) -> UInt64? {
+        if !self.holds(offset, 8) {
+            return null
+        }
+        Some(self.read_u64_be(offset))
+    }
+
+    pub fn write_u64_be(var self, offset: Int, v: UInt64) {
+        self.save(offset, 8, true, v)
+    }
+
+    pub fn try_write_u64_be(var self, offset: Int, v: UInt64) -> Result<Null, BytesError> {
+        if !self.holds(offset, 8) {
+            return Err(BytesError.BufferTooSmall { needed: offset + 8, available: self.len() })
+        }
+        self.write_u64_be(offset, v)
+        Ok(null)
+    }
+
+    pub fn push_u64_be(var self, v: UInt64) {
+        let at = self.len()
+        self.resize(at + 8, 0)
+        self.write_u64_be(at, v)
+    }
+}
+
+extend Bytes {
+    pub fn read_u128_le(self, offset: Int) -> UInt128 {
+        self.load_wide(offset, false)
+    }
+
+    pub fn try_read_u128_le(self, offset: Int) -> UInt128? {
+        if !self.holds(offset, 16) {
+            return null
+        }
+        Some(self.read_u128_le(offset))
+    }
+
+    pub fn write_u128_le(var self, offset: Int, v: UInt128) {
+        self.save_wide(offset, false, v)
+    }
+
+    pub fn try_write_u128_le(var self, offset: Int, v: UInt128) -> Result<Null, BytesError> {
+        if !self.holds(offset, 16) {
+            return Err(BytesError.BufferTooSmall { needed: offset + 16, available: self.len() })
+        }
+        self.write_u128_le(offset, v)
+        Ok(null)
+    }
+
+    pub fn push_u128_le(var self, v: UInt128) {
+        let at = self.len()
+        self.resize(at + 16, 0)
+        self.write_u128_le(at, v)
+    }
+}
+
+extend Bytes {
+    pub fn read_u128_be(self, offset: Int) -> UInt128 {
+        self.load_wide(offset, true)
+    }
+
+    pub fn try_read_u128_be(self, offset: Int) -> UInt128? {
+        if !self.holds(offset, 16) {
+            return null
+        }
+        Some(self.read_u128_be(offset))
+    }
+
+    pub fn write_u128_be(var self, offset: Int, v: UInt128) {
+        self.save_wide(offset, true, v)
+    }
+
+    pub fn try_write_u128_be(var self, offset: Int, v: UInt128) -> Result<Null, BytesError> {
+        if !self.holds(offset, 16) {
+            return Err(BytesError.BufferTooSmall { needed: offset + 16, available: self.len() })
+        }
+        self.write_u128_be(offset, v)
+        Ok(null)
+    }
+
+    pub fn push_u128_be(var self, v: UInt128) {
+        let at = self.len()
+        self.resize(at + 16, 0)
+        self.write_u128_be(at, v)
+    }
+}
+
+extend Bytes {
+    pub fn read_i16_le(self, offset: Int) -> Int16 {
+        self.load(offset, 2, false) as Int16
+    }
+
+    pub fn try_read_i16_le(self, offset: Int) -> Int16? {
+        if !self.holds(offset, 2) {
+            return null
+        }
+        Some(self.read_i16_le(offset))
+    }
+
+    pub fn write_i16_le(var self, offset: Int, v: Int16) {
+        self.save(offset, 2, false, v as UInt64)
+    }
+
+    pub fn try_write_i16_le(var self, offset: Int, v: Int16) -> Result<Null, BytesError> {
+        if !self.holds(offset, 2) {
+            return Err(BytesError.BufferTooSmall { needed: offset + 2, available: self.len() })
+        }
+        self.write_i16_le(offset, v)
+        Ok(null)
+    }
+
+    pub fn push_i16_le(var self, v: Int16) {
+        let at = self.len()
+        self.resize(at + 2, 0)
+        self.write_i16_le(at, v)
+    }
+}
+
+extend Bytes {
+    pub fn read_i16_be(self, offset: Int) -> Int16 {
+        self.load(offset, 2, true) as Int16
+    }
+
+    pub fn try_read_i16_be(self, offset: Int) -> Int16? {
+        if !self.holds(offset, 2) {
+            return null
+        }
+        Some(self.read_i16_be(offset))
+    }
+
+    pub fn write_i16_be(var self, offset: Int, v: Int16) {
+        self.save(offset, 2, true, v as UInt64)
+    }
+
+    pub fn try_write_i16_be(var self, offset: Int, v: Int16) -> Result<Null, BytesError> {
+        if !self.holds(offset, 2) {
+            return Err(BytesError.BufferTooSmall { needed: offset + 2, available: self.len() })
+        }
+        self.write_i16_be(offset, v)
+        Ok(null)
+    }
+
+    pub fn push_i16_be(var self, v: Int16) {
+        let at = self.len()
+        self.resize(at + 2, 0)
+        self.write_i16_be(at, v)
+    }
+}
+
+extend Bytes {
+    pub fn read_i32_le(self, offset: Int) -> Int32 {
+        self.load(offset, 4, false) as Int32
+    }
+
+    pub fn try_read_i32_le(self, offset: Int) -> Int32? {
+        if !self.holds(offset, 4) {
+            return null
+        }
+        Some(self.read_i32_le(offset))
+    }
+
+    pub fn write_i32_le(var self, offset: Int, v: Int32) {
+        self.save(offset, 4, false, v as UInt64)
+    }
+
+    pub fn try_write_i32_le(var self, offset: Int, v: Int32) -> Result<Null, BytesError> {
+        if !self.holds(offset, 4) {
+            return Err(BytesError.BufferTooSmall { needed: offset + 4, available: self.len() })
+        }
+        self.write_i32_le(offset, v)
+        Ok(null)
+    }
+
+    pub fn push_i32_le(var self, v: Int32) {
+        let at = self.len()
+        self.resize(at + 4, 0)
+        self.write_i32_le(at, v)
+    }
+}
+
+extend Bytes {
+    pub fn read_i32_be(self, offset: Int) -> Int32 {
+        self.load(offset, 4, true) as Int32
+    }
+
+    pub fn try_read_i32_be(self, offset: Int) -> Int32? {
+        if !self.holds(offset, 4) {
+            return null
+        }
+        Some(self.read_i32_be(offset))
+    }
+
+    pub fn write_i32_be(var self, offset: Int, v: Int32) {
+        self.save(offset, 4, true, v as UInt64)
+    }
+
+    pub fn try_write_i32_be(var self, offset: Int, v: Int32) -> Result<Null, BytesError> {
+        if !self.holds(offset, 4) {
+            return Err(BytesError.BufferTooSmall { needed: offset + 4, available: self.len() })
+        }
+        self.write_i32_be(offset, v)
+        Ok(null)
+    }
+
+    pub fn push_i32_be(var self, v: Int32) {
+        let at = self.len()
+        self.resize(at + 4, 0)
+        self.write_i32_be(at, v)
+    }
+}
+
+extend Bytes {
+    pub fn read_i64_le(self, offset: Int) -> Int {
+        self.load(offset, 8, false) as Int
+    }
+
+    pub fn try_read_i64_le(self, offset: Int) -> Int? {
+        if !self.holds(offset, 8) {
+            return null
+        }
+        Some(self.read_i64_le(offset))
+    }
+
+    pub fn write_i64_le(var self, offset: Int, v: Int) {
+        self.save(offset, 8, false, v as UInt64)
+    }
+
+    pub fn try_write_i64_le(var self, offset: Int, v: Int) -> Result<Null, BytesError> {
+        if !self.holds(offset, 8) {
+            return Err(BytesError.BufferTooSmall { needed: offset + 8, available: self.len() })
+        }
+        self.write_i64_le(offset, v)
+        Ok(null)
+    }
+
+    pub fn push_i64_le(var self, v: Int) {
+        let at = self.len()
+        self.resize(at + 8, 0)
+        self.write_i64_le(at, v)
+    }
+}
+
+extend Bytes {
+    pub fn read_i64_be(self, offset: Int) -> Int {
+        self.load(offset, 8, true) as Int
+    }
+
+    pub fn try_read_i64_be(self, offset: Int) -> Int? {
+        if !self.holds(offset, 8) {
+            return null
+        }
+        Some(self.read_i64_be(offset))
+    }
+
+    pub fn write_i64_be(var self, offset: Int, v: Int) {
+        self.save(offset, 8, true, v as UInt64)
+    }
+
+    pub fn try_write_i64_be(var self, offset: Int, v: Int) -> Result<Null, BytesError> {
+        if !self.holds(offset, 8) {
+            return Err(BytesError.BufferTooSmall { needed: offset + 8, available: self.len() })
+        }
+        self.write_i64_be(offset, v)
+        Ok(null)
+    }
+
+    pub fn push_i64_be(var self, v: Int) {
+        let at = self.len()
+        self.resize(at + 8, 0)
+        self.write_i64_be(at, v)
+    }
+}
+
+extend Bytes {
+    pub fn read_i128_le(self, offset: Int) -> Int128 {
+        self.load_wide(offset, false) as Int128
+    }
+
+    pub fn try_read_i128_le(self, offset: Int) -> Int128? {
+        if !self.holds(offset, 16) {
+            return null
+        }
+        Some(self.read_i128_le(offset))
+    }
+
+    pub fn write_i128_le(var self, offset: Int, v: Int128) {
+        self.save_wide(offset, false, v as UInt128)
+    }
+
+    pub fn try_write_i128_le(var self, offset: Int, v: Int128) -> Result<Null, BytesError> {
+        if !self.holds(offset, 16) {
+            return Err(BytesError.BufferTooSmall { needed: offset + 16, available: self.len() })
+        }
+        self.write_i128_le(offset, v)
+        Ok(null)
+    }
+
+    pub fn push_i128_le(var self, v: Int128) {
+        let at = self.len()
+        self.resize(at + 16, 0)
+        self.write_i128_le(at, v)
+    }
+}
+
+extend Bytes {
+    pub fn read_i128_be(self, offset: Int) -> Int128 {
+        self.load_wide(offset, true) as Int128
+    }
+
+    pub fn try_read_i128_be(self, offset: Int) -> Int128? {
+        if !self.holds(offset, 16) {
+            return null
+        }
+        Some(self.read_i128_be(offset))
+    }
+
+    pub fn write_i128_be(var self, offset: Int, v: Int128) {
+        self.save_wide(offset, true, v as UInt128)
+    }
+
+    pub fn try_write_i128_be(var self, offset: Int, v: Int128) -> Result<Null, BytesError> {
+        if !self.holds(offset, 16) {
+            return Err(BytesError.BufferTooSmall { needed: offset + 16, available: self.len() })
+        }
+        self.write_i128_be(offset, v)
+        Ok(null)
+    }
+
+    pub fn push_i128_be(var self, v: Int128) {
+        let at = self.len()
+        self.resize(at + 16, 0)
+        self.write_i128_be(at, v)
+    }
+}
+
+extend Bytes {
+    pub fn read_f32_le(self, offset: Int) -> Float32 {
+        // SAFETY: every pattern of 32 bits is a float.
+        unsafe {
+            transmute<UInt32, Float32>(self.load(offset, 4, false) as UInt32)
+        }
+    }
+
+    pub fn try_read_f32_le(self, offset: Int) -> Float32? {
+        if !self.holds(offset, 4) {
+            return null
+        }
+        Some(self.read_f32_le(offset))
+    }
+
+    pub fn write_f32_le(var self, offset: Int, v: Float32) {
+        // SAFETY: a float is 32 bits.
+        let bits = unsafe {
+            transmute<Float32, UInt32>(v)
+        }
+        self.save(offset, 4, false, bits as UInt64)
+    }
+
+    pub fn try_write_f32_le(var self, offset: Int, v: Float32) -> Result<Null, BytesError> {
+        if !self.holds(offset, 4) {
+            return Err(BytesError.BufferTooSmall { needed: offset + 4, available: self.len() })
+        }
+        self.write_f32_le(offset, v)
+        Ok(null)
+    }
+
+    pub fn push_f32_le(var self, v: Float32) {
+        let at = self.len()
+        self.resize(at + 4, 0)
+        self.write_f32_le(at, v)
+    }
+}
+
+extend Bytes {
+    pub fn read_f32_be(self, offset: Int) -> Float32 {
+        // SAFETY: every pattern of 32 bits is a float.
+        unsafe {
+            transmute<UInt32, Float32>(self.load(offset, 4, true) as UInt32)
+        }
+    }
+
+    pub fn try_read_f32_be(self, offset: Int) -> Float32? {
+        if !self.holds(offset, 4) {
+            return null
+        }
+        Some(self.read_f32_be(offset))
+    }
+
+    pub fn write_f32_be(var self, offset: Int, v: Float32) {
+        // SAFETY: a float is 32 bits.
+        let bits = unsafe {
+            transmute<Float32, UInt32>(v)
+        }
+        self.save(offset, 4, true, bits as UInt64)
+    }
+
+    pub fn try_write_f32_be(var self, offset: Int, v: Float32) -> Result<Null, BytesError> {
+        if !self.holds(offset, 4) {
+            return Err(BytesError.BufferTooSmall { needed: offset + 4, available: self.len() })
+        }
+        self.write_f32_be(offset, v)
+        Ok(null)
+    }
+
+    pub fn push_f32_be(var self, v: Float32) {
+        let at = self.len()
+        self.resize(at + 4, 0)
+        self.write_f32_be(at, v)
+    }
+}
+
+extend Bytes {
+    pub fn read_f64_le(self, offset: Int) -> Float64 {
+        // SAFETY: every pattern of 64 bits is a float.
+        unsafe {
+            transmute<UInt64, Float64>(self.load(offset, 8, false))
+        }
+    }
+
+    pub fn try_read_f64_le(self, offset: Int) -> Float64? {
+        if !self.holds(offset, 8) {
+            return null
+        }
+        Some(self.read_f64_le(offset))
+    }
+
+    pub fn write_f64_le(var self, offset: Int, v: Float64) {
+        // SAFETY: a float is 64 bits.
+        let bits = unsafe {
+            transmute<Float64, UInt64>(v)
+        }
+        self.save(offset, 8, false, bits)
+    }
+
+    pub fn try_write_f64_le(var self, offset: Int, v: Float64) -> Result<Null, BytesError> {
+        if !self.holds(offset, 8) {
+            return Err(BytesError.BufferTooSmall { needed: offset + 8, available: self.len() })
+        }
+        self.write_f64_le(offset, v)
+        Ok(null)
+    }
+
+    pub fn push_f64_le(var self, v: Float64) {
+        let at = self.len()
+        self.resize(at + 8, 0)
+        self.write_f64_le(at, v)
+    }
+}
+
+extend Bytes {
+    pub fn read_f64_be(self, offset: Int) -> Float64 {
+        // SAFETY: every pattern of 64 bits is a float.
+        unsafe {
+            transmute<UInt64, Float64>(self.load(offset, 8, true))
+        }
+    }
+
+    pub fn try_read_f64_be(self, offset: Int) -> Float64? {
+        if !self.holds(offset, 8) {
+            return null
+        }
+        Some(self.read_f64_be(offset))
+    }
+
+    pub fn write_f64_be(var self, offset: Int, v: Float64) {
+        // SAFETY: a float is 64 bits.
+        let bits = unsafe {
+            transmute<Float64, UInt64>(v)
+        }
+        self.save(offset, 8, true, bits)
+    }
+
+    pub fn try_write_f64_be(var self, offset: Int, v: Float64) -> Result<Null, BytesError> {
+        if !self.holds(offset, 8) {
+            return Err(BytesError.BufferTooSmall { needed: offset + 8, available: self.len() })
+        }
+        self.write_f64_be(offset, v)
+        Ok(null)
+    }
+
+    pub fn push_f64_be(var self, v: Float64) {
+        let at = self.len()
+        self.resize(at + 8, 0)
+        self.write_f64_be(at, v)
+    }
+}
+
+extend Bytes {
+    pub fn read_u8_le(self, offset: Int) -> UInt8 {
+        self.load(offset, 1, false) as UInt8
+    }
+
+    pub fn try_read_u8_le(self, offset: Int) -> UInt8? {
+        if !self.holds(offset, 1) {
+            return null
+        }
+        Some(self.read_u8_le(offset))
+    }
+
+    pub fn write_u8_le(var self, offset: Int, v: UInt8) {
+        self.save(offset, 1, false, v as UInt64)
+    }
+
+    pub fn try_write_u8_le(var self, offset: Int, v: UInt8) -> Result<Null, BytesError> {
+        if !self.holds(offset, 1) {
+            return Err(BytesError.BufferTooSmall { needed: offset + 1, available: self.len() })
+        }
+        self.write_u8_le(offset, v)
+        Ok(null)
+    }
+
+    pub fn push_u8_le(var self, v: UInt8) {
+        let at = self.len()
+        self.resize(at + 1, 0)
+        self.write_u8_le(at, v)
+    }
+}
+
+extend Bytes {
+    pub fn read_u8_be(self, offset: Int) -> UInt8 {
+        self.load(offset, 1, true) as UInt8
+    }
+
+    pub fn try_read_u8_be(self, offset: Int) -> UInt8? {
+        if !self.holds(offset, 1) {
+            return null
+        }
+        Some(self.read_u8_be(offset))
+    }
+
+    pub fn write_u8_be(var self, offset: Int, v: UInt8) {
+        self.save(offset, 1, true, v as UInt64)
+    }
+
+    pub fn try_write_u8_be(var self, offset: Int, v: UInt8) -> Result<Null, BytesError> {
+        if !self.holds(offset, 1) {
+            return Err(BytesError.BufferTooSmall { needed: offset + 1, available: self.len() })
+        }
+        self.write_u8_be(offset, v)
+        Ok(null)
+    }
+
+    pub fn push_u8_be(var self, v: UInt8) {
+        let at = self.len()
+        self.resize(at + 1, 0)
+        self.write_u8_be(at, v)
+    }
+}
+
+extend Bytes {
+    pub fn read_i8_le(self, offset: Int) -> Int8 {
+        self.load(offset, 1, false) as Int8
+    }
+
+    pub fn try_read_i8_le(self, offset: Int) -> Int8? {
+        if !self.holds(offset, 1) {
+            return null
+        }
+        Some(self.read_i8_le(offset))
+    }
+
+    pub fn write_i8_le(var self, offset: Int, v: Int8) {
+        self.save(offset, 1, false, v as UInt64)
+    }
+
+    pub fn try_write_i8_le(var self, offset: Int, v: Int8) -> Result<Null, BytesError> {
+        if !self.holds(offset, 1) {
+            return Err(BytesError.BufferTooSmall { needed: offset + 1, available: self.len() })
+        }
+        self.write_i8_le(offset, v)
+        Ok(null)
+    }
+
+    pub fn push_i8_le(var self, v: Int8) {
+        let at = self.len()
+        self.resize(at + 1, 0)
+        self.write_i8_le(at, v)
+    }
+}
+
+extend Bytes {
+    pub fn read_i8_be(self, offset: Int) -> Int8 {
+        self.load(offset, 1, true) as Int8
+    }
+
+    pub fn try_read_i8_be(self, offset: Int) -> Int8? {
+        if !self.holds(offset, 1) {
+            return null
+        }
+        Some(self.read_i8_be(offset))
+    }
+
+    pub fn write_i8_be(var self, offset: Int, v: Int8) {
+        self.save(offset, 1, true, v as UInt64)
+    }
+
+    pub fn try_write_i8_be(var self, offset: Int, v: Int8) -> Result<Null, BytesError> {
+        if !self.holds(offset, 1) {
+            return Err(BytesError.BufferTooSmall { needed: offset + 1, available: self.len() })
+        }
+        self.write_i8_be(offset, v)
+        Ok(null)
+    }
+
+    pub fn push_i8_be(var self, v: Int8) {
+        let at = self.len()
+        self.resize(at + 1, 0)
+        self.write_i8_be(at, v)
+    }
+}
+
+extend Bytes: Index<Int> {
+    type Output = UInt8
+
+    fn index(self, i: Int) -> UInt8 {
+        self.list[i]
+    }
+}
+
+extend Bytes: IndexMut<Int> {
+    fn set(var self, i: Int, v: UInt8) {
+        self.list[i] = v
+    }
+}
+
+extend Bytes: Eq {
+    fn eq(self, other: Self) -> Bool {
+        self.list == other.list
+    }
+}
+
+extend Bytes: Ord {
+    fn compare(self, other: Self) -> Ordering? {
+        self.list.compare(other.list)
+    }
+}
+
+extend Bytes: TotalOrd {
+    fn cmp(self, other: Self) -> Ordering {
+        self.list.cmp(other.list)
+    }
+}
+
+extend Bytes: Hash {
+    fn hash<H: Hasher>(self, var h: H) {
+        self.list.hash(var h)
+    }
+}
+
+extend Bytes: Clone {
+    fn clone(self) -> Self {
+        self
+    }
+}
+
+extend Bytes: Default {
+    fn default() -> Self {
+        Bytes.new()
+    }
+}
+
+extend Bytes: Debug {
+    fn fmt(self, var f: Formatter) -> Result<Null, FmtError> {
+        Debug.fmt(self.list, var f)
+    }
+}

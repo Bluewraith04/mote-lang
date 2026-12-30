@@ -211,3 +211,18 @@ fn an_optimized_run_gives_the_results_of_a_debug_run() {
         assert_eq!(debug, size, "{name}");
     }
 }
+
+#[test]
+fn strings_grow_share_and_give_back_their_memory() {
+    passes("strings", "strings ok\n\"a\\tb\"\n");
+}
+
+#[test]
+fn text_is_searched_split_and_parsed() {
+    passes("text_search", "search ok\n");
+}
+
+#[test]
+fn bytes_are_edited_and_read_as_numbers() {
+    passes("bytes", "bytes ok\n");
+}

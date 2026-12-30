@@ -1,0 +1,125 @@
+//! Strings built, shared and changed at run time.
+
+import std.fmt.FmtError
+import std.fmt.Formatter
+import std.mem.alloc_stats
+import std.sys
+
+fn check(holds: Bool) {
+    if !holds {
+        sys.exit(1)
+    }
+}
+
+struct Named {
+    name: String
+    tags: List<String>
+}
+
+fn editing() {
+    var a = String.new()
+    check(a.is_empty() && a == "")
+    a.push('h')
+    a.push_str("llo")
+    a.insert(1, 'é')
+    check(a == "héllo" && a.len() == 6)
+    let kept = a
+    a.insert_str(0, "oh ")
+    check(a == "oh héllo" && kept == "héllo")
+    check(a.pop() == Some('o') && a.remove(4) == 'é' && a == "oh hll")
+    a.truncate(2)
+    check(a == "oh")
+    a.clear()
+    check(a.is_empty() && kept.len() == 6)
+
+    var b = "one two three".to_string()
+    b.retain(|c| c != ' ')
+    check(b == "onetwothree")
+    let tail = b.split_off(6)
+    check(b == "onetwo" && tail == "three")
+    b.replace_range(0..3, "1")
+    check(b == "1two")
+    var taken = 0
+    for c in b.drain(1..) {
+        taken += c as Int
+    }
+    check(taken == 't' as Int + 'w' as Int + 'o' as Int && b == "1")
+
+    var c = String.with_capacity(64)
+    check(c.capacity() >= 64)
+    c.reserve(100)
+    check(c.try_reserve(10).is_ok())
+    c.push_str("x")
+    c.shrink_to_fit()
+    check(c.capacity() == 1 && c == "x")
+    c.push('€')
+    c.push('🎈')
+    check(c.len() == 8 && c.pop() == Some('🎈') && c.pop() == Some('€'))
+}
+
+fn bytes() {
+    let good: [UInt8; 3] = [104, 0xC3, 0xA9]
+    check(String.from_utf8_slice(good[..]).is_ok())
+    let cut: [UInt8; 2] = [104, 0xC3]
+    match String.from_utf8_slice(cut[..]) {
+        Ok(_) => check(false),
+        Err(error) => check(error.valid_up_to == 1 && error.error_len.is_none()),
+    }
+    let bad: [UInt8; 3] = [97, 0xFF, 98]
+    check(String.from_utf8_lossy(bad[..]) == "a\u{FFFD}b")
+}
+
+fn traits() {
+    let a = "apple".to_string()
+    let b = a + " pie"
+    check(a == "apple" && b == "apple pie" && a < b)
+    check(a.clone() + "s" == "apples")
+    var words: List<String> = List.new()
+    words.push("b".to_string())
+    words.push(a)
+    words.sort()
+    check(words[0] == "apple" && words.contains("b"))
+    var all: List<Named> = List.new()
+    for i in 0..100 {
+        var name = "n".to_string()
+        name.push_str("ame")
+        var tags: List<String> = List.new()
+        tags.push(name)
+        tags.push(name + "!")
+        all.push(Named { name: name, tags: tags })
+    }
+    let copy = all
+    all.truncate(1)
+    check(copy.len() == 100 && copy[99].tags[1] == "name!")
+}
+
+struct Quoted {
+    text: String
+}
+
+extend Quoted: Display {
+    fn fmt(self, var f: Formatter) -> Result<Null, FmtError> {
+        Debug.fmt(self.text, var f)
+    }
+}
+
+fn built() -> String {
+    var out = "a".to_string()
+    out.push_str("bc")
+    out + "d"
+}
+
+const BUILT: String = built()
+
+fn main() {
+    let before = alloc_stats().live_blocks
+    editing()
+    bytes()
+    traits()
+    check(BUILT == "abcd" && BUILT + "e" == "abcde")
+    check(alloc_stats().live_blocks == before)
+    println("strings ok")
+    var debugged = "a".to_string()
+    debugged.push_str("\tb")
+    println(Quoted { text: debugged })
+}

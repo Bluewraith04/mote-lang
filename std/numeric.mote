@@ -1,0 +1,205 @@
+//! Numbers read from text.
+
+import pkg.clone.Clone
+import pkg.convert.FromStr
+import pkg.error.Error
+import pkg.fmt.Debug
+import pkg.fmt.Display
+import pkg.fmt.FmtError
+import pkg.fmt.Formatter
+
+/// What is wrong with a text read as an integer.
+pub enum ParseIntErrorKind { Empty, InvalidDigit, PosOverflow, NegOverflow }
+
+/// Why a text is no integer of a type.
+pub struct ParseIntError {
+    pub kind: ParseIntErrorKind
+}
+
+fn number_of(kind: ParseIntErrorKind) -> Int {
+    match kind {
+        ParseIntErrorKind.Empty => 0,
+        ParseIntErrorKind.InvalidDigit => 1,
+        ParseIntErrorKind.PosOverflow => 2,
+        ParseIntErrorKind.NegOverflow => 3,
+    }
+}
+
+extend ParseIntError: Eq {
+    fn eq(self, other: Self) -> Bool {
+        number_of(self.kind) == number_of(other.kind)
+    }
+}
+
+extend ParseIntError: Clone {
+    fn clone(self) -> Self {
+        self
+    }
+}
+
+extend ParseIntError: Display {
+    fn fmt(self, var f: Formatter) -> Result<Null, FmtError> {
+        match self.kind {
+            ParseIntErrorKind.Empty => f.write("no digits"),
+            ParseIntErrorKind.InvalidDigit => f.write("invalid digit"),
+            ParseIntErrorKind.PosOverflow => f.write("too large for the type"),
+            ParseIntErrorKind.NegOverflow => f.write("too small for the type"),
+        }
+    }
+}
+
+extend ParseIntError: Debug {
+    fn fmt(self, var f: Formatter) -> Result<Null, FmtError> {
+        match self.kind {
+            ParseIntErrorKind.Empty => f.write("Empty"),
+            ParseIntErrorKind.InvalidDigit => f.write("InvalidDigit"),
+            ParseIntErrorKind.PosOverflow => f.write("PosOverflow"),
+            ParseIntErrorKind.NegOverflow => f.write("NegOverflow"),
+        }
+    }
+}
+
+extend ParseIntError: Error {
+    fn code(self) -> String? {
+        "numeric.parse_int"
+    }
+}
+
+fn failed<T>(kind: ParseIntErrorKind) -> Result<T, ParseIntError> {
+    Err(ParseIntError { kind: kind })
+}
+
+/// The sign and the size of a number written in decimal, which is at most `most`
+/// above zero and `least` below it.
+fn parts(s: StrSlice, most: UInt64, least: UInt64) -> Result<(Bool, UInt64), ParseIntError> {
+    let bytes = s.as_bytes()
+    var at = 0
+    var negative = false
+    if bytes.len() > 0 && (bytes[0] == 43 || bytes[0] == 45) {
+        negative = bytes[0] == 45
+        at = 1
+    }
+    if at >= bytes.len() {
+        return failed(ParseIntErrorKind.Empty)
+    }
+    if negative && least == 0 {
+        return failed(ParseIntErrorKind.InvalidDigit)
+    }
+    let limit = if negative { least } else { most }
+    var size: UInt64 = 0
+    while at < bytes.len() {
+        let byte = bytes[at]
+        if byte < 48 || byte > 57 {
+            return failed(ParseIntErrorKind.InvalidDigit)
+        }
+        let digit = (byte - 48) as UInt64
+        if digit > limit || size > (limit - digit) / 10 {
+            let kind = if negative {
+                ParseIntErrorKind.NegOverflow
+            } else {
+                ParseIntErrorKind.PosOverflow
+            }
+            return failed(kind)
+        }
+        size = size * 10 + digit
+        at += 1
+    }
+    Ok((negative, size))
+}
+
+/// A signed number whose largest value is `most`.
+fn signed(s: StrSlice, most: UInt64) -> Result<Int64, ParseIntError> {
+    let (negative, size) = parts(s, most, most + 1)?
+    if !negative {
+        return Ok(size as Int64)
+    }
+    if size == 0 {
+        return Ok(0)
+    }
+    Ok(-((size - 1) as Int64) - 1)
+}
+
+fn unsigned(s: StrSlice, most: UInt64) -> Result<UInt64, ParseIntError> {
+    let (_, size) = parts(s, most, 0)?
+    Ok(size)
+}
+
+extend Int8: FromStr {
+    type Error = ParseIntError
+
+    fn from_str(s: StrSlice) -> Result<Int8, ParseIntError> {
+        Ok(signed(s, Int8.MAX as UInt64)? as Int8)
+    }
+}
+
+extend Int16: FromStr {
+    type Error = ParseIntError
+
+    fn from_str(s: StrSlice) -> Result<Int16, ParseIntError> {
+        Ok(signed(s, Int16.MAX as UInt64)? as Int16)
+    }
+}
+
+extend Int32: FromStr {
+    type Error = ParseIntError
+
+    fn from_str(s: StrSlice) -> Result<Int32, ParseIntError> {
+        Ok(signed(s, Int32.MAX as UInt64)? as Int32)
+    }
+}
+
+extend Int: FromStr {
+    type Error = ParseIntError
+
+    fn from_str(s: StrSlice) -> Result<Int, ParseIntError> {
+        signed(s, Int.MAX as UInt64)
+    }
+}
+
+extend ISize: FromStr {
+    type Error = ParseIntError
+
+    fn from_str(s: StrSlice) -> Result<ISize, ParseIntError> {
+        Ok(signed(s, ISize.MAX as UInt64)? as ISize)
+    }
+}
+
+extend UInt8: FromStr {
+    type Error = ParseIntError
+
+    fn from_str(s: StrSlice) -> Result<UInt8, ParseIntError> {
+        Ok(unsigned(s, UInt8.MAX as UInt64)? as UInt8)
+    }
+}
+
+extend UInt16: FromStr {
+    type Error = ParseIntError
+
+    fn from_str(s: StrSlice) -> Result<UInt16, ParseIntError> {
+        Ok(unsigned(s, UInt16.MAX as UInt64)? as UInt16)
+    }
+}
+
+extend UInt32: FromStr {
+    type Error = ParseIntError
+
+    fn from_str(s: StrSlice) -> Result<UInt32, ParseIntError> {
+        Ok(unsigned(s, UInt32.MAX as UInt64)? as UInt32)
+    }
+}
+
+extend UInt64: FromStr {
+    type Error = ParseIntError
+
+    fn from_str(s: StrSlice) -> Result<UInt64, ParseIntError> {
+        unsigned(s, UInt64.MAX)
+    }
+}
+
+extend USize: FromStr {
+    type Error = ParseIntError
+
+    fn from_str(s: StrSlice) -> Result<USize, ParseIntError> {
+        Ok(unsigned(s, USize.MAX as UInt64)? as USize)
+    }
+}

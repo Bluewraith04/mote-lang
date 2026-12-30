@@ -69,7 +69,7 @@ fn list_destroy_of<T: ?Copyable>() -> USize {
     sys.contract_violated()
 }
 
-unsafe fn word_at(at: USize) -> USize {
+pub(pkg) unsafe fn word_at(at: USize) -> USize {
     // SAFETY: the caller states the word.
     unsafe {
         (at as UnsafePointer<USize>).read()
@@ -134,7 +134,7 @@ unsafe fn list_object<T: ?Copyable>(capacity: USize) -> USize {
 }
 
 /// Gives back the object of a list, dropping nothing.
-unsafe fn list_free<T: ?Copyable>(object: USize) {
+pub(pkg) unsafe fn list_free<T: ?Copyable>(object: USize) {
     // SAFETY: the caller states the object of a list of `T` that nothing uses.
     unsafe {
         let capacity = word_at(object + CAPACITY_AT)
@@ -643,7 +643,7 @@ extend<T: ?Copyable> List<T> {
     }
 
     /// The bounds of `range` in this list, which it must lie inside.
-    fn resolve<R: RangeBounds<Int>>(self, range: R) -> (Int, Int) {
+    pub(pkg) fn resolve<R: RangeBounds<Int>>(self, range: R) -> (Int, Int) {
         let length = self.len()
         let start = match range.start_bound() {
             Bound.Included(i) => i,
@@ -1808,5 +1808,21 @@ extend<T: ?Copyable + Clone> List<T>: Clone {
 extend<T> Slice<T>: Clone {
     fn clone(self) -> Self {
         self
+    }
+}
+
+/// Adds the bytes of `items` at the end of `list`, in one copy.
+pub(pkg) fn append_bytes(var list: List<UInt8>, items: Slice<UInt8>) {
+    let added = items.len()
+    if added == 0 {
+        return
+    }
+    let length = list.len()
+    // SAFETY: the room holds the new bytes, which are all written before the
+    // length counts them.
+    unsafe {
+        list.make_room(added)
+        list.slot(length).copy_from(items.as_ptr(), added)
+        list.set_len(length + added)
     }
 }

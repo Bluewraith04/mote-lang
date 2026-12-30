@@ -1,5 +1,6 @@
 //! The names every module sees.
 
+pub import pkg.bytes.Bytes
 pub import pkg.clone.Clone
 pub import pkg.clone.Default
 pub import pkg.cmp.Eq
@@ -7,6 +8,7 @@ pub import pkg.cmp.Ord
 pub import pkg.cmp.Ordering
 pub import pkg.cmp.TotalOrd
 pub import pkg.convert.From
+pub import pkg.convert.FromStr
 pub import pkg.error.Error
 pub import pkg.error.ErrorKind
 pub import pkg.fmt.Debug

@@ -459,9 +459,6 @@ pub fn broken(body: &CheckedBody) -> bool {
 /// An operation that only the interpreter has, mostly of `String`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum CompileOp {
-    StringNew,
-    StringPush,
-    StringPushStr,
     HasFeature,
     SameText,
 }
@@ -474,9 +471,6 @@ pub fn compile_op(map: &DefMap, def: DefId) -> Option<CompileOp> {
     }
     let module = map.module_path(data.module);
     Some(match (module.as_str(), data.name.as_str()) {
-        ("std.text", "new") => CompileOp::StringNew,
-        ("std.text", "push") => CompileOp::StringPush,
-        ("std.text", "push_str") => CompileOp::StringPushStr,
         ("std.target", "has") => CompileOp::HasFeature,
         ("std.text", "same_text") => CompileOp::SameText,
         _ => return None,

@@ -577,8 +577,7 @@ impl Machine<'_, '_> {
                 self.enter(next, args)?;
             }
             Target::Operation(op) => {
-                let pointer = u64::from(function.pointer_bits / 8);
-                let value = self.memory.operate(op, &args, pointer)?;
+                let value = self.memory.operate(op, &args)?;
                 self.give(function, inst, value);
             }
             Target::Value(value, ty) => {
@@ -1256,24 +1255,6 @@ fn cast(op: CastOp, value: u128, from: Type, to: Type, width: impl Fn(Type) -> u
 }
 
 impl Memory {
-    /// Adds text to the string at `target`, which gets a new string.
-    fn append(&mut self, target: Ptr, text: &str, pointer: u64) -> Result<(), Stop> {
-        let slot = &self.at(target, pointer)?.blob;
-        let held = *slot
-            .ptrs
-            .get(&target.offset)
-            .ok_or(Stop::Invalid("a string that was never made"))?;
-        let old = self
-            .read_string(held, None)
-            .ok_or(Stop::Invalid("a string that is not text"))?;
-        let mut new = String::from(&*old);
-        new.push_str(text);
-        let new = self.string(&Arc::from(new.as_str())).ok_or(Stop::Memory)?;
-        self.at_mut(target, pointer)?
-            .set_ptr(target.offset, pointer, new);
-        Ok(())
-    }
-
     /// The text a string slice shows.
     fn text_of(&mut self, value: &V) -> Result<Arc<str>, Stop> {
         let V::Agg(slice) = value else {
@@ -1288,29 +1269,8 @@ impl Memory {
             .ok_or(Stop::Invalid("bytes that are not text"))
     }
 
-    fn operate(&mut self, op: CompileOp, args: &[V], pointer: u64) -> Result<Option<V>, Stop> {
-        let target = |at: usize| match args.get(at) {
-            Some(V::Ptr(p)) => Ok(*p),
-            _ => Err(Stop::Invalid("a change of a value without storage")),
-        };
+    fn operate(&mut self, op: CompileOp, args: &[V]) -> Result<Option<V>, Stop> {
         Ok(match op {
-            CompileOp::StringNew => {
-                let empty = self.string(&Arc::from("")).ok_or(Stop::Memory)?;
-                Some(V::Ptr(empty))
-            }
-            CompileOp::StringPush => {
-                let V::Int(code) = args[1] else {
-                    return Err(Stop::Address);
-                };
-                let c = char::from_u32(code as u32).ok_or(Stop::Invalid("not a character"))?;
-                self.append(target(0)?, c.encode_utf8(&mut [0; 4]), pointer)?;
-                None
-            }
-            CompileOp::StringPushStr => {
-                let text = self.text_of(&args[1])?;
-                self.append(target(0)?, &text, pointer)?;
-                None
-            }
             CompileOp::SameText => {
                 let same = self.text_of(&args[0])? == self.text_of(&args[1])?;
                 Some(V::Int(u128::from(same)))

@@ -93,8 +93,17 @@ fn counted(map: &DefMap, def: DefId) -> Option<Counted> {
     })
 }
 
+/// The function of `std` named `name` that handles the references of a
+/// `String`.
+fn string_glue(map: &DefMap, name: &str) -> Option<Instance> {
+    Some((map.std_item("text", name)?, TyList::new(&[])))
+}
+
 /// The `drop` method that `ty` has of its own.
 fn drop_method(cx: &Cx<'_>, map: &DefMap, ty: Ty) -> Option<Instance> {
+    if ty == Ty::String {
+        return string_glue(map, "string_release");
+    }
     if let Ty::Adt(def, args) = ty
         && let Some(glue) = counted(map, def)
     {
@@ -136,6 +145,9 @@ pub(crate) fn drop_methods(
         return;
     }
     found.extend(drop_method(cx, map, ty));
+    if ty == Ty::String {
+        found.extend(string_glue(map, "string_retain"));
+    }
     if let Ty::Adt(def, args) = ty
         && let Some(glue) = counted(map, def)
     {
@@ -597,8 +609,10 @@ impl Lowerer<'_, '_> {
 
     fn call_drop(&mut self, address: Option<ValueId>, ty: Ty) {
         let found = if self.retaining {
-            // A copy of a box adds the reference that its drop releases.
+            // A copy of a counted value adds the reference that its drop
+            // releases.
             match ty {
+                Ty::String => string_glue(&self.map, "string_retain"),
                 Ty::Adt(def, args) => counted(&self.map, def).and_then(|g| Some((g.retain?, args))),
                 _ => None,
             }

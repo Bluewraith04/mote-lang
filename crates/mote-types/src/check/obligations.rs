@@ -165,6 +165,12 @@ impl Checker<'_, '_> {
                 if (!last || obligation.bare) && matches!(self_ty, Ty::Var(_)) {
                     return false;
                 }
+                // Nor does a bound on an associated type of an unknown type.
+                if let Ty::Proj(_, args) = self_ty
+                    && self.unknown_self(args)
+                {
+                    return false;
+                }
                 let proved = solver.prove(&mut self.table, goal);
                 let proved = proved.and_then(|_| solver.fix(&mut self.table, goal));
                 match proved {

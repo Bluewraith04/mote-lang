@@ -149,7 +149,9 @@ pub fn is_counted(map: &DefMap, def: DefId) -> bool {
 pub fn needs_drop(cx: &Cx<'_>, map: &DefMap, ty: Ty) -> bool {
     let skip = map.std_item("mem", "MaybeUninit");
     contains(cx, map, ty, skip, &mut FxHashSet::default(), &mut |ty| {
-        implements_drop(cx, map, ty) || matches!(ty, Ty::Adt(def, _) if is_counted(map, def))
+        ty == Ty::String
+            || implements_drop(cx, map, ty)
+            || matches!(ty, Ty::Adt(def, _) if is_counted(map, def))
     })
 }
 

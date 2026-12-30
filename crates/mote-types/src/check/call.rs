@@ -411,6 +411,15 @@ impl Checker<'_, '_> {
             }
             _ => (receiver, ty),
         };
+        // A `String` has the methods of its text that it has none of itself.
+        let (receiver, ty) = if self.table.resolve(ty) == Ty::String
+            && !self.member_names(Ty::String).contains(&name.as_str())
+            && self.member_names(Ty::StrSlice).contains(&name.as_str())
+        {
+            (self.view(receiver, Ty::StrSlice), Ty::StrSlice)
+        } else {
+            (receiver, ty)
+        };
         let Some(method) = self.find_method(ty, name, name_span, span) else {
             self.stray(args);
             return self.poison(span);

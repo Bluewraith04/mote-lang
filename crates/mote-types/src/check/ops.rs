@@ -289,7 +289,10 @@ impl Checker<'_, '_> {
                 && self.table.resolve(right_ty) == Ty::StrSlice;
             written = Operand::Checked(right);
         }
-        let by_trait = self.class(left_ty) == Class::Other || sliced_text;
+        // `std` says what a `String` and a text add to.
+        let of_string =
+            (compares || op == BinaryOp::Add) && self.table.resolve(left_ty) == Ty::String;
+        let by_trait = self.class(left_ty) == Class::Other || sliced_text || of_string;
         if by_trait
             && let Some((lang, method)) = Lang::of_operator(op)
             && let Some(call) = self.operator_call(lang, method, left, Some(written), span)
