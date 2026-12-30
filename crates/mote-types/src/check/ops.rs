@@ -266,21 +266,18 @@ impl Checker<'_, '_> {
             }
         }
         let left_ty = self.ty_of(left);
-        // A `StrSlice` compares by the traits `std` gives it, and a literal
-        // beside one is a `StrSlice`.
+        // A `StrSlice` compares by the traits `std` gives it, and a `String`
+        // beside one is read as a `StrSlice`.
         let (mut left, mut left_ty) = (left, left_ty);
         let mut sliced_text = false;
         if compares && matches!(self.table.resolve(left_ty), Ty::String | Ty::StrSlice) {
-            let right = self.operand(written, left_ty);
+            let mut right = self.operand(written, left_ty);
             let (of_left, of_right) = (self.ty_of(left), self.ty_of(right));
             let slices = [of_left, of_right].map(|t| self.table.resolve(t) == Ty::StrSlice);
-            let literal = |c: &Self, id| {
-                matches!(c.body.expr(id).kind, ExprKind::Literal(Literal::String(_)))
-            };
-            let mut right = right;
-            if slices[0] && !slices[1] && literal(self, right) {
+            let owned = [of_left, of_right].map(|t| self.table.resolve(t) == Ty::String);
+            if slices[0] && owned[1] {
                 right = self.view(right, Ty::StrSlice);
-            } else if slices[1] && !slices[0] && literal(self, left) {
+            } else if slices[1] && owned[0] {
                 left = self.view(left, Ty::StrSlice);
                 left_ty = Ty::StrSlice;
             }

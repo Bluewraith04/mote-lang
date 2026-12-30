@@ -73,6 +73,8 @@ fn traits() {
     let a = "apple".to_string()
     let b = a + " pie"
     check(a == "apple" && b == "apple pie" && a < b)
+    let view = b.as_str()
+    check(view == b && b == view && a != view && view > a)
     check(a.clone() + "s" == "apples")
     var words: List<String> = List.new()
     words.push("b".to_string())
