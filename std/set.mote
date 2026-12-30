@@ -15,6 +15,7 @@ import pkg.hash.Hasher
 import pkg.hash.wrapping_add
 import pkg.iter.IntoIter
 import pkg.iter.Iter
+import pkg.list.Ref
 import pkg.map.Map
 import pkg.map.MapKeys
 
@@ -98,12 +99,12 @@ extend<T: Eq + Hash, S: BuildHasher> Set<T, S> {
         }
     }
 
-    pub fn first(self) -> T? {
+    pub fn first(self) -> Ref<T>? {
         let (value, _) = self.map.first()?
         Some(value)
     }
 
-    pub fn last(self) -> T? {
+    pub fn last(self) -> Ref<T>? {
         let (value, _) = self.map.last()?
         Some(value)
     }
@@ -118,10 +119,17 @@ extend<T: Eq + Hash, S: BuildHasher> Set<T, S> {
     }
 
     /// Takes every value out, and walks them in order.
-    pub fn drain(var self) -> SetIter<T> {
+    pub fn drain(var self) -> SetDrain<T> {
         let keys = self.map.keys()
         self.clear()
-        SetIter { keys: keys }
+        SetDrain { keys: keys }
+    }
+
+    /// Puts each of `values` in.
+    pub fn extend<I: IntoIter<Item = T>>(var self, move values: I) {
+        for value in values {
+            let _ = self.insert(value)
+        }
     }
 
     /// The values of this set, then those only `other` has.
@@ -176,6 +184,19 @@ pub struct SetIter<T: Eq> {
 }
 
 extend<T: Eq> SetIter<T>: Iter {
+    type Item = T
+
+    fn next(var self) -> T? {
+        self.keys.next()
+    }
+}
+
+/// The values a set had, in order.
+pub struct SetDrain<T: Eq> {
+    keys: MapKeys<T, Null>
+}
+
+extend<T: Eq> SetDrain<T>: Iter {
     type Item = T
 
     fn next(var self) -> T? {

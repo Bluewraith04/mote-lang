@@ -18,6 +18,7 @@ pub import pkg.map.OccupiedEntry
 pub import pkg.map.VacantEntry
 pub import pkg.set.Set
 pub import pkg.set.SetDifference
+pub import pkg.set.SetDrain
 pub import pkg.set.SetIntersection
 pub import pkg.set.SetIter
 pub import pkg.set.SetSymmetricDifference

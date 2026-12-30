@@ -295,7 +295,7 @@ pub struct StableHasher {
     v1: UInt64
     v2: UInt64
     v3: UInt64
-    /// The bytes that do not yet make a word, the first one lowest.
+    /// The bytes short of a whole word, the first one lowest.
     tail: UInt64
     held: Int
     length: UInt64
@@ -439,5 +439,95 @@ extend BuildStableHasher: BuildHasher {
 
     fn build_hasher(self) -> StableHasher {
         StableHasher.with_keys(self.k0, self.k1)
+    }
+}
+
+extend DefaultHasher: Clone {
+    fn clone(self) -> Self {
+        self
+    }
+}
+
+extend FixedHasher: Clone {
+    fn clone(self) -> Self {
+        self
+    }
+}
+
+extend StableHasher: Clone {
+    fn clone(self) -> Self {
+        self
+    }
+}
+
+extend BuildDefaultHasher: Clone {
+    fn clone(self) -> Self {
+        self
+    }
+}
+
+extend BuildFixedHasher: Clone {
+    fn clone(self) -> Self {
+        self
+    }
+}
+
+extend BuildStableHasher: Clone {
+    fn clone(self) -> Self {
+        self
+    }
+}
+
+extend BuildDefaultHasher: Default {
+    fn default() -> Self {
+        BuildDefaultHasher.new()
+    }
+}
+
+extend BuildFixedHasher: Default {
+    fn default() -> Self {
+        BuildFixedHasher.new()
+    }
+}
+
+extend BuildStableHasher: Default {
+    fn default() -> Self {
+        BuildStableHasher.new()
+    }
+}
+
+extend DefaultHasher: Debug {
+    fn fmt(self, var f: Formatter) -> Result<Null, FmtError> {
+        f.write("DefaultHasher")
+    }
+}
+
+extend FixedHasher: Debug {
+    fn fmt(self, var f: Formatter) -> Result<Null, FmtError> {
+        f.write("FixedHasher")
+    }
+}
+
+extend StableHasher: Debug {
+    fn fmt(self, var f: Formatter) -> Result<Null, FmtError> {
+        f.write("StableHasher")
+    }
+}
+
+extend BuildDefaultHasher: Debug {
+    fn fmt(self, var f: Formatter) -> Result<Null, FmtError> {
+        f.write("BuildDefaultHasher")
+    }
+}
+
+extend BuildFixedHasher: Debug {
+    fn fmt(self, var f: Formatter) -> Result<Null, FmtError> {
+        f.write("BuildFixedHasher")
+    }
+}
+
+extend BuildStableHasher: Debug {
+    fn fmt(self, var f: Formatter) -> Result<Null, FmtError> {
+        f.write("BuildStableHasher")
     }
 }

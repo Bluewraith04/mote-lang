@@ -302,6 +302,22 @@ fn value_at<K: Eq, V: ?Copyable>(slots: Slice<Slot<K, V>?>, position: Int) -> Re
     }
 }
 
+/// The place of the key of the entry at `position`, to be read.
+fn key_at<K: Eq, V: ?Copyable>(slots: Slice<Slot<K, V>?>, position: Int) -> Ref<K> {
+    // SAFETY: the place is only read, and the result borrows `slots`, which
+    // hold the key. `open` is only a name for them.
+    unsafe {
+        var open = mem.transmute<Slice<Slot<K, V>?>, MutSlice<Slot<K, V>?>>(slots)
+        match var open[position] {
+            Some(var slot) => {
+                let at = mem.transmute<MutRef<K>, USize>(place(var slot.key))
+                mem.transmute<USize, Ref<K>>(at)
+            }
+            null => sys.contract_violated(),
+        }
+    }
+}
+
 /// Values found by their keys. Copies share the entries until one writes.
 pub struct Map<K: Eq + Hash, V: ?Copyable, S: BuildHasher = BuildDefaultHasher> {
     table: Table<K, V>
@@ -459,6 +475,35 @@ extend<K: Eq + Hash, V: ?Copyable, S: BuildHasher> Map<K, V, S> {
         }
     }
 
+    /// The first entry in order.
+    pub fn first(self) -> (Ref<K>, Ref<V>)? {
+        self.get_index(0)
+    }
+
+    pub fn last(self) -> (Ref<K>, Ref<V>)? {
+        self.get_index(self.len() - 1)
+    }
+
+    /// The entry that `index` entries come before.
+    pub fn get_index(self, index: Int) -> (Ref<K>, Ref<V>)? {
+        match self.table.nth(index) {
+            Some(position) => Some(
+                (
+                    key_at(self.table.slots.as_slice(), position),
+                    value_at(self.table.slots.as_slice(), position),
+                ),
+            ),
+            null => null,
+        }
+    }
+
+    /// Puts each of `pairs` under its key.
+    pub fn extend<I: IntoIter<Item = (K, V)>>(var self, move pairs: I) {
+        for (k, v) in pairs {
+            let _ = self.insert(k, v)
+        }
+    }
+
     /// The position of `k` in the order of the keys.
     pub fn index_of(self, k: K) -> Int? {
         match self.table.position(hash_of(self.hasher, k), k) {
@@ -516,26 +561,6 @@ extend<K: Eq + Hash, V, S: BuildHasher> Map<K, V, S> {
         match self.table.position(hash_of(self.hasher, k), k) {
             Some(position) => match self.table.slots[position] {
                 Some(slot) => Some(slot.value),
-                null => null,
-            },
-            null => null,
-        }
-    }
-
-    /// The first entry in order.
-    pub fn first(self) -> (K, V)? {
-        self.get_index(0)
-    }
-
-    pub fn last(self) -> (K, V)? {
-        self.get_index(self.len() - 1)
-    }
-
-    /// The entry that `index` entries come before.
-    pub fn get_index(self, index: Int) -> (K, V)? {
-        match self.table.nth(index) {
-            Some(position) => match self.table.slots[position] {
-                Some(slot) => Some((slot.key, slot.value)),
                 null => null,
             },
             null => null,
@@ -621,7 +646,7 @@ extend<K: Eq, V: ?Copyable> Entry<K, V> {
         }
     }
 
-    pub fn key(self) -> K {
+    pub fn key(self) -> Ref<K> {
         match self {
             Entry.Occupied(found) => found.key(),
             Entry.Vacant(empty) => empty.key(),
@@ -630,11 +655,8 @@ extend<K: Eq, V: ?Copyable> Entry<K, V> {
 }
 
 extend<K: Eq, V: ?Copyable> OccupiedEntry<K, V> {
-    pub fn key(self) -> K {
-        match self.table.slots[self.position] {
-            Some(slot) => slot.key,
-            null => sys.contract_violated(),
-        }
+    pub fn key(self) -> Ref<K> {
+        key_at(self.table.slots.as_slice(), self.position)
     }
 
     pub fn get(self) -> Ref<V> {
@@ -682,8 +704,13 @@ extend<K: Eq, V: ?Copyable> OccupiedEntry<K, V> {
 }
 
 extend<K: Eq, V: ?Copyable> VacantEntry<K, V> {
-    pub fn key(self) -> K {
-        self.sought
+    pub fn key(self) -> Ref<K> {
+        // SAFETY: the place is only read, and the result borrows `self`.
+        unsafe {
+            var sought = self.sought
+            let at = mem.transmute<MutRef<K>, USize>(place(var sought))
+            mem.transmute<USize, Ref<K>>(at)
+        }
     }
 
     pub fn into_key(move self) -> K {

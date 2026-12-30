@@ -16,6 +16,17 @@ fn step(seed: Int) -> Int {
     (seed * 1103 + 12345) % 100003
 }
 
+/// The entry that `at` entries come before, as one number.
+fn entry_of(m: Map<Int, Int>, at: Int) -> Int {
+    match m.get_index(at) {
+        Some(pair) => {
+            let (k, v) = pair
+            mem.get(k) * 1000 + mem.get(v)
+        }
+        null => -1,
+    }
+}
+
 fn basics() {
     var m: Map<Int, Int> = Map.new()
     check(m.is_empty() && m.get(1) == null && m.remove(1) == null)
@@ -29,10 +40,17 @@ fn basics() {
         null => check(false),
     }
     check(m[1] == 100 && kept[1] == 11 && kept.len() == 2 && m.len() == 3)
-    check(m.first() == Some((1, 100)) && m.last() == Some((3, 30)))
-    check(m.get_index(1) == Some((2, 20)) && m.index_of(3) == Some(2))
+    check(entry_of(m, 0) == 1100 && entry_of(m, m.len() - 1) == 3030)
+    match m.first() {
+        Some(pair) => {
+            let (k, v) = pair
+            check(mem.get(k) == 1 && mem.get(v) == 100)
+        }
+        null => check(false),
+    }
+    check(entry_of(m, 1) == 2020 && m.index_of(3) == Some(2))
     check(m.pop_last() == Some((3, 30)) && m.len() == 2)
-    check(m.remove_entry(1) == Some((1, 100)) && m.first() == Some((2, 20)))
+    check(m.remove_entry(1) == Some((1, 100)) && entry_of(m, 0) == 2020)
     m.clear()
     check(m.is_empty() && kept.len() == 2)
 }
@@ -74,7 +92,7 @@ fn against_lists(count: Int, range: Int) {
     var at = 0
     for (k, v) in m.iter() {
         check(k == keys[at] && v == values[at])
-        check(m.index_of(k) == Some(at) && m.get_index(at) == Some((k, v)))
+        check(m.index_of(k) == Some(at) && entry_of(m, at) == k * 1000 + v)
         check(m.get(k) == Some(v))
         at += 1
     }
@@ -89,11 +107,15 @@ fn entries() {
         mem.set(var n, old + 1)
     }
     check(m["a"] == 3 && m["b"] == 2 && m["c"] == 1)
-    check(m.entry("d".to_string()).key() == "d" && !m.contains_key("d"))
+    {
+        let absent = m.entry("d".to_string())
+        check(mem.get(absent.key()) == "d")
+    }
+    check(!m.contains_key("d"))
     let _ = m.entry("e".to_string()).or_default()
     check(m["e"] == 0)
     match m.entry("a".to_string()) {
-        Entry.Occupied(var found) => { check(found.key() == "a" && found.insert(7) == 3) }
+        Entry.Occupied(var found) => { check(mem.get(found.key()) == "a" && found.insert(7) == 3) }
         Entry.Vacant(_) => check(false),
     }
     match m.entry("b".to_string()) {
@@ -220,12 +242,18 @@ fn sets() {
     check(!c.insert(1) && c.remove(1) && !c.remove(1) && c.insert(1))
     check(c == a && digits(c.iter()) == 2341 && digits(a.iter()) == 1234)
     c.retain(|value| value % 2 == 0)
-    check(digits(c.iter()) == 24 && c.pop_last() == Some(4) && c.first() == Some(2))
+    check(digits(c.iter()) == 24 && c.pop_last() == Some(4))
+    match c.first() {
+        Some(value) => check(mem.get(value) == 2),
+        null => check(false),
+    }
+    c.extend(set_of(5, 7))
+    check(digits(c.iter()) == 256)
     var sum = 0
     for value in c.drain() {
         sum += value
     }
-    check(sum == 2 && c.is_empty())
+    check(sum == 13 && c.is_empty())
 }
 
 fn hash_of<T: Hash>(value: T) -> UInt64 {
