@@ -32,7 +32,8 @@ pub fn main_function(map: &DefMap) -> Option<DefId> {
 
 /// The function that reports the blocks a checked program did not free.
 pub fn leak_report(cx: &Cx<'_>) -> Option<DefId> {
-    if !build_config(cx).checks_unsafe() {
+    let config = build_config(cx);
+    if !config.checks_unsafe() && !config.tracks_leaks() {
         return None;
     }
     def_map(cx, ()).std_item("rt.alloc", "report_leaks")

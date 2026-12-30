@@ -413,7 +413,11 @@ impl Lowerer<'_, '_> {
         }
         if self.is_class(ty) {
             let values: Vec<Val> = values.into_iter().map(Option::flatten).collect();
-            return Ok(self.class_make(ty, &values));
+            let made = self.class_make(ty, &values);
+            if self.tracks_leaks() {
+                self.note_object(ty, made, span)?;
+            }
+            return Ok(made);
         }
         let Some(agg) = self.types.agg(&mut self.b.f, ty) else {
             return Ok(None);

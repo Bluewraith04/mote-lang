@@ -38,6 +38,7 @@ import pkg.rt.alloc.interpreted
 import pkg.rt.alloc.last_zeroed
 import pkg.rt.alloc.obtain
 import pkg.rt.alloc.within
+import pkg.rt.leaks
 import pkg.rt.object
 import pkg.rt.sys.map
 import pkg.rt.sys.unmap
@@ -759,6 +760,38 @@ unsafe fn class_free<C: ?Copyable>(at: USize) {
     // SAFETY: the caller states the block of an object of `C`.
     unsafe {
         hand_back(at, payload_start<C>() + payload_size<C>(), payload_start<C>())
+    }
+}
+
+/// Registers a new object; the compiler calls it where one is made.
+fn note_object<C: ?Copyable>(object: USize, name: StrSlice, site: StrSlice) {
+    let bytes = payload_start<C>() + payload_size<C>()
+    leaks.register(object, name, site, bytes, trace_of<C>())
+}
+
+/// The address of `class_trace` for a `C`.
+fn trace_of<C: ?Copyable>() -> USize {
+    // The compiler writes this body.
+    sys.contract_violated()
+}
+
+/// States the references the object of a `C` holds.
+fn class_trace<C: ?Copyable>(at: USize) {
+    // The compiler writes this body.
+    sys.contract_violated()
+}
+
+/// States the references the `T` at `at` holds.
+pub(pkg) fn trace_value<T: ?Copyable>(at: USize) {
+    // The compiler writes this body.
+    sys.contract_violated()
+}
+
+/// States the references the value in a box holds.
+pub(pkg) fn box_trace<T: ?Copyable>(object: USize) {
+    // SAFETY: a traced box is alive.
+    unsafe {
+        trace_value<T>(box_value<T>(object as UnsafeMutableRawPointer).address())
     }
 }
 

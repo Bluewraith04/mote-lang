@@ -1,10 +1,12 @@
 //! Drops and `close` calls. A local drops where its scope is left, and a value
 //! that nothing has taken drops at the end of its statement.
 
-use mote_base::{FxHashMap, FxHashSet, intern};
+use mote_base::{FileId, FxHashMap, FxHashSet, Span, intern};
 use mote_db::Cx;
 use mote_types::body::{ExprId, ExprKind, LocalId, PatId, PatKind, TypedBody, WithBinding};
 use mote_types::borrow::Ownership;
+use mote_types::comptime::{ConstValue, source_position};
+use mote_types::config::build_config;
 use mote_types::copy::{
     implements_drop, is_box, is_counted, is_list, is_move_only, is_weak, needs_drop,
     observable_drop,
@@ -16,7 +18,7 @@ use mote_types::ty::DefId;
 use mote_types::ty::IntTy;
 use mote_types::{DefMap, Ty, TyList, adt_instance, item_signature, normalize_concrete, resolve};
 
-use super::{Lowered, Lowerer, Ref, Storage, Val, concrete, instance_name};
+use super::{Diverged, Lowered, Lowerer, Ref, Storage, Val, concrete, instance_name};
 use crate::ir::{BinOp, BlockId, Callee, CalleeRef, FieldKind, IntPred, Op, Type, ValueId};
 use crate::mono::Instance;
 
@@ -645,7 +647,83 @@ impl Lowerer<'_, '_> {
         self.retaining = was;
     }
 
+    /// Whether class objects and arenas are registered.
+    pub(super) fn tracks_leaks(&self) -> bool {
+        self.refs.is_none() && build_config(self.cx).tracks_leaks()
+    }
+
+    /// Calls a function of `std`, giving its result when it has one.
+    pub(super) fn call_runtime(
+        &mut self,
+        module: &str,
+        name: &str,
+        types: &[Ty],
+        args: Vec<ValueId>,
+    ) -> Option<ValueId> {
+        let Some(function) = self.map.std_item(module, name) else {
+            mote_base::ice!("`std.{module}` has no `{name}`");
+        };
+        let signature = item_signature(self.cx, function);
+        let SigKind::Fn(sig) = &signature.kind else {
+            mote_base::ice!("`{name}` is not a function");
+        };
+        let types = TyList::new(types);
+        let sig = concrete(self.cx, sig.substitute(types.as_slice()));
+        let ret = self.value_type(sig.ret);
+        let ir_sig = self.ir_signature(&sig);
+        let map = self.map.clone();
+        let name = instance_name(self.cx, &map, function, types);
+        self.refer(name.clone(), Ref::Function((function, types)));
+        let callee = Callee::Direct(CalleeRef {
+            name,
+            sig: ir_sig,
+            suspends: false,
+        });
+        let op = Op::Call { callee, args };
+        match ret {
+            Some(ret) => Some(self.b.emit1(op, ret, None)),
+            None => {
+                self.b.emit(op, &[], None);
+                None
+            }
+        }
+    }
+
+    /// States the references of the value of type `ty` at `address`.
+    pub(super) fn trace_at(&mut self, address: Option<ValueId>, ty: Ty) {
+        let was = std::mem::replace(&mut self.tracing, true);
+        self.drop_walk(address, ty, None, &mut Vec::new(), &[]);
+        self.tracing = was;
+    }
+
+    /// What a trace does at a counted value: names the object of a class, or
+    /// goes into a buffer.
+    fn call_trace(&mut self, address: Option<ValueId>, ty: Ty) {
+        let (Some(address), Ty::Adt(def, args)) = (address, ty) else {
+            return;
+        };
+        let held = args.as_slice().first().copied();
+        let (module, name, types) = if self.map.is_class(def) {
+            ("rt.leaks", "edge", None)
+        } else if is_box(&self.map, def) {
+            ("mem", "box_trace", held)
+        } else if is_list(&self.map, def) {
+            ("list", "list_trace", held)
+        } else {
+            return;
+        };
+        let Some(object) = self.load_from(address, Ty::Int(IntTy::USize)) else {
+            return;
+        };
+        let types: Vec<Ty> = types.into_iter().collect();
+        self.call_runtime(module, name, &types, vec![object]);
+    }
+
     fn call_drop(&mut self, address: Option<ValueId>, ty: Ty) {
+        if self.tracing {
+            self.call_trace(address, ty);
+            return;
+        }
         let found = if self.retaining {
             // A copy of a counted value adds the reference that its drop
             // releases.
@@ -834,6 +912,90 @@ impl Lowerer<'_, '_> {
                 continue;
             };
             self.drop_at(Some(at), inner, None, &[]);
+        }
+    }
+
+    /// A `USize` as an address.
+    pub(super) fn pointer_of(&mut self, number: ValueId) -> ValueId {
+        let width = Ty::Int(IntTy::USize);
+        let slot = self.new_slot(width);
+        self.store_to(slot, width, number);
+        let load = Op::Load {
+            ptr: slot,
+            align: 1,
+        };
+        self.b.emit1(load, Type::Ptr, None)
+    }
+
+    /// Registers the object `made` of a class, with where it was made.
+    pub(super) fn note_object(&mut self, class: Ty, made: Val, span: Span) -> Result<(), Diverged> {
+        let Some(reference) = made else {
+            return Ok(());
+        };
+        let width = Ty::Int(IntTy::USize);
+        let slot = self.new_slot(width);
+        self.store_to(slot, class, reference);
+        let Some(object) = self.load_from(slot, width) else {
+            return Ok(());
+        };
+        let at = self.offset + span.lo();
+        let position = source_position(self.cx, FileId::from_u32(self.file), at);
+        let site = format!("{}:{}:{}", position.file, position.line, position.column);
+        let site = ConstValue::Str(site.into());
+        let site = self.materialize(&site, Ty::StrSlice, span)?;
+        let name = match class {
+            Ty::Adt(def, _) => self.map.def(def).map_or("", |d| d.name.as_str()),
+            _ => "",
+        };
+        let name = ConstValue::Str(name.into());
+        let name = self.materialize(&name, Ty::StrSlice, span)?;
+        let mut args = vec![object];
+        args.extend(name);
+        args.extend(site);
+        self.call_runtime("mem", "note_object", &[class], args);
+        Ok(())
+    }
+
+    /// The body of `class_trace`: the references of each field of the object,
+    /// after the name of the field.
+    pub(super) fn class_trace(&mut self, class: Ty, object: ValueId) {
+        let Ty::Adt(def, args) = class else {
+            mote_base::ice!("the trace of {class:?} is not that of a class");
+        };
+        let Some(sig) = adt_instance(self.cx, (def, args)) else {
+            return;
+        };
+        let slot = self.new_slot(Ty::Int(IntTy::USize));
+        self.store_to(slot, Ty::Int(IntTy::USize), object);
+        let Some(reference) = self.load_from(slot, class) else {
+            mote_base::ice!("a class value without bytes");
+        };
+        let owner = self
+            .map
+            .def(def)
+            .map_or("", |d| d.name.as_str())
+            .to_string();
+        let fields = sig.variants.iter().flat_map(|v| &v.fields);
+        let fields: Vec<(String, Ty)> = fields
+            .map(|f| {
+                let label = format!("{owner}.{}", f.name.as_str());
+                (label, normalize_concrete(self.cx, f.ty))
+            })
+            .collect();
+        let at = self.body.typed.expr(self.body.typed.root).span;
+        for (field, (label, inner)) in fields.into_iter().enumerate() {
+            if !needs_drop(self.cx, &self.map, inner) {
+                continue;
+            }
+            let Some(address) = self.class_field(class, reference, field as u32) else {
+                continue;
+            };
+            let label = ConstValue::Str(label.into());
+            let Ok(label) = self.materialize(&label, Ty::StrSlice, at) else {
+                return;
+            };
+            self.call_runtime("rt.leaks", "label", &[], label.into_iter().collect());
+            self.trace_at(Some(address), inner);
         }
     }
 

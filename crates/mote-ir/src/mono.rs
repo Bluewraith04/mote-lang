@@ -8,11 +8,15 @@ use mote_db::{Cx, query};
 use mote_types::body::{Callee, ExprKind, Literal, TypedBody};
 use mote_types::callable;
 use mote_types::comptime::compile_op;
-use mote_types::copy::is_list;
+use mote_types::config::build_config;
+use mote_types::copy::{is_box, is_list};
 use mote_types::entry::{MainForm, leak_report, main_form, main_function};
 use mote_types::sig::declaration_site;
 use mote_types::ty::DefKind;
-use mote_types::{DefId, DefMap, Ty, TyList, def_map, generics_of, instance_body, type_name};
+use mote_types::{
+    DefId, DefMap, Ty, TyList, adt_instance, def_map, generics_of, instance_body,
+    normalize_concrete, type_name,
+};
 
 use crate::lower::instance_name;
 
@@ -144,9 +148,81 @@ query! {
             .filter(|&of| of == key.0)
             .and_then(|_| map.std_item("mem", "drop_value"))
             .map(|def| ((def, key.1), at));
-        let calls = calls.chain(drops).chain(faults).chain(glue);
+        let traced = if build_config(cx).tracks_leaks() {
+            tracing_callees(cx, &map, key, &body.typed, at)
+        } else {
+            Vec::new()
+        };
+        let calls = calls.chain(drops).chain(faults).chain(glue).chain(traced);
         Arc::new(Callees(calls.filter(|&(callee, _)| seen.insert(callee)).collect()))
     }
+}
+
+/// What the code the compiler writes to register and trace objects calls.
+fn tracing_callees(
+    cx: &Cx<'_>,
+    map: &DefMap,
+    key: Instance,
+    body: &TypedBody,
+    at: Span,
+) -> Vec<(Instance, Span)> {
+    let none = TyList::EMPTY;
+    let one = |ty| TyList::new(&[ty]);
+    let of = |module, name, args| map.std_item(module, name).map(|def| ((def, args), at));
+    let is = |name| map.std_item("mem", name) == Some(key.0);
+    let mut out = Vec::new();
+    for expr in &body.exprs {
+        let class = matches!(expr.ty, Ty::Adt(def, _) if map.is_class(def));
+        if class && matches!(expr.kind, ExprKind::Construct { .. }) {
+            out.extend(of("mem", "note_object", one(expr.ty)));
+        }
+    }
+    if is("class_drop") {
+        out.extend(of("rt.leaks", "forget", none));
+    }
+    if is("trace_of") {
+        out.extend(of("mem", "class_trace", key.1));
+    }
+    let traced = key.1.as_slice().first().copied();
+    let mut held = Vec::new();
+    if let Some(ty) = traced {
+        if is("class_trace") {
+            out.extend(of("rt.leaks", "label", none));
+            if let Ty::Adt(def, args) = ty
+                && let Some(sig) = adt_instance(cx, (def, args))
+            {
+                let fields = sig.variants.iter().flat_map(|v| &v.fields);
+                held.extend(fields.map(|f| normalize_concrete(cx, f.ty)));
+            }
+        } else if is("trace_value") {
+            held.push(ty);
+        }
+    }
+    let mut seen = FxHashSet::default();
+    while let Some(ty) = held.pop() {
+        if !seen.insert(ty) {
+            continue;
+        }
+        let Ty::Adt(def, args) = ty else {
+            continue;
+        };
+        let element = args.as_slice().first().copied();
+        if map.is_class(def) {
+            out.extend(of("rt.leaks", "edge", none));
+        } else if is_box(map, def) {
+            out.extend(element.and_then(|e| of("mem", "box_trace", one(e))));
+        } else if is_list(map, def) {
+            out.extend(element.and_then(|e| of("list", "list_trace", one(e))));
+        } else {
+            // The elements of an array and the fields of a value.
+            held.extend(map.array_def().filter(|&d| d == def).and(element));
+            if let Some(sig) = adt_instance(cx, (def, args)) {
+                let fields = sig.variants.iter().flat_map(|v| &v.fields);
+                held.extend(fields.map(|f| normalize_concrete(cx, f.ty)));
+            }
+        }
+    }
+    out
 }
 
 query! {

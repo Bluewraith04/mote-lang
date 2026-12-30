@@ -18,7 +18,10 @@ impl Lowerer<'_, '_> {
     /// Writes the body being lowered, if it is one of the functions of pointers
     /// and raw memory.
     pub(super) fn memory_body(&mut self, declared: &[(Convention, Ty)]) -> bool {
-        const MEM: [&str; 38] = [
+        const MEM: [&str; 41] = [
+            "trace_of",
+            "class_trace",
+            "trace_value",
             "drop_value_of",
             "object_address",
             "payload_size",
@@ -74,9 +77,11 @@ impl Lowerer<'_, '_> {
         const OBJECT: [&str; 1] = ["run_glue"];
         const LIST: [&str; 2] = ["list_destroy_of", "empty_object"];
         const ARENA: [&str; 1] = ["arena_ref"];
+        const LEAKS: [&str; 3] = ["tracking", "denied", "as_json"];
         let written = Some(self.body_instance.0);
         let modules = [
             ("arena", &ARENA[..]),
+            ("rt.leaks", &LEAKS[..]),
             ("mem", &MEM[..]),
             ("rt.sys", &SYS[..]),
             ("rt.alloc", &ALLOC[..]),
@@ -120,7 +125,22 @@ impl Lowerer<'_, '_> {
             "drop_value_of" => Some(self.destroy_of("mem", "drop_value", type_argument(0))),
             "class_drop" => {
                 let object = self.argument(0);
+                if self.tracks_leaks() {
+                    self.call_runtime("rt.leaks", "forget", &[], vec![object]);
+                }
                 self.class_drop(type_argument(0), object);
+                None
+            }
+            "trace_of" => Some(self.destroy_of("mem", "class_trace", type_argument(0))),
+            "class_trace" => {
+                let object = self.argument(0);
+                self.class_trace(type_argument(0), object);
+                None
+            }
+            "trace_value" => {
+                let at = self.argument(0);
+                let address = self.pointer_of(at);
+                self.trace_at(Some(address), type_argument(0));
                 None
             }
             "payload_size" | "payload_alignment" => {
@@ -234,6 +254,15 @@ impl Lowerer<'_, '_> {
                 let comptime = self.refs.is_some();
                 Some(self.b.iconst(Type::I8, u128::from(comptime)))
             }
+            "tracking" | "denied" | "as_json" => {
+                let config = build_config(self.cx);
+                let set = match *name {
+                    "tracking" => self.tracks_leaks(),
+                    "denied" => config.deny_leaks,
+                    _ => config.leak_json,
+                };
+                Some(self.b.iconst(Type::I8, u128::from(set)))
+            }
             "checked" => {
                 // The interpreter checks every access itself.
                 let checked = self.checks_unsafe() && self.refs.is_none();
@@ -247,14 +276,7 @@ impl Lowerer<'_, '_> {
             }
             "arena_ref" => {
                 let at = self.argument(0);
-                let width = Ty::Int(IntTy::USize);
-                let slot = self.new_slot(width);
-                self.store_to(slot, width, at);
-                let load = Op::Load {
-                    ptr: slot,
-                    align: 1,
-                };
-                Some(self.b.emit1(load, Type::Ptr, None))
+                Some(self.pointer_of(at))
             }
             "typed" => Some(self.argument(0)),
             "slice_data" | "text_data" => {

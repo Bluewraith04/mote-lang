@@ -29,6 +29,7 @@ import pkg.mem.load
 import pkg.mem.observable
 import pkg.mem.out_of_memory
 import pkg.mem.size
+import pkg.mem.trace_value
 import pkg.mem.typed
 import pkg.ops.Index
 import pkg.ops.IndexMut
@@ -207,6 +208,20 @@ pub(pkg) fn list_isolate<T: ?Copyable>(var list: List<T>) {
         let length = word_at(list.object.address() + LENGTH_AT)
         if length != 0 {
             list.writable(length)
+        }
+    }
+}
+
+/// States the references the elements of the list whose object is `object`
+/// hold.
+pub(pkg) fn list_trace<T: ?Copyable>(object: USize) {
+    // SAFETY: a traced list is alive, and its elements are there.
+    unsafe {
+        let length = word_at(object + LENGTH_AT)
+        var at: USize = 0
+        while at < length {
+            trace_value<T>(element_at<T>(object, at).address())
+            at += 1
         }
     }
 }

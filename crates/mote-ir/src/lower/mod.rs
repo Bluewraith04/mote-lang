@@ -91,6 +91,8 @@ pub(crate) struct Lowerer<'a, 'cx> {
     drops: Option<Box<drop::Drops>>,
     /// Whether the glue being written adds references and drops nothing.
     retaining: bool,
+    /// Whether the walk over a value states its references instead of dropping.
+    tracing: bool,
     /// A default value is being lowered, in the body of the callee.
     in_default: bool,
     /// A construct that cannot be lowered was reported.
@@ -156,6 +158,7 @@ impl<'a, 'cx> Lowerer<'a, 'cx> {
             strings: FxHashMap::default(),
             drops: None,
             retaining: false,
+            tracing: false,
             in_default: false,
             failed: false,
             diags: Vec::new(),

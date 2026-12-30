@@ -31,6 +31,8 @@ import pkg.rt.alloc.SPARE_SCRATCH
 import pkg.rt.alloc.hand_back
 import pkg.rt.alloc.kept
 import pkg.rt.alloc.obtain
+import pkg.rt.leaks
+import pkg.rt.leaks.ARENA_RECORD
 import pkg.rt.object
 import pkg.sys
 
@@ -42,7 +44,10 @@ const THUNKS: USize = 3
 const BYTES: USize = 4
 const FIRST: USize = 5
 const SPARE: USize = 6
-const WORDS: USize = 7
+const CHUNKS: USize = 7
+const PEAK: USize = 8
+const PENDING: USize = 9
+const WORDS: USize = 10
 
 /// The size of the first chunk of an arena made without a capacity.
 const SMALL: USize = 4096
@@ -103,6 +108,9 @@ fn new_state(first: USize) -> USize {
     unsafe {
         put(field(state, FIRST), first)
     }
+    if leaks.tracking() {
+        leaks.register(state, "Arena", "", 0, ARENA_RECORD)
+    }
     state
 }
 
@@ -119,6 +127,9 @@ pub(pkg) fn bump(state: USize, bytes: USize, align: USize) -> USize {
         }
         put(field(state, CURSOR), at + bytes)
         put(field(state, BYTES), get(field(state, BYTES)) + bytes)
+        if leaks.tracking() && get(field(state, BYTES)) > get(field(state, PEAK)) {
+            put(field(state, PEAK), get(field(state, BYTES)))
+        }
         at
     }
 }
@@ -152,6 +163,9 @@ unsafe fn grow(state: USize, bytes: USize, align: USize) {
         let chunk = block(wanted, PREFIX)
         put(chunk, last)
         put(chunk + size<USize>(), wanted)
+        if leaks.tracking() {
+            put(field(state, CHUNKS), get(field(state, CHUNKS)) + 1)
+        }
         put(field(state, CHUNK), chunk)
         put(field(state, CURSOR), chunk + PREFIX)
         put(field(state, END), chunk + wanted)
@@ -164,6 +178,9 @@ unsafe fn drop_values(state: USize) {
     unsafe {
         var node = get(field(state, THUNKS))
         put(field(state, THUNKS), 0)
+        if leaks.tracking() {
+            put(field(state, PENDING), 0)
+        }
         while node != 0 {
             let next = get(node)
             let glue = get(node + size<USize>())
@@ -183,6 +200,9 @@ unsafe fn free_chunks(state: USize, keep: Bool) {
             let before = get(chunk)
             let bytes = get(chunk + size<USize>())
             if before == 0 && keep {
+                if leaks.tracking() {
+                    put(field(state, CHUNKS), 1)
+                }
                 put(field(state, CHUNK), chunk)
                 put(field(state, CURSOR), chunk + PREFIX)
                 put(field(state, END), chunk + bytes)
@@ -192,6 +212,9 @@ unsafe fn free_chunks(state: USize, keep: Bool) {
             hand_back(chunk, bytes, PREFIX)
             chunk = before
         }
+        if leaks.tracking() {
+            put(field(state, CHUNKS), 0)
+        }
         put(field(state, CHUNK), 0)
         put(field(state, CURSOR), 0)
         put(field(state, END), 0)
@@ -199,10 +222,22 @@ unsafe fn free_chunks(state: USize, keep: Bool) {
     }
 }
 
+/// The chunks, the peak of the bytes asked for and the drops under way of the
+/// arena of `state`.
+pub(pkg) fn stats(state: USize) -> (USize, USize, USize) {
+    // SAFETY: the state is that of an arena the registry holds.
+    unsafe {
+        (get(field(state, CHUNKS)), get(field(state, PEAK)), get(field(state, PENDING)))
+    }
+}
+
 /// Drops the values and gives back every chunk and the state.
 unsafe fn end_state(state: USize) {
     // SAFETY: the caller states a live arena whose values nothing borrows.
     unsafe {
+        if leaks.tracking() {
+            leaks.forget(state)
+        }
         drop_values(state)
         free_chunks(state, false)
         hand_back(state, WORDS * size<USize>(), size<USize>())
@@ -243,6 +278,9 @@ fn place_dropping<T: ?Copyable>(state: USize, move value: T) -> ArenaRef<T> {
         put(node + size<USize>(), drop_value_of<T>())
         put(node + 2 * size<USize>(), at)
         put(field(state, THUNKS), node)
+        if leaks.tracking() {
+            put(field(state, PENDING), get(field(state, PENDING)) + 1)
+        }
     }
     arena_ref<T>(at)
 }

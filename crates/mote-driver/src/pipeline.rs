@@ -84,6 +84,9 @@ pub(crate) struct Settings<'c> {
     pub target: Target,
     pub profile: Profile,
     pub check_unsafe: bool,
+    pub detect_leaks: bool,
+    pub deny_leaks: bool,
+    pub leak_json: bool,
     pub std_internals: bool,
     pub levels: Vec<(String, Level)>,
     pub deny_warnings: bool,
@@ -206,6 +209,9 @@ fn load(root: &Path, s: &Settings<'_>) -> Result<Loaded, Rendered> {
                 target: s.target,
                 profile: s.profile,
                 check_unsafe: s.check_unsafe,
+                detect_leaks: s.detect_leaks,
+                deny_leaks: s.deny_leaks,
+                leak_json: s.leak_json,
                 std_internals: s.std_internals,
             },
         );
@@ -276,6 +282,10 @@ fn lowered_key(inputs: &[(String, Vec<u8>)], s: &Settings<'_>) -> mote_base::Fin
         .text(s.target.spec().triple)
         .text(s.profile.name())
         .text(&format!("{}", s.check_unsafe))
+        .text(&format!(
+            "{:?}",
+            (s.detect_leaks, s.deny_leaks, s.leak_json)
+        ))
         .text(&format!("{}", s.std_internals))
         .text(&format!("{}", s.deny_warnings))
         .text(&format!("{:?}", s.comptime_steps));
