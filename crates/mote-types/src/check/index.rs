@@ -102,10 +102,11 @@ impl Checker<'_, '_> {
                     *base = held;
                 }
             }
-            ExprKind::Index { base, index } => {
+            ExprKind::Index { base, index, .. } => {
                 let held = self.lift(base, lifted);
                 let at = self.hoist(index, lifted);
-                if let ExprKind::Index { base, index } = &mut self.body.exprs[id as usize].kind {
+                if let ExprKind::Index { base, index, .. } = &mut self.body.exprs[id as usize].kind
+                {
                     (*base, *index) = (held, at);
                 }
             }

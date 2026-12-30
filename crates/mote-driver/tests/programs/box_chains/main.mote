@@ -1,0 +1,64 @@
+//! Chains of boxes far longer than the stack could follow, with and without
+//! drop code, and the order of the drops in a short one.
+
+import std.mem.alloc_stats
+
+fn check(passed: Bool) {
+    if !passed {
+        let zero = 0
+        let unused = 1 / zero
+    }
+}
+
+struct Node {
+    value: Int
+    next: Option<Box<Node>>
+}
+
+/// Says which it is, for the first three.
+@move_only
+struct Link {
+    id: Int
+    next: Option<Box<Link>>
+}
+
+extend Link: Drop {
+    fn drop(var self) {
+        if self.id == 2 {
+            println("two")
+        }
+        if self.id == 1 {
+            println("one")
+        }
+        if self.id == 0 {
+            println("zero")
+        }
+    }
+}
+
+fn plain(n: Int) {
+    var head: Option<Box<Node>> = null
+    var i = 0
+    while i < n {
+        head = Some(Box.new(Node { value: i, next: head }))
+        i += 1
+    }
+}
+
+fn links(from: Int, to: Int) {
+    var head: Option<Box<Link>> = null
+    var i = from
+    while i < to {
+        head = Some(Box.new(Link { id: i, next: head }))
+        i += 1
+    }
+}
+
+fn main() {
+    let before = alloc_stats().live_blocks
+    plain(1000000)
+    links(3, 100000)
+    links(0, 3)
+    check(alloc_stats().live_blocks == before)
+    println("chains ok")
+}

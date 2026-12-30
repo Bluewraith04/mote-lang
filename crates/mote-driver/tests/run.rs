@@ -2,6 +2,8 @@
 
 mod support;
 
+use std::process::Command;
+
 use support::{Ran, jit, mote, program, scratch, text};
 
 #[track_caller]
@@ -13,6 +15,51 @@ fn passes(name: &str, expected_output: &str) {
         "{name}: {}",
         ran.stderr
     );
+}
+
+#[test]
+fn boxes_share_until_one_writes() {
+    passes("boxes", "dropped\ndropped\nboxes ok\n");
+}
+
+#[test]
+fn a_long_chain_of_boxes_is_freed_without_recursion() {
+    passes("box_chains", "two\none\nzero\nchains ok\n");
+}
+
+#[test]
+fn a_write_copies_only_what_is_shared() {
+    passes("cow", "cow ok\n");
+}
+
+#[test]
+fn buffers_give_the_same_results_while_compiling() {
+    passes("comptime_buffers", "75\n201905\n203\n25854\ntrue\n");
+}
+
+#[test]
+fn a_large_copy_is_reported_where_the_lint_is_on() {
+    let path = program("large_copy");
+    let cache = scratch("run-large-copy");
+    let quiet = mote(&["check", text(&path)], &cache);
+    assert_eq!((quiet.status, quiet.stderr.as_str()), (Some(0), ""));
+    let told = mote(&["check", text(&path), "--warn=large-copy"], &cache);
+    assert!(told.stderr.contains("warning[W4005]"), "{}", told.stderr);
+}
+
+#[test]
+fn lists_share_until_one_writes() {
+    passes("lists", "first dropped\nsecond dropped\nlists ok\n");
+}
+
+#[test]
+fn lists_are_sliced_matched_and_written_in_place() {
+    passes("list_views", "dropped\nviews ok\n");
+}
+
+#[test]
+fn every_list_method_gives_what_it_states() {
+    passes("list_methods", "methods ok\n");
 }
 
 #[test]
@@ -147,6 +194,7 @@ fn a_use_of_raw_memory_that_the_layout_refuses_stops_the_run() {
     refused("error_reinterpret", "E4206");
     refused("error_volatile", "E4207");
     refused("error_padding", "E4205");
+    refused("error_box_move", "E3010");
     refused("error_padded_marker", "E4205");
 }
 
@@ -184,4 +232,46 @@ fn an_optimized_run_gives_the_results_of_a_debug_run() {
         assert_eq!(debug, speed, "{name}");
         assert_eq!(debug, size, "{name}");
     }
+}
+
+#[test]
+fn strings_grow_share_and_give_back_their_memory() {
+    passes("strings", "strings ok\n\"a\\tb\"\n");
+}
+
+#[test]
+fn text_is_searched_split_and_parsed() {
+    passes("text_search", "search ok\n");
+}
+
+#[test]
+fn bytes_are_edited_and_read_as_numbers() {
+    passes("bytes", "bytes ok\n");
+}
+
+#[test]
+fn maps_and_sets_keep_the_order_of_their_keys() {
+    passes("maps", "{\"a\": 1, \"b\": 2}{1, 2, 3}\nmaps ok\n");
+}
+
+#[test]
+fn hashing_takes_its_seed_from_the_process_or_the_environment() {
+    let cache = scratch("run-seeded");
+    let path = program("seeded");
+    let seeded = |seed: Option<&str>| {
+        let mut command = Command::new(env!("CARGO_BIN_EXE_mote"));
+        command
+            .args(["run", text(&path)])
+            .env("MOTE_CACHE_DIR", &cache);
+        match seed {
+            Some(seed) => command.env("MOTE_HASH_SEED", seed),
+            None => command.env_remove("MOTE_HASH_SEED"),
+        };
+        Ran::of(&command.output().expect("the mote binary starts"))
+    };
+    assert_ne!(seeded(None).stdout, seeded(None).stdout);
+    assert_eq!(seeded(Some("5")).stdout, "679025700220350242\n");
+    let junk = seeded(Some("five"));
+    assert_eq!(junk.status, Some(101), "{}", junk.stderr);
+    assert!(junk.stderr.contains("MOTE_HASH_SEED"), "{}", junk.stderr);
 }

@@ -5,15 +5,18 @@ use mote_base::{FxHashMap, FxHashSet, intern};
 use mote_db::Cx;
 use mote_types::body::{ExprId, ExprKind, LocalId, PatId, PatKind, TypedBody, WithBinding};
 use mote_types::borrow::Ownership;
-use mote_types::copy::{implements_drop, needs_drop};
+use mote_types::copy::{
+    implements_drop, is_box, is_counted, is_list, is_move_only, needs_drop, observable_drop,
+};
 use mote_types::lang::Lang;
 use mote_types::sig::SigKind;
 use mote_types::traits::{Predicate, implementation};
+use mote_types::ty::DefId;
 use mote_types::ty::IntTy;
 use mote_types::{DefMap, Ty, TyList, adt_instance, item_signature, normalize_concrete, resolve};
 
 use super::{Lowered, Lowerer, Ref, Storage, Val, concrete, instance_name};
-use crate::ir::{BinOp, BlockId, Callee, CalleeRef, IntPred, Op, Type, ValueId};
+use crate::ir::{BinOp, BlockId, CalleeRef, IntPred, Op, Type, ValueId};
 use crate::mono::Instance;
 
 /// The fields that lead to a part of a value.
@@ -25,7 +28,7 @@ enum Cleanup {
     Local(LocalId),
     /// A part of a matched value that no binding took, and the flag that says
     /// whether it is there.
-    Part(ValueId, Ty, Option<ValueId>),
+    Part(ValueId, Ty, Option<u32>),
     /// The `close` call of a `with` binding.
     Close(ExprId),
 }
@@ -45,8 +48,12 @@ pub(crate) struct Drops {
     facts: Ownership,
     scopes: Vec<Vec<Cleanup>>,
     temps: Vec<Temp>,
-    /// Whether a local, or the part of it at a path, still has its value.
-    flags: FxHashMap<(LocalId, Path), ValueId>,
+    /// The ownership cell of a local, or of the part of it at a path.
+    cells: FxHashMap<(LocalId, Path), u32>,
+    /// How many ownership cells the body has.
+    made_cells: u32,
+    /// The cells that have to hold their value for what drops now.
+    guards: Vec<u32>,
     /// The parts that are moved somewhere, of each local.
     parts: FxHashMap<LocalId, Vec<Path>>,
     /// Which alternative of an `|` pattern matched.
@@ -60,8 +67,48 @@ pub(crate) struct Mark {
     pub(crate) temps: usize,
 }
 
+/// The functions of `std` that handle the references of a counted type.
+struct Counted {
+    retain: Option<DefId>,
+    release: Option<DefId>,
+    /// All of them.
+    others: Vec<DefId>,
+}
+
+fn counted(map: &DefMap, def: DefId) -> Option<Counted> {
+    let (module, names): (&str, &[&str]) = if is_box(map, def) {
+        let names = &["box_retain", "box_payload", "box_isolate", "box_destroy"];
+        ("mem", names)
+    } else if is_list(map, def) {
+        ("list", &["list_retain", "list_destroy", "list_isolate"])
+    } else {
+        return None;
+    };
+    let prefix = if is_box(map, def) { "box" } else { "list" };
+    let item = |name: &str| map.std_item(module, name);
+    Some(Counted {
+        retain: item(&format!("{prefix}_retain")),
+        release: item(&format!("{prefix}_release")),
+        others: names.iter().filter_map(|name| item(name)).collect(),
+    })
+}
+
+/// The function of `std` named `name` that handles the references of a
+/// `String`.
+fn string_glue(map: &DefMap, name: &str) -> Option<Instance> {
+    Some((map.std_item("text", name)?, TyList::new(&[])))
+}
+
 /// The `drop` method that `ty` has of its own.
 fn drop_method(cx: &Cx<'_>, map: &DefMap, ty: Ty) -> Option<Instance> {
+    if ty == Ty::String {
+        return string_glue(map, "string_release");
+    }
+    if let Ty::Adt(def, args) = ty
+        && let Some(glue) = counted(map, def)
+    {
+        return Some((glue.release?, args));
+    }
     if !implements_drop(cx, map, ty) {
         return None;
     }
@@ -76,7 +123,7 @@ fn held(cx: &Cx<'_>, map: &DefMap, ty: Ty) -> Vec<Ty> {
     let Ty::Adt(def, args) = ty else {
         return Vec::new();
     };
-    if map.array_def() == Some(def) {
+    if map.array_def() == Some(def) || is_counted(map, def) {
         return args.as_slice().first().copied().into_iter().collect();
     }
     let Some(sig) = adt_instance(cx, (def, args)) else {
@@ -98,6 +145,16 @@ pub(crate) fn drop_methods(
         return;
     }
     found.extend(drop_method(cx, map, ty));
+    if ty == Ty::String {
+        found.extend(string_glue(map, "string_retain"));
+    }
+    if let Ty::Adt(def, args) = ty
+        && let Some(glue) = counted(map, def)
+    {
+        // The compiler also calls these where a value is copied, read or
+        // written.
+        found.extend(glue.others.into_iter().map(|function| (function, args)));
+    }
     for inner in held(cx, map, ty) {
         mote_base::stack_guard(|| drop_methods(cx, map, inner, seen, found));
     }
@@ -222,10 +279,11 @@ impl Lowerer<'_, '_> {
             }
             match cleanup {
                 Cleanup::Local(local) => self.drop_local(local),
-                Cleanup::Part(address, ty, flag) => {
-                    let done = flag.map(|flag| self.only_if(flag, Type::I8, 0, IntPred::Ne));
-                    self.drop_at(Some(address), ty, None, &[]);
-                    self.join(done);
+                Cleanup::Part(address, ty, cell) => {
+                    self.guarded(cell, |this| this.drop_at(Some(address), ty, None, &[]));
+                    if let Some(cell) = cell {
+                        self.mark_cell(cell, false);
+                    }
                 }
                 Cleanup::Close(call) => {
                     // A call of a `close` that returns cannot diverge.
@@ -289,7 +347,13 @@ impl Lowerer<'_, '_> {
             ExprKind::Comptime { .. } => self.refs.is_none(),
             _ => false,
         };
-        if !fresh && !moved {
+        let copied = !fresh
+            && !moved
+            && self
+                .drops
+                .as_ref()
+                .is_some_and(|d| d.facts.copies.contains(&id));
+        if !fresh && !moved && !copied {
             return;
         }
         if moved {
@@ -304,6 +368,9 @@ impl Lowerer<'_, '_> {
             self.store_to(slot, ty, value);
             slot
         });
+        if copied {
+            self.retain_at(slot, ty);
+        }
         if let Some(drops) = &mut self.drops {
             drops.temps.push(Temp {
                 expr: id,
@@ -344,45 +411,60 @@ impl Lowerer<'_, '_> {
         drops.temps.iter().rev().find(|t| t.expr == id)?.slot
     }
 
-    fn flag(&mut self, local: LocalId, path: &[u32]) -> Option<ValueId> {
-        self.drops
-            .as_ref()?
-            .flags
-            .get(&(local, path.to_vec()))
-            .copied()
+    fn cell(&self, local: LocalId, path: &[u32]) -> Option<u32> {
+        let cells = &self.drops.as_ref()?.cells;
+        cells.get(&(local, path.to_vec())).copied()
     }
 
-    fn store_flag(&mut self, slot: ValueId, set: bool) {
-        let value = self.b.iconst(Type::I8, u128::from(set));
-        self.b.emit(
-            Op::Store {
-                value,
-                ptr: slot,
-                align: 1,
-            },
-            &[],
-            None,
-        );
+    fn new_cell(&mut self) -> u32 {
+        let Some(drops) = &mut self.drops else {
+            mote_base::ice!("a cell in a body that drops nothing");
+        };
+        drops.made_cells += 1;
+        drops.made_cells - 1
     }
 
-    /// Sets the flags of the part at `path` and of the parts inside it.
-    pub(super) fn set_flag(&mut self, local: LocalId, path: &[u32], set: bool) {
+    fn mark_cell(&mut self, cell: u32, owned: bool) {
+        self.b.emit(Op::Own { cell, owned }, &[], None);
+    }
+
+    /// Runs `drop` for what it drops only where `cell` holds its value.
+    fn guarded(&mut self, cell: Option<u32>, drop: impl FnOnce(&mut Self)) {
+        let before = self.drops.as_ref().map_or(0, |d| d.guards.len());
+        if let Some(drops) = &mut self.drops {
+            drops.guards.extend(cell);
+        }
+        drop(self);
+        if let Some(drops) = &mut self.drops {
+            drops.guards.truncate(before);
+        }
+    }
+
+    /// The cells of a local whose path `wanted` accepts, in the order of
+    /// their paths.
+    fn mark_cells(&mut self, local: LocalId, owned: bool, wanted: impl Fn(&[u32]) -> bool) {
         let Some(drops) = &self.drops else {
             return;
         };
         #[allow(clippy::disallowed_methods)] // sorted below
-        let mut found: Vec<(Path, ValueId)> = drops
-            .flags
+        let mut found: Vec<(Path, u32)> = drops
+            .cells
             .iter()
-            .filter(|((l, p), _)| {
-                *l == local && (if set { p.starts_with(path) } else { p == path })
-            })
-            .map(|((_, p), &slot)| (p.clone(), slot))
+            .filter(|((l, p), _)| *l == local && wanted(p))
+            .map(|((_, p), &cell)| (p.clone(), cell))
             .collect();
         found.sort_unstable();
-        for (_, slot) in found {
-            self.store_flag(slot, set);
+        for (_, cell) in found {
+            self.mark_cell(cell, owned);
         }
+    }
+
+    /// Gives the part at `path` and the parts inside it their value, or says
+    /// that the part at `path` has gone.
+    pub(super) fn set_flag(&mut self, local: LocalId, path: &[u32], set: bool) {
+        self.mark_cells(local, set, |p| {
+            if set { p.starts_with(path) } else { p == path }
+        });
     }
 
     /// Gives a local that now has its value, or none yet, to the innermost
@@ -398,15 +480,34 @@ impl Lowerer<'_, '_> {
         let mut paths = vec![Path::new()];
         paths.extend(drops.parts.get(&local).into_iter().flatten().cloned());
         for path in paths {
-            let known = self.flag(local, &path);
-            let slot = known.unwrap_or_else(|| self.new_slot(Ty::Bool));
-            self.store_flag(slot, has_value);
+            let known = self.cell(local, &path);
+            let cell = known.unwrap_or_else(|| self.new_cell());
+            self.mark_cell(cell, has_value);
             if let Some(drops) = &mut self.drops {
-                drops.flags.insert((local, path), slot);
+                drops.cells.insert((local, path), cell);
             }
         }
         if let Some(scope) = self.drops.as_mut().and_then(|d| d.scopes.last_mut()) {
             scope.push(Cleanup::Local(local));
+        }
+    }
+
+    /// Drops what statement `at` of the block `id` used last, where no program
+    /// can tell when it is dropped.
+    pub(super) fn release(&mut self, id: ExprId, at: usize) {
+        let Some(drops) = &self.drops else {
+            return;
+        };
+        let found = drops.facts.released.get(&id).into_iter().flatten();
+        let due: Vec<LocalId> = found.filter(|r| r.0 == at).map(|r| r.1).collect();
+        for local in due.into_iter().rev() {
+            let ty = self.body.typed.local(local).ty;
+            if self.b.current().is_some()
+                && self.cell(local, &[]).is_some()
+                && !observable_drop(self.cx, &self.map, ty)
+            {
+                self.drop_local(local);
+            }
         }
     }
 
@@ -423,7 +524,7 @@ impl Lowerer<'_, '_> {
         self.drop_at(address, ty, Some(local), &[]);
     }
 
-    /// Drops the value of type `ty` at `address`. `local` says whose flags
+    /// Drops the value of type `ty` at `address`. `local` says whose cells
     /// guard it, and `skip` which parts it no longer has.
     pub(super) fn drop_at(
         &mut self,
@@ -435,8 +536,23 @@ impl Lowerer<'_, '_> {
         self.drop_part(address, ty, local, &mut Vec::new(), skip);
     }
 
-    /// [`Self::drop_at`] of the part of an owner at `path`.
+    /// [`Self::drop_at`] of the part of an owner at `path`. The owner no
+    /// longer has that part, or any inside it.
     pub(super) fn drop_part(
+        &mut self,
+        address: Option<ValueId>,
+        ty: Ty,
+        local: Option<LocalId>,
+        path: &mut Path,
+        skip: &[Path],
+    ) {
+        self.drop_walk(address, ty, local, path, skip);
+        if let Some(local) = local {
+            self.mark_cells(local, false, |p| p.starts_with(path));
+        }
+    }
+
+    fn drop_walk(
         &mut self,
         address: Option<ValueId>,
         ty: Ty,
@@ -447,11 +563,11 @@ impl Lowerer<'_, '_> {
         if !needs_drop(self.cx, &self.map, ty) || skip.contains(path) {
             return;
         }
-        let guard = local.and_then(|local| self.flag(local, path));
-        let done = guard.map(|slot| self.only_if(slot, Type::I8, 0, IntPred::Ne));
-        self.call_drop(address, ty);
-        self.drop_held(address, ty, local, path, skip);
-        self.join(done);
+        let cell = local.and_then(|local| self.cell(local, path));
+        self.guarded(cell, |this| {
+            this.call_drop(address, ty);
+            this.drop_held(address, ty, local, path, skip);
+        });
     }
 
     /// Goes on only where the number in `slot` compares to `value` as `pred`
@@ -484,8 +600,26 @@ impl Lowerer<'_, '_> {
         }
     }
 
+    /// Gives the value of type `ty` at `address` references of its own.
+    pub(super) fn retain_at(&mut self, address: Option<ValueId>, ty: Ty) {
+        let was = std::mem::replace(&mut self.retaining, true);
+        self.drop_walk(address, ty, None, &mut Vec::new(), &[]);
+        self.retaining = was;
+    }
+
     fn call_drop(&mut self, address: Option<ValueId>, ty: Ty) {
-        let Some((method, args)) = drop_method(self.cx, &self.map, ty) else {
+        let found = if self.retaining {
+            // A copy of a counted value adds the reference that its drop
+            // releases.
+            match ty {
+                Ty::String => string_glue(&self.map, "string_retain"),
+                Ty::Adt(def, args) => counted(&self.map, def).and_then(|g| Some((g.retain?, args))),
+                _ => None,
+            }
+        } else {
+            drop_method(self.cx, &self.map, ty)
+        };
+        let Some((method, args)) = found else {
             return;
         };
         let signature = item_signature(self.cx, method);
@@ -498,19 +632,23 @@ impl Lowerer<'_, '_> {
         let name = instance_name(self.cx, &map, method, args);
         self.refer(name.clone(), Ref::Function((method, args)));
         let address = address.unwrap_or_else(|| self.b.emit1(Op::Null, Type::Ptr, None));
-        let callee = Callee::Direct(CalleeRef {
+        let glue = CalleeRef {
             name,
-            sig: ir_sig.clone(),
+            sig: ir_sig,
             suspends: false,
-        });
-        self.b.emit(
-            Op::Call {
-                callee,
-                args: vec![address],
-            },
-            &ir_sig.rets,
-            None,
-        );
+        };
+        if self.retaining {
+            let op = Op::Retain { ptr: address, glue };
+            self.b.emit(op, &[], None);
+            return;
+        }
+        let cells = self.drops.as_ref().map(|d| d.guards.clone());
+        let op = Op::DropValue {
+            ptr: address,
+            glue,
+            cells: cells.unwrap_or_default(),
+        };
+        self.b.emit(op, &[], None);
     }
 
     fn drop_held(
@@ -543,7 +681,7 @@ impl Lowerer<'_, '_> {
             for (field, &inner) in types.first().into_iter().flatten().enumerate() {
                 let at = self.part_address(address, ty, 0, field as u32);
                 path.push(field as u32);
-                mote_base::stack_guard(|| self.drop_part(at, inner, local, path, skip));
+                mote_base::stack_guard(|| self.drop_walk(at, inner, local, path, skip));
                 path.pop();
             }
             return;
@@ -628,9 +766,15 @@ impl Lowerer<'_, '_> {
             match moved_part(&typed.typed, from) {
                 Some((local, path)) => {
                     if !drops.facts.taking.contains(&pat) {
+                        self.copy_bindings(&bound);
                         return;
                     }
                     self.set_flag(local, &path, false);
+                }
+                // The value stays where it was read, as an element does.
+                None if self.temp_slot(from).is_none() && self.is_place(from) => {
+                    self.copy_bindings(&bound);
+                    return;
                 }
                 None => self.take(from),
             }
@@ -649,6 +793,20 @@ impl Lowerer<'_, '_> {
             }
         }
         for local in bound {
+            self.own(local, true);
+        }
+    }
+
+    /// Makes owners of the bindings that hold copies of what a place keeps.
+    fn copy_bindings(&mut self, bound: &[LocalId]) {
+        let params = &mote_types::generics_of(self.cx, self.body_instance.0).params;
+        for &local in bound {
+            let ty = self.body.typed.local(local).ty;
+            if !needs_drop(self.cx, &self.map, ty) || is_move_only(self.cx, &self.map, params, ty) {
+                continue;
+            }
+            let address = self.local_slot(local);
+            self.retain_at(address, ty);
             self.own(local, true);
         }
     }
@@ -878,21 +1036,21 @@ impl Lowerer<'_, '_> {
 
     fn keep(&mut self, address: Option<ValueId>, ty: Ty, when: &[(ValueId, usize)]) {
         let address = address.unwrap_or_else(|| self.b.emit1(Op::Null, Type::Ptr, None));
-        let flag = (!when.is_empty()).then(|| {
-            let flag = self.new_slot(Ty::Bool);
-            self.store_flag(flag, false);
+        let cell = (!when.is_empty()).then(|| {
+            let cell = self.new_cell();
+            self.mark_cell(cell, false);
             let ends: Vec<BlockId> = when
                 .iter()
                 .map(|&(chosen, index)| self.only_if(chosen, Type::I32, index as u128, IntPred::Eq))
                 .collect();
-            self.store_flag(flag, true);
+            self.mark_cell(cell, true);
             for &done in ends.iter().rev() {
                 self.join(Some(done));
             }
-            flag
+            cell
         });
         if let Some(scope) = self.drops.as_mut().and_then(|d| d.scopes.last_mut()) {
-            scope.push(Cleanup::Part(address, ty, flag));
+            scope.push(Cleanup::Part(address, ty, cell));
         }
     }
 

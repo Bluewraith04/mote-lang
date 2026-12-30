@@ -1,0 +1,16 @@
+fn main() {
+    var list = List.filled(2, 1)
+    for i in 0..3 {
+        let before = list.len()
+        list.push(i)
+        println(before)
+    }
+    for i in 0..3 {
+        let before = list
+        println(before.len())
+        list.push(i)
+    }
+    let kept = list
+    list.push(9)
+    println(kept.len())
+}

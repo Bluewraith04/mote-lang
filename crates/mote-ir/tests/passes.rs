@@ -219,3 +219,51 @@ b0(%0: i32x4, %1: f64x2):
         print_function(&f)
     );
 }
+
+/// A local that one path gives away, dropped where its scope ends.
+const MOVED_ON_ONE_PATH: &str = "
+func @f(i64) -> () level=L0 ptr=64 {
+  slot s0 size=8 align=8
+b0(%0: i64):
+  %1: ptr = slot s0
+  own 0
+  %2: i1 = icmp eq %0, %0
+  cond_br %2, b1(), b2()
+b1():
+  disown 0
+  br b2()
+b2():
+  drop_value @g(%1) : (ptr) -> () if 0
+  disown 0
+  ret
+}
+";
+
+fn drops(f: &Function) -> usize {
+    let drop = |op: &Op| matches!(op, Op::DropValue { .. });
+    f.insts.iter().filter(|i| drop(&i.op)).count()
+}
+
+#[test]
+fn a_drop_after_a_move_on_one_path_tests_a_flag() {
+    let mut f = function(MOVED_ON_ONE_PATH);
+    assert_eq!(function(&print_function(&f)), f);
+    run_pipeline(&[&InsertOwnership], &mut f, |_, _| {}).expect("the pass runs");
+    assert_eq!(slots(&f), 2);
+    assert_eq!(f.blocks.len(), 5);
+    assert_eq!(drops(&f), 1);
+}
+
+#[test]
+fn a_drop_of_a_local_that_is_always_there_needs_no_flag() {
+    let mut f = function(&MOVED_ON_ONE_PATH.replace("b1():\n  disown 0\n", "b1():\n"));
+    run_pipeline(&[&InsertOwnership], &mut f, |_, _| {}).expect("the pass runs");
+    assert_eq!((slots(&f), f.blocks.len(), drops(&f)), (1, 3, 1));
+}
+
+#[test]
+fn a_drop_of_a_local_that_is_always_gone_is_removed() {
+    let mut f = function(&MOVED_ON_ONE_PATH.replace("  own 0\n", "  own 0\n  disown 0\n"));
+    run_pipeline(&[&InsertOwnership], &mut f, |_, _| {}).expect("the pass runs");
+    assert_eq!((slots(&f), drops(&f)), (1, 0));
+}

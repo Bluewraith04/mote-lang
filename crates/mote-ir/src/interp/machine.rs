@@ -39,13 +39,8 @@ pub enum Target {
     Function(Arc<Function>),
     /// A value computed on its own, such as a constant.
     Value(ConstValue, Ty),
-    /// An operation on lists or strings; `size` and `aggregate` describe an
-    /// element.
-    Operation {
-        op: CompileOp,
-        size: u64,
-        aggregate: bool,
-    },
+    /// An operation on strings or the target.
+    Operation(CompileOp),
 }
 
 /// Finds what a called name stands for. `None` when it has errors, which are
@@ -86,10 +81,6 @@ pub struct Memory {
     limit: u64,
     over: bool,
     strings: FxHashMap<Arc<str>, Ptr>,
-    /// Elements that lists share: a list sees the first of one.
-    buffers: Vec<Vec<Blob>>,
-    /// The buffer and length of each list handle.
-    lists: Vec<(usize, usize)>,
 }
 
 impl Memory {
@@ -100,8 +91,6 @@ impl Memory {
             limit,
             over: false,
             strings: FxHashMap::default(),
-            buffers: Vec::new(),
-            lists: Vec::new(),
         }
     }
 
@@ -217,11 +206,18 @@ impl Heap for Memory {
         Some(ptr)
     }
 
-    fn list(&mut self, items: Vec<Blob>) -> Option<u64> {
-        self.charge(items.iter().map(|b| b.bytes.len() as u64).sum())?;
-        let length = items.len();
-        self.buffers.push(items);
-        Some(self.handle(self.buffers.len() - 1, length))
+    fn list(&mut self, items: Vec<Blob>, stride: u64, first: u64) -> Option<Ptr> {
+        let size = first.checked_add(stride.checked_mul(items.len() as u64)?)?;
+        self.charge(size)?;
+        let mut blob = Blob::zeroed(size);
+        // The immortal flag is the second bit of the upper half of word 0.
+        blob.set_int(0, 8, 1 << 33);
+        blob.set_int(16, 8, items.len() as u128);
+        blob.set_int(24, 8, items.len() as u128);
+        for (at, item) in items.iter().enumerate() {
+            blob.write(first + stride * at as u64, item);
+        }
+        Some(self.add(blob, true))
     }
 
     fn array(&mut self, items: Vec<Blob>, stride: u64) -> Option<Ptr> {
@@ -259,9 +255,14 @@ impl Heap for Memory {
         std::str::from_utf8(bytes).ok().map(Arc::from)
     }
 
-    fn read_list(&self, handle: u64) -> Option<Vec<Blob>> {
-        let &(buffer, length) = self.lists.get(handle as usize)?;
-        Some(self.buffers[buffer][..length].to_vec())
+    fn read_list(&self, ptr: Ptr, stride: u64, first: u64) -> Option<Vec<Blob>> {
+        let header = self.at(ptr, 32).ok()?;
+        let length = header.blob.int(ptr.offset + 16, 8) as u64;
+        let elements = Ptr {
+            offset: ptr.offset + first,
+            ..ptr
+        };
+        self.read_array(elements, stride, length)
     }
 }
 
@@ -440,6 +441,8 @@ impl Machine<'_, '_> {
                         crate::ir::Callee::Intrinsic(
                             crate::ir::Intrinsic::HeapState
                             | crate::ir::Intrinsic::Clock
+                            | crate::ir::Intrinsic::Entropy
+                            | crate::ir::Intrinsic::SeedVariable
                             | crate::ir::Intrinsic::AtomicAdd32,
                         ) => return Err(Stop::Outside("the heap of the running program")),
                         crate::ir::Callee::Intrinsic(crate::ir::Intrinsic::MarkUninit) => {
@@ -498,40 +501,11 @@ impl Machine<'_, '_> {
                             continue;
                         }
                     };
-                    let target = match self.functions.get(&name) {
-                        Some(known) => Target::Function(Arc::clone(known)),
-                        None => self.loader.load(&name).ok_or(Stop::Reported)?,
-                    };
-                    match target {
-                        Target::Function(next) => {
-                            self.functions
-                                .entry(name)
-                                .or_insert_with(|| Arc::clone(&next));
-                            self.enter(next, args)?;
-                        }
-                        Target::Operation {
-                            op,
-                            size,
-                            aggregate,
-                        } => {
-                            let pointer = u64::from(function.pointer_bits / 8);
-                            let element = Element {
-                                size,
-                                aggregate,
-                                pointer,
-                            };
-                            let value = self.memory.operate(op, &args, element)?;
-                            self.give(&function, id.index(), value);
-                        }
-                        Target::Value(value, ty) => {
-                            let value = self.loader.make(&value, ty, &mut self.memory);
-                            if self.memory.over {
-                                return Err(Stop::Memory);
-                            }
-                            let value = value.ok_or(Stop::Reported)?;
-                            self.give(&function, id.index(), Some(value));
-                        }
-                    }
+                    self.call(&function, id.index(), name, args)?;
+                }
+                Op::Retain { ptr, glue } | Op::DropValue { ptr, glue, .. } => {
+                    let args = vec![frame.get(*ptr).clone()];
+                    self.call(&function, id.index(), glue.name.clone(), args)?;
                 }
                 Op::Ret(values) => {
                     let value = values.first().map(|&v| frame.get(v).clone());
@@ -583,6 +557,41 @@ impl Machine<'_, '_> {
                 _ => self.step(&function, id.index())?,
             }
         }
+    }
+
+    /// Runs what `name` stands for, for the instruction `inst` of `function`.
+    fn call(
+        &mut self,
+        function: &Function,
+        inst: usize,
+        name: String,
+        args: Vec<V>,
+    ) -> Result<(), Stop> {
+        let target = match self.functions.get(&name) {
+            Some(known) => Target::Function(Arc::clone(known)),
+            None => self.loader.load(&name).ok_or(Stop::Reported)?,
+        };
+        match target {
+            Target::Function(next) => {
+                self.functions
+                    .entry(name)
+                    .or_insert_with(|| Arc::clone(&next));
+                self.enter(next, args)?;
+            }
+            Target::Operation(op) => {
+                let value = self.memory.operate(op, &args)?;
+                self.give(function, inst, value);
+            }
+            Target::Value(value, ty) => {
+                let value = self.loader.make(&value, ty, &mut self.memory);
+                if self.memory.over {
+                    return Err(Stop::Memory);
+                }
+                let value = value.ok_or(Stop::Reported)?;
+                self.give(function, inst, Some(value));
+            }
+        }
+        Ok(())
     }
 
     /// Sets the result of an instruction of the top frame.
@@ -652,6 +661,24 @@ impl Machine<'_, '_> {
                     UnOp::Fneg => float_bits(-float(bits, ty), ty),
                 }))
             }
+            // An address stepped by a number is still an address, so the
+            // code of `std` that finds its way inside a block runs here.
+            Op::Binary(op @ (BinOp::Add | BinOp::Sub), a, b)
+                if matches!((frame.get(*a), frame.get(*b)), (V::Ptr(_), V::Int(_))) =>
+            {
+                stepped(*op, frame.get(*a), frame.get(*b)).map(V::Ptr)
+            }
+            Op::Overflow(op, a, b)
+                if matches!((frame.get(*a), frame.get(*b)), (V::Ptr(_), V::Int(_)))
+                    && matches!(op, OvfOp::AddS | OvfOp::AddU | OvfOp::SubS | OvfOp::SubU) =>
+            {
+                let op = match op {
+                    OvfOp::AddS | OvfOp::AddU => BinOp::Add,
+                    _ => BinOp::Sub,
+                };
+                frame.values[inst.results[1].index()] = V::Int(0);
+                stepped(op, frame.get(*a), frame.get(*b)).map(V::Ptr)
+            }
             Op::Binary(op, a, b) => {
                 let ty = function.ty(*a);
                 Some(V::Int(binary(
@@ -702,7 +729,12 @@ impl Machine<'_, '_> {
                 let from = function.ty(*a);
                 let to = result_ty.unwrap_or(from);
                 match (op, frame.get(*a)) {
-                    (CastOp::Bitcast, V::Ptr(p)) if to == Type::Ptr => Some(V::Ptr(*p)),
+                    // An address keeps what it points at as a number too.
+                    (CastOp::Bitcast, V::Ptr(p))
+                        if to == Type::Ptr || width(to) == u32::from(function.pointer_bits) =>
+                    {
+                        Some(V::Ptr(*p))
+                    }
                     _ => Some(V::Int(cast(*op, frame.int(*a)?, from, to, width))),
                 }
             }
@@ -842,6 +874,10 @@ impl Machine<'_, '_> {
             | Op::Ret(_)
             | Op::Fault { .. }
             | Op::Unreachable => mote_base::ice!("a transfer of control run as a step"),
+            Op::Retain { .. } | Op::DropValue { .. } => {
+                mote_base::ice!("a call of glue run as a step")
+            }
+            Op::Own { .. } => mote_base::ice!("an ownership marker after level L0"),
         };
         if let (Some(result), Some(value)) = (result, value) {
             frame.values[result.index()] = value;
@@ -1067,6 +1103,19 @@ fn float_bits(value: f64, ty: Type) -> u128 {
     }
 }
 
+/// The pointer `at` moved `by` bytes on or back.
+fn stepped(op: BinOp, at: &V, by: &V) -> Option<Ptr> {
+    let (V::Ptr(at), V::Int(by)) = (at, by) else {
+        return None;
+    };
+    let by = *by as u64;
+    let offset = match op {
+        BinOp::Sub => at.offset.wrapping_sub(by),
+        _ => at.offset.wrapping_add(by),
+    };
+    Some(Ptr { offset, ..*at })
+}
+
 fn binary(op: BinOp, a: u128, b: u128, ty: Type, bits: u32) -> Result<u128, Stop> {
     if op.is_float() {
         let (x, y) = (float(a, ty), float(b, ty));
@@ -1207,87 +1256,7 @@ fn cast(op: CastOp, value: u128, from: Type, to: Type, width: impl Fn(Type) -> u
     }
 }
 
-/// What the elements of a list are.
-#[derive(Clone, Copy)]
-struct Element {
-    size: u64,
-    aggregate: bool,
-    /// The size of a pointer, which a list handle and a string are.
-    pointer: u64,
-}
-
 impl Memory {
-    fn handle(&mut self, buffer: usize, length: usize) -> u64 {
-        self.lists.push((buffer, length));
-        self.lists.len() as u64 - 1
-    }
-
-    fn view(&self, list: &V, pointer: u64) -> Result<(usize, usize), Stop> {
-        let handle = match list {
-            V::Agg(blob) => blob.int(0, pointer),
-            V::Int(handle) => *handle,
-            V::Ptr(_) => return Err(Stop::Address),
-        };
-        self.lists
-            .get(handle as usize)
-            .copied()
-            .ok_or(Stop::Invalid("a list that was never made"))
-    }
-
-    fn list_value(handle: u64, pointer: u64) -> V {
-        let mut blob = Blob::zeroed(pointer);
-        blob.set_int(0, pointer, u128::from(handle));
-        V::Agg(Rc::new(blob))
-    }
-
-    /// Adds `item` to the list at `target`, which gets a new handle.
-    fn push(&mut self, target: Ptr, item: Option<&V>, element: Element) -> Result<(), Stop> {
-        let handle = self
-            .at(target, element.pointer)?
-            .blob
-            .int(target.offset, element.pointer);
-        let (mut buffer, length) = self.view(&V::Int(handle), element.pointer)?;
-        let mut blob = Blob::zeroed(element.size);
-        if let Some(item) = item {
-            put(&mut blob, 0, element.size, item);
-        }
-        self.charge(element.size.max(1)).ok_or(Stop::Memory)?;
-        // Another list has added to the buffer since this one was made.
-        if self.buffers[buffer].len() != length {
-            let copy = self.buffers[buffer][..length].to_vec();
-            self.charge(element.size * length as u64)
-                .ok_or(Stop::Memory)?;
-            self.buffers.push(copy);
-            buffer = self.buffers.len() - 1;
-        }
-        self.buffers[buffer].push(blob);
-        let handle = self.handle(buffer, length + 1);
-        self.at_mut(target, element.pointer)?.set_int(
-            target.offset,
-            element.pointer,
-            u128::from(handle),
-        );
-        Ok(())
-    }
-
-    /// Adds text to the string at `target`, which gets a new string.
-    fn append(&mut self, target: Ptr, text: &str, pointer: u64) -> Result<(), Stop> {
-        let slot = &self.at(target, pointer)?.blob;
-        let held = *slot
-            .ptrs
-            .get(&target.offset)
-            .ok_or(Stop::Invalid("a string that was never made"))?;
-        let old = self
-            .read_string(held, None)
-            .ok_or(Stop::Invalid("a string that is not text"))?;
-        let mut new = String::from(&*old);
-        new.push_str(text);
-        let new = self.string(&Arc::from(new.as_str())).ok_or(Stop::Memory)?;
-        self.at_mut(target, pointer)?
-            .set_ptr(target.offset, pointer, new);
-        Ok(())
-    }
-
     /// The text a string slice shows.
     fn text_of(&mut self, value: &V) -> Result<Arc<str>, Stop> {
         let V::Agg(slice) = value else {
@@ -1302,63 +1271,8 @@ impl Memory {
             .ok_or(Stop::Invalid("bytes that are not text"))
     }
 
-    fn operate(&mut self, op: CompileOp, args: &[V], element: Element) -> Result<Option<V>, Stop> {
-        let target = |at: usize| match args.get(at) {
-            Some(V::Ptr(p)) => Ok(*p),
-            _ => Err(Stop::Invalid("a change of a value without storage")),
-        };
-        let pointer = element.pointer;
+    fn operate(&mut self, op: CompileOp, args: &[V]) -> Result<Option<V>, Stop> {
         Ok(match op {
-            CompileOp::ListNew => {
-                self.buffers.push(Vec::new());
-                let handle = self.handle(self.buffers.len() - 1, 0);
-                Some(Self::list_value(handle, pointer))
-            }
-            CompileOp::ListPush => {
-                let item = (element.size > 0).then(|| &args[1]);
-                self.push(target(0)?, item, element)?;
-                None
-            }
-            CompileOp::ListLen => {
-                let (_, length) = self.view(&args[0], pointer)?;
-                Some(V::Int(length as u128))
-            }
-            CompileOp::ListIndex => {
-                let (buffer, length) = self.view(&args[0], pointer)?;
-                let V::Int(index) = args[1] else {
-                    return Err(Stop::Address);
-                };
-                let index = index as i64;
-                let found = usize::try_from(index).ok().filter(|&at| at < length);
-                let Some(at) = found else {
-                    return Err(Stop::Fault(format!(
-                        "index out of bounds: index {index} out of bounds for length {length}"
-                    )));
-                };
-                let blob = &self.buffers[buffer][at];
-                match element.size {
-                    0 => None,
-                    _ if element.aggregate => Some(V::Agg(Rc::new(blob.clone()))),
-                    size => Some(scalar(blob, 0, size)?),
-                }
-            }
-            CompileOp::StringNew => {
-                let empty = self.string(&Arc::from("")).ok_or(Stop::Memory)?;
-                Some(V::Ptr(empty))
-            }
-            CompileOp::StringPush => {
-                let V::Int(code) = args[1] else {
-                    return Err(Stop::Address);
-                };
-                let c = char::from_u32(code as u32).ok_or(Stop::Invalid("not a character"))?;
-                self.append(target(0)?, c.encode_utf8(&mut [0; 4]), pointer)?;
-                None
-            }
-            CompileOp::StringPushStr => {
-                let text = self.text_of(&args[1])?;
-                self.append(target(0)?, &text, pointer)?;
-                None
-            }
             CompileOp::SameText => {
                 let same = self.text_of(&args[0])? == self.text_of(&args[1])?;
                 Some(V::Int(u128::from(same)))

@@ -10,11 +10,18 @@ import pkg.mem.UnsafeMutablePointer
 import pkg.mem.UnsafeMutableRawPointer
 import pkg.mem.UnsafePointer
 import pkg.mem.size
+import pkg.rt.alloc.DEPTH
+import pkg.rt.alloc.WAITING
+import pkg.rt.alloc.WARNED
 import pkg.rt.alloc.checked
+import pkg.rt.alloc.complain
 import pkg.rt.alloc.hand_back
 import pkg.rt.alloc.heap_fault
+import pkg.rt.alloc.interpreted
+import pkg.rt.alloc.kept
 import pkg.rt.alloc.obtain
 import pkg.rt.sys.atomic_add32
+import pkg.sys
 
 // The offsets of the words of a header.
 const LOCAL: USize = 0
@@ -34,6 +41,9 @@ const ATOMIC_MAX: UInt32 = 2147483647
 
 /// The entries of a chunk of a walk.
 const CHUNK: USize = 4096
+
+/// How many destroys that keep their order run inside each other.
+const DEEPEST: USize = 4096
 
 /// The objects a walk has yet to visit, each with a number that says what it is.
 pub(pkg) struct Pending {
@@ -101,6 +111,17 @@ extend Pending {
         self.count += 1
     }
 
+    /// Gives back the memory of a list with no entries.
+    pub(pkg) fn close(var self) {
+        if self.top != 0 {
+            // SAFETY: the chunk is the last of the list and nothing reads it.
+            unsafe {
+                hand_back(self.top, chunk_bytes(), size<USize>())
+            }
+            self.top = 0
+        }
+    }
+
     /// The newest object of a walk that is not over, and its number.
     pub(pkg) fn pop(var self) -> (USize, USize) {
         let word = size<USize>()
@@ -109,11 +130,11 @@ extend Pending {
         unsafe {
             let at = self.top + (1 + 2 * self.count) * word
             let found = (entry(at), entry(at + word))
-            if self.count == 0 {
+            if self.count == 0 && entry(self.top) != 0 {
                 let before = entry(self.top)
                 hand_back(self.top, chunk_bytes(), word)
                 self.top = before
-                self.count = if before == 0 { 0 } else { CHUNK }
+                self.count = CHUNK
             }
             found
         }
@@ -183,6 +204,36 @@ pub(pkg) unsafe fn release(object: USize) -> Bool {
     }
 }
 
+/// The references to an object; 0 for an immortal one.
+pub(pkg) unsafe fn count(object: USize) -> UInt32 {
+    // SAFETY: the caller states a live object.
+    unsafe {
+        let flags = word(object + FLAGS)
+        if flags & IMMORTAL != 0 {
+            0
+        } else if flags & SHARED == 0 {
+            word(object + LOCAL)
+        } else {
+            atomic_add32((object + ATOMIC) as UnsafeMutableRawPointer, 0)
+        }
+    }
+}
+
+/// Whether the reference of the caller is the only one. A shared object that
+/// has one reference stops being shared, so that it may be written.
+pub(pkg) unsafe fn unique(object: USize) -> Bool {
+    // SAFETY: the caller states a live object.
+    unsafe {
+        if count(object) != 1 {
+            return false
+        }
+        if word(object + FLAGS) & SHARED != 0 {
+            init(object)
+        }
+        true
+    }
+}
+
 /// Moves the count of one object to its atomic count; `false` when it is shared
 /// or immortal.
 unsafe fn promote(object: USize) -> Bool {
@@ -204,7 +255,7 @@ unsafe fn promote(object: USize) -> Bool {
 pub(pkg) unsafe fn share(object: USize, kind: USize, var children: fn(USize, USize, var Pending)) {
     var pending = Pending.empty()
     pending.push(object, kind)
-    while pending.top != 0 {
+    while pending.count != 0 {
         let (next, of) = pending.pop()
         // SAFETY: the caller states that `children` pushes live objects.
         if unsafe {
@@ -213,6 +264,7 @@ pub(pkg) unsafe fn share(object: USize, kind: USize, var children: fn(USize, USi
             children(of, next, var pending)
         }
     }
+    pending.close()
 }
 
 /// Frees an object whose last reference is gone, and all that dies with it.
@@ -221,8 +273,57 @@ pub(pkg) unsafe fn share(object: USize, kind: USize, var children: fn(USize, USi
 pub(pkg) unsafe fn destroy(object: USize, kind: USize, var drop: fn(USize, USize, var Pending)) {
     var pending = Pending.empty()
     pending.push(object, kind)
-    while pending.top != 0 {
+    while pending.count != 0 {
         let (next, of) = pending.pop()
         drop(of, next, var pending)
+    }
+    pending.close()
+}
+
+/// Calls the function of one object at `glue` with `object`.
+unsafe fn run_glue(glue: USize, object: USize) {
+    // The compiler writes this body.
+    sys.contract_violated()
+}
+
+/// Destroys an object whose last reference is gone, by calling `glue` on it.
+///
+/// A destroy inside another one waits until the outermost has run, so that a
+/// long chain of objects does not use the stack. One that is `ordered`, because
+/// its drop code shows when it runs, waits only when very many are under way.
+pub(pkg) unsafe fn dispose(object: USize, glue: USize, ordered: Bool) {
+    // SAFETY: the words of the heap hold the depth and the waiting objects, and
+    // the caller states the object and its function.
+    unsafe {
+        if interpreted() {
+            run_glue(glue, object)
+            return
+        }
+        let depth = entry(kept(DEPTH))
+        let waiting = kept(WAITING) as UnsafeMutablePointer<Pending>
+        if ordered && depth == DEEPEST && checked() && entry(kept(WARNED)) == 0 {
+            set_entry(kept(WARNED), 1)
+            complain("warning: deep drop chain: some drops run out of order\n")
+        }
+        if depth != 0 && !(ordered && depth < DEEPEST) {
+            var pending = waiting.read()
+            pending.push(object, glue)
+            waiting.initialize(pending)
+            return
+        }
+        set_entry(kept(DEPTH), depth + 1)
+        run_glue(glue, object)
+        if depth == 0 {
+            while waiting.read().count != 0 {
+                var pending = waiting.read()
+                let (next, of) = pending.pop()
+                waiting.initialize(pending)
+                run_glue(of, next)
+            }
+            var pending = waiting.read()
+            pending.close()
+            waiting.initialize(pending)
+        }
+        set_entry(kept(DEPTH), depth)
     }
 }

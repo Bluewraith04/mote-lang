@@ -1,0 +1,514 @@
+//! What a text is searched for, and how.
+
+import pkg.list.Slice
+
+/// What a searcher finds next: a stretch of bytes that matches, one that does
+/// not, or the end.
+pub enum SearchStep { Match(Int, Int), Reject(Int, Int), Done }
+
+/// A walk over a text that splits it into matches and the rest.
+pub trait Searcher {
+    fn haystack(self) -> StrSlice
+
+    /// The next stretch from the start.
+    fn next(var self) -> SearchStep
+
+    /// Where the next match is.
+    fn next_match(var self) -> (Int, Int)? {
+        loop {
+            match self.next() {
+                SearchStep.Match(start, end) => return Some((start, end)),
+                SearchStep.Reject(_, _) => {}
+                SearchStep.Done => return null,
+            }
+        }
+    }
+
+    /// Where the next stretch that does not match is.
+    fn next_reject(var self) -> (Int, Int)? {
+        loop {
+            match self.next() {
+                SearchStep.Match(_, _) => {}
+                SearchStep.Reject(start, end) => return Some((start, end)),
+                SearchStep.Done => return null,
+            }
+        }
+    }
+}
+
+/// A searcher that also walks from the end.
+pub trait ReverseSearcher: Searcher {
+    /// The next stretch from the end.
+    fn next_back(var self) -> SearchStep
+
+    fn next_match_back(var self) -> (Int, Int)? {
+        loop {
+            match self.next_back() {
+                SearchStep.Match(start, end) => return Some((start, end)),
+                SearchStep.Reject(_, _) => {}
+                SearchStep.Done => return null,
+            }
+        }
+    }
+
+    fn next_reject_back(var self) -> (Int, Int)? {
+        loop {
+            match self.next_back() {
+                SearchStep.Match(_, _) => {}
+                SearchStep.Reject(start, end) => return Some((start, end)),
+                SearchStep.Done => return null,
+            }
+        }
+    }
+}
+
+/// A searcher that finds the same matches from either end.
+pub trait DoubleEndedSearcher: ReverseSearcher {}
+
+/// Something a text is searched for.
+pub trait Pattern {
+    type Searcher: Searcher
+
+    fn into_searcher(self, haystack: StrSlice) -> Self.Searcher
+
+    fn is_contained_in(self, haystack: StrSlice) -> Bool {
+        var searcher = self.into_searcher(haystack)
+        searcher.next_match().is_some()
+    }
+
+    fn is_prefix_of(self, haystack: StrSlice) -> Bool {
+        var searcher = self.into_searcher(haystack)
+        match searcher.next() {
+            SearchStep.Match(start, _) => start == 0,
+            _ => false,
+        }
+    }
+
+    fn is_suffix_of(self, haystack: StrSlice) -> Bool where Self.Searcher: ReverseSearcher {
+        var searcher = self.into_searcher(haystack)
+        match searcher.next_back() {
+            SearchStep.Match(_, end) => end == haystack.len(),
+            _ => false,
+        }
+    }
+
+    fn strip_prefix_of(self, haystack: StrSlice) -> StrSlice? {
+        var searcher = self.into_searcher(haystack)
+        match searcher.next() {
+            SearchStep.Match(start, end) => {
+                if start == 0 {
+                    Some(haystack[end..])
+                } else {
+                    null
+                }
+            }
+            _ => null,
+        }
+    }
+
+    fn strip_suffix_of(self, haystack: StrSlice) -> StrSlice? where Self.Searcher: ReverseSearcher {
+        var searcher = self.into_searcher(haystack)
+        match searcher.next_back() {
+            SearchStep.Match(start, end) => {
+                if end == haystack.len() {
+                    Some(haystack[..start])
+                } else {
+                    null
+                }
+            }
+            _ => null,
+        }
+    }
+}
+
+/// Which characters a `CharSearcher` matches.
+pub trait CharSet {
+    fn has(self, c: Char) -> Bool
+}
+
+extend Char: CharSet {
+    fn has(self, c: Char) -> Bool {
+        self == c
+    }
+}
+
+extend Slice<Char>: CharSet {
+    fn has(self, c: Char) -> Bool {
+        var at = 0
+        while at < self.len() {
+            if self[at] == c {
+                return true
+            }
+            at += 1
+        }
+        false
+    }
+}
+
+extend<const N: USize> [Char; N]: CharSet {
+    fn has(self, c: Char) -> Bool {
+        for one in self {
+            if one == c {
+                return true
+            }
+        }
+        false
+    }
+}
+
+/// Matches one character at a time.
+@borrow
+pub struct CharSearcher<S: CharSet> {
+    text: StrSlice
+    set: S
+    front: Int
+    back: Int
+}
+
+extend<S: CharSet> CharSearcher<S>: Searcher {
+    fn haystack(self) -> StrSlice {
+        self.text
+    }
+
+    fn next(var self) -> SearchStep {
+        if self.front >= self.back {
+            return SearchStep.Done
+        }
+        let start = self.front
+        let end = self.text.ceil_char_boundary(start + 1)
+        self.front = end
+        if self.set.has(self.text[start..end].first_char()) {
+            SearchStep.Match(start, end)
+        } else {
+            SearchStep.Reject(start, end)
+        }
+    }
+}
+
+extend<S: CharSet> CharSearcher<S>: ReverseSearcher {
+    fn next_back(var self) -> SearchStep {
+        if self.front >= self.back {
+            return SearchStep.Done
+        }
+        let end = self.back
+        let start = self.text.floor_char_boundary(end - 1)
+        self.back = start
+        if self.set.has(self.text[start..end].first_char()) {
+            SearchStep.Match(start, end)
+        } else {
+            SearchStep.Reject(start, end)
+        }
+    }
+}
+
+extend<S: CharSet> CharSearcher<S>: DoubleEndedSearcher {}
+
+fn char_searcher<S: CharSet>(set: S, haystack: StrSlice) -> CharSearcher<S> {
+    CharSearcher { text: haystack, set: set, front: 0, back: haystack.len() }
+}
+
+extend Char: Pattern {
+    type Searcher = CharSearcher<Char>
+
+    fn into_searcher(self, haystack: StrSlice) -> CharSearcher<Char> {
+        char_searcher(self, haystack)
+    }
+}
+
+extend Slice<Char>: Pattern {
+    type Searcher = CharSearcher<Slice<Char>>
+
+    fn into_searcher(self, haystack: StrSlice) -> CharSearcher<Slice<Char>> {
+        char_searcher(self, haystack)
+    }
+}
+
+extend<const N: USize> [Char; N]: Pattern {
+    type Searcher = CharSearcher<[Char; N]>
+
+    fn into_searcher(self, haystack: StrSlice) -> CharSearcher<[Char; N]> {
+        char_searcher(self, haystack)
+    }
+}
+
+/// Finds a text in another by the two-way method, in time linear in their
+/// lengths. A search from the end reads both texts backwards.
+@borrow
+pub struct TextSearcher {
+    text: StrSlice
+    needle: StrSlice
+    front: Int
+    back: Int
+    /// The split of the needle, and its period, for each direction.
+    ahead: (Int, Int, Bool)
+    behind: (Int, Int, Bool)
+}
+
+/// The byte `i` of `text`, counted from the end when `reversed`.
+fn at(text: StrSlice, i: Int, reversed: Bool) -> UInt8 {
+    let bytes = text.as_bytes()
+    bytes[if reversed { bytes.len() - 1 - i } else { i }]
+}
+
+/// Where the greatest suffix of `needle` starts, less one, and its period, in
+/// one of the two orders of bytes.
+fn greatest_suffix(needle: StrSlice, reversed: Bool, down: Bool) -> (Int, Int) {
+    let length = needle.len()
+    var start = -1
+    var j = 0
+    var k = 1
+    var period = 1
+    while j + k < length {
+        let a = at(needle, j + k, reversed)
+        let b = at(needle, start + k, reversed)
+        if a == b {
+            if k != period {
+                k += 1
+            } else {
+                j += period
+                k = 1
+            }
+        } else if (a < b) != down {
+            j += k
+            k = 1
+            period = j - start
+        } else {
+            start = j
+            j = start + 1
+            k = 1
+            period = 1
+        }
+    }
+    (start, period)
+}
+
+/// Where `needle` splits, how far a mismatch after the split moves it, and
+/// whether it repeats with that period.
+fn factor(needle: StrSlice, reversed: Bool) -> (Int, Int, Bool) {
+    let (up, up_period) = greatest_suffix(needle, reversed, false)
+    let (down, down_period) = greatest_suffix(needle, reversed, true)
+    let split = if up > down { up } else { down }
+    let period = if up > down { up_period } else { down_period }
+    let length = needle.len()
+    var i = 0
+    while i <= split && at(needle, i, reversed) == at(needle, i + period, reversed) {
+        i += 1
+    }
+    if i > split {
+        return (split, period, true)
+    }
+    let left = split + 1
+    let right = length - split - 1
+    (split, (if left > right { left } else { right }) + 1, false)
+}
+
+extend TextSearcher {
+    /// The first place from `from` where the needle stands and ends by `to`,
+    /// both counted in the direction of the search.
+    fn find(self, from: Int, to: Int, reversed: Bool) -> Int? {
+        let length = self.needle.len()
+        let (split, period, repeats) = if reversed { self.behind } else { self.ahead }
+        var j = from
+        var known = -1
+        while j <= to - length {
+            var i = (if known > split { known } else { split }) + 1
+            while i < length && self.matches_at(i, j, reversed) {
+                i += 1
+            }
+            if i < length {
+                j += i - split
+                known = -1
+                continue
+            }
+            i = split
+            while i > known && self.matches_at(i, j, reversed) {
+                i -= 1
+            }
+            if i <= known {
+                return Some(j)
+            }
+            j += period
+            if repeats {
+                known = length - period - 1
+            }
+        }
+        null
+    }
+
+    fn matches_at(self, i: Int, j: Int, reversed: Bool) -> Bool {
+        at(self.needle, i, reversed) == at(self.text, i + j, reversed)
+    }
+}
+
+extend TextSearcher: Searcher {
+    fn haystack(self) -> StrSlice {
+        self.text
+    }
+
+    fn next(var self) -> SearchStep {
+        let start = self.front
+        if start > self.back {
+            return SearchStep.Done
+        }
+        if self.needle.is_empty() {
+            return self.next_empty()
+        }
+        if start == self.back {
+            return SearchStep.Done
+        }
+        match self.find(start, self.back, false) {
+            Some(found) => {
+                if found > start {
+                    self.front = found
+                    SearchStep.Reject(start, found)
+                } else {
+                    self.front = start + self.needle.len()
+                    SearchStep.Match(start, self.front)
+                }
+            }
+            null => {
+                self.front = self.back
+                SearchStep.Reject(start, self.back)
+            }
+        }
+    }
+}
+
+extend TextSearcher: ReverseSearcher {
+    fn next_back(var self) -> SearchStep {
+        let end = self.back
+        if end < self.front {
+            return SearchStep.Done
+        }
+        if self.needle.is_empty() {
+            return self.next_empty_back()
+        }
+        if end == self.front {
+            return SearchStep.Done
+        }
+        let length = self.text.len()
+        match self.find(length - end, length - self.front, true) {
+            Some(found) => {
+                let stop = length - found
+                if stop < end {
+                    self.back = stop
+                    SearchStep.Reject(stop, end)
+                } else {
+                    self.back = end - self.needle.len()
+                    SearchStep.Match(self.back, end)
+                }
+            }
+            null => {
+                self.back = self.front
+                SearchStep.Reject(self.front, end)
+            }
+        }
+    }
+}
+
+extend TextSearcher {
+    /// An empty needle matches at every boundary, with each character between
+    /// two matches rejected. `known` of `ahead` says which of the two is due.
+    fn next_empty(var self) -> SearchStep {
+        let start = self.front
+        let (split, period, due) = self.ahead
+        self.ahead = (split, period, !due)
+        if !due {
+            return SearchStep.Match(start, start)
+        }
+        if start == self.back {
+            self.front = start + 1
+            return SearchStep.Done
+        }
+        self.front = self.text.ceil_char_boundary(start + 1)
+        SearchStep.Reject(start, self.front)
+    }
+
+    fn next_empty_back(var self) -> SearchStep {
+        let end = self.back
+        let (split, period, due) = self.behind
+        self.behind = (split, period, !due)
+        if !due {
+            return SearchStep.Match(end, end)
+        }
+        if end == self.front {
+            self.back = end - 1
+            return SearchStep.Done
+        }
+        self.back = self.text.floor_char_boundary(end - 1)
+        SearchStep.Reject(self.back, end)
+    }
+}
+
+extend StrSlice: Pattern {
+    type Searcher = TextSearcher
+
+    fn into_searcher(self, haystack: StrSlice) -> TextSearcher {
+        var ahead = (0, 0, false)
+        var behind = (0, 0, false)
+        if !self.is_empty() {
+            ahead = factor(self, false)
+            behind = factor(self, true)
+        }
+        TextSearcher {
+            text: haystack,
+            needle: self,
+            front: 0,
+            back: haystack.len(),
+            ahead: ahead,
+            behind: behind,
+        }
+    }
+
+    fn is_prefix_of(self, haystack: StrSlice) -> Bool {
+        let length = self.len()
+        length <= haystack.len() && haystack.as_bytes()[..length] == self.as_bytes()
+    }
+
+    fn is_suffix_of(self, haystack: StrSlice) -> Bool where Self.Searcher: ReverseSearcher {
+        let length = self.len()
+        length <= haystack.len() &&
+            haystack.as_bytes()[haystack.len() - length..] == self.as_bytes()
+    }
+
+    fn strip_prefix_of(self, haystack: StrSlice) -> StrSlice? {
+        if self.is_prefix_of(haystack) {
+            Some(haystack[self.len()..])
+        } else {
+            null
+        }
+    }
+
+    fn strip_suffix_of(self, haystack: StrSlice) -> StrSlice? where Self.Searcher: ReverseSearcher {
+        if self.is_suffix_of(haystack) {
+            Some(haystack[..haystack.len() - self.len()])
+        } else {
+            null
+        }
+    }
+}
+
+/// A string, such as a literal, is searched for as its text.
+extend String: Pattern {
+    type Searcher = TextSearcher
+
+    fn into_searcher(self, haystack: StrSlice) -> TextSearcher {
+        self.as_str().into_searcher(haystack)
+    }
+
+    fn is_prefix_of(self, haystack: StrSlice) -> Bool {
+        self.as_str().is_prefix_of(haystack)
+    }
+
+    fn is_suffix_of(self, haystack: StrSlice) -> Bool where Self.Searcher: ReverseSearcher {
+        self.as_str().is_suffix_of(haystack)
+    }
+
+    fn strip_prefix_of(self, haystack: StrSlice) -> StrSlice? {
+        self.as_str().strip_prefix_of(haystack)
+    }
+
+    fn strip_suffix_of(self, haystack: StrSlice) -> StrSlice? where Self.Searcher: ReverseSearcher {
+        self.as_str().strip_suffix_of(haystack)
+    }
+}

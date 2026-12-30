@@ -1,0 +1,178 @@
+//! Searching, splitting, trimming and parsing text.
+
+import std.mem.alloc_stats
+import std.sys
+
+fn check(holds: Bool) {
+    if !holds {
+        sys.exit(1)
+    }
+}
+
+fn joined<I: Iter<Item = StrSlice>>(pieces: I) -> String {
+    var out = String.new()
+    var walk = pieces
+    loop {
+        match walk.next() {
+            Some(piece) => {
+                out.push('[')
+                out.push_str(piece)
+                out.push(']')
+            }
+            null => break,
+        }
+    }
+    out
+}
+
+fn finding() {
+    let text = "the cat sat on the mat"
+    check(text.find("at") == Some(5) && text.rfind("at") == Some(20))
+    check(text.find('s') == Some(8) && text.rfind('t') == Some(21))
+    check(text.find("dog") == null && text.contains("on the") && !text.contains("cats"))
+    check(text.starts_with("the") && text.ends_with("mat") && text.starts_with('t'))
+    check(text.strip_prefix("the ").is_some() && text.strip_suffix("x").is_none())
+    check(joined(text.matches("at")) == "[at][at][at]")
+    let set: [Char; 2] = ['q', 'c']
+    check(text.find(set) == Some(4))
+    check("héllo".find('l') == Some(3) && "héllo".find("é") == Some(1))
+    check("abc".find("") == Some(0) && "abc".rfind("") == Some(3))
+}
+
+fn splitting() {
+    check(joined("a,b,,c".split(',')) == "[a][b][][c]")
+    check(joined("a::b".split("::")) == "[a][b]")
+    check(joined("".split(',')) == "[]")
+    check(joined("ab".split("")) == "[][a][b][]")
+    check(joined("a,b,c".rsplit(',')) == "[c][b][a]")
+    check(joined("a,b,c".splitn(2, ',')) == "[a][b,c]")
+    check(joined("a,b".splitn(0, ',')) == "")
+    check(joined("one\ntwo\r\nthree\n".lines()) == "[one][two][three]")
+    check(joined("  a \t b\u{3000}c  ".split_whitespace()) == "[a][b][c]")
+    match "k=v=w".split_once('=') {
+        Some((key, value)) => check(key == "k" && value == "v=w"),
+        null => check(false),
+    }
+    match "k=v=w".rsplit_once('=') {
+        Some((key, value)) => check(key == "k=v" && value == "w"),
+        null => check(false),
+    }
+}
+
+fn shaping() {
+    check("  x y  ".trim() == "x y" && "  x ".trim_start() == "x " && " x  ".trim_end() == " x")
+    check("--x-y--".trim_matches('-') == "x-y" && "----".trim_matches('-') == "")
+    check("ababxab".trim_start_matches("ab") == "xab" && "xabab".trim_end_matches("ab") == "x")
+    check("a-b-c".replace("-", "+") == "a+b+c" && "a-b-c".replacen('-', "", 1) == "ab-c")
+    check("ab".repeat(3) == "ababab" && "ab".repeat(0) == "")
+    check("MiXé".to_ascii_lowercase() == "mixé" && "MiXé".to_ascii_uppercase() == "MIXé")
+    check("AbC".eq_ignore_ascii_case("aBc") && "abc".is_ascii() && !"é".is_ascii())
+    check("héllo".char_count() == 5 && "héllo".get(1..3) == Some("é"))
+    check("héllo".get(2..3) == null && "héllo".get(..99) == null)
+    check("héllo".floor_char_boundary(2) == 1 && "héllo".ceil_char_boundary(2) == 3)
+    let (left, right) = "héllo".split_at(3)
+    check(left == "hé" && right == "llo" && "é".split_at_checked(1) == null)
+    var sum = 0
+    for (at, c) in "aé".char_indices() {
+        sum = sum * 100 + at * 10 + (c as Int - 96)
+    }
+    check(sum == 100 + 10 + 137)
+    var bytes = 0
+    for b in "é".bytes() {
+        bytes += b as Int
+    }
+    check(bytes == 0xC3 + 0xA9)
+}
+
+fn number(text: StrSlice) -> Int {
+    match text.parse<Int>() {
+        Ok(value) => value,
+        Err(_) => -999,
+    }
+}
+
+fn parsing() {
+    check(number("0") == 0 && number("+42") == 42 && number("-17") == -17)
+    check(number("9223372036854775807") == Int.MAX && number("-9223372036854775808") == Int.MIN)
+    check(number("9223372036854775808") == -999 && number("") == -999 && number("-") == -999)
+    check(number("1x") == -999 && number(" 1") == -999)
+    check("255".parse<UInt8>().is_ok() && "256".parse<UInt8>().is_err())
+    check("-128".parse<Int8>().is_ok() && "128".parse<Int8>().is_err())
+    check("-1".parse<UInt64>().is_err())
+}
+
+/// Every place where `needle` starts in `text`, one byte at a time.
+fn slow_find(text: StrSlice, needle: StrSlice, from: Int) -> Int {
+    var at = from
+    while at + needle.len() <= text.len() {
+        if text[at..].starts_with(needle) {
+            return at
+        }
+        at += 1
+    }
+    return -1
+}
+
+/// Every text over two letters of `length` letters, numbered.
+fn word(bits: Int, length: Int) -> String {
+    var out = String.new()
+    var rest = bits
+    for _ in 0..length {
+        out.push(if rest % 2 == 0 { 'a' } else { 'b' })
+        rest /= 2
+    }
+    out
+}
+
+fn exhaustive() {
+    var needle_length = 1
+    var count = 2
+    while needle_length <= 5 {
+        for n in 0..count {
+            let needle = word(n, needle_length)
+            for h in 0..64 {
+                let text = word(h * 37 + n * 11, 11)
+                var forward = 0
+                var at = slow_find(text, needle, 0)
+                while at >= 0 {
+                    forward = forward * 17 + at + 1
+                    at = slow_find(text, needle, at + needle.len())
+                }
+                var found = 0
+                var copied = 0
+                for piece in text.split(needle.as_str()) {
+                    if copied + piece.len() < text.len() {
+                        found = found * 17 + copied + piece.len() + 1
+                    }
+                    copied += piece.len() + needle.len()
+                }
+                check(found == forward)
+                var last = -1
+                var from = 0
+                while slow_find(text, needle, from) >= 0 {
+                    last = slow_find(text, needle, from)
+                    from = last + 1
+                }
+                check(
+                    match text.rfind(needle.as_str()) {
+                        Some(place) => place == last,
+                        null => last == -1,
+                    },
+                )
+            }
+        }
+        needle_length += 1
+        count *= 2
+    }
+}
+
+fn main() {
+    let before = alloc_stats().live_blocks
+    finding()
+    splitting()
+    shaping()
+    parsing()
+    exhaustive()
+    check(alloc_stats().live_blocks == before)
+    println("search ok")
+}

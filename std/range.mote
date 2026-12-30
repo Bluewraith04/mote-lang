@@ -143,3 +143,78 @@ extend<T: Step> RangeFrom<T>: Iter {
         at
     }
 }
+
+/// One end of a range.
+pub enum Bound<T> { Included(T), Excluded(T), Unbounded }
+
+/// A range that says where it starts and ends.
+pub trait RangeBounds<T> {
+    fn start_bound(self) -> Bound<T>
+
+    fn end_bound(self) -> Bound<T>
+
+    /// Whether `item` is between the two ends.
+    fn contains(self, item: T) -> Bool where T: Ord {
+        let after = match self.start_bound() {
+            Bound.Included(start) => item >= start,
+            Bound.Excluded(start) => item > start,
+            Bound.Unbounded => true,
+        }
+        let before = match self.end_bound() {
+            Bound.Included(end) => item <= end,
+            Bound.Excluded(end) => item < end,
+            Bound.Unbounded => true,
+        }
+        after && before
+    }
+}
+
+extend<T> Range<T>: RangeBounds<T> {
+    fn start_bound(self) -> Bound<T> {
+        Bound.Included(self.start)
+    }
+
+    fn end_bound(self) -> Bound<T> {
+        Bound.Excluded(self.end)
+    }
+}
+
+extend<T> RangeInclusive<T>: RangeBounds<T> {
+    fn start_bound(self) -> Bound<T> {
+        Bound.Included(self.start)
+    }
+
+    fn end_bound(self) -> Bound<T> {
+        Bound.Included(self.end)
+    }
+}
+
+extend<T> RangeFrom<T>: RangeBounds<T> {
+    fn start_bound(self) -> Bound<T> {
+        Bound.Included(self.start)
+    }
+
+    fn end_bound(self) -> Bound<T> {
+        Bound.Unbounded
+    }
+}
+
+extend<T> RangeTo<T>: RangeBounds<T> {
+    fn start_bound(self) -> Bound<T> {
+        Bound.Unbounded
+    }
+
+    fn end_bound(self) -> Bound<T> {
+        Bound.Excluded(self.end)
+    }
+}
+
+extend<T> RangeFull: RangeBounds<T> {
+    fn start_bound(self) -> Bound<T> {
+        Bound.Unbounded
+    }
+
+    fn end_bound(self) -> Bound<T> {
+        Bound.Unbounded
+    }
+}

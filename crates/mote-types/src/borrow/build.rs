@@ -2,9 +2,10 @@
 //! walk of the tree can tell is reported here: conflicts within a call or a
 //! construct, and moves of what cannot be moved.
 
-use mote_base::{Code, Diag, FxHashSet, Span};
+use mote_base::{Code, Diag, FxHashMap, FxHashSet, Span};
 use mote_db::Cx;
 
+use super::lints::{self, Candidates};
 use super::{Block, Escape, Event, How, Loan, LoanKind, Ownership, Place, Step, stores_borrow};
 use crate::body::{
     BinaryOp, Callee, Condition, ExprId, ExprKind, Literal, LocalId, LoopId, PatId, PatKind, Stmt,
@@ -119,7 +120,14 @@ struct Builder<'a, 'db> {
     changed: FxHashSet<LocalId>,
     /// The locals that the closure being walked changes.
     written: FxHashSet<LocalId>,
+    /// The locals used so far, in the order the walk met them.
+    used: Vec<LocalId>,
+    /// Where in `used` the statement being walked begins.
+    since: usize,
+    /// The locals that something borrows beyond the statement that does.
+    pinned: FxHashSet<LocalId>,
     ownership: Ownership,
+    candidates: Candidates,
     reported: FxHashSet<(Code, Span)>,
     diags: &'a mut Vec<Diag>,
 }
@@ -138,6 +146,15 @@ impl Builder<'_, '_> {
     // The graph.
 
     fn emit(&mut self, event: Event) {
+        match &event {
+            Event::Use { place, .. } | Event::Init { place, .. } => self.used.push(place.root),
+            Event::Needed(local) => self.used.push(*local),
+            Event::Hold { loans, .. } | Event::Leaves { loans, .. } => {
+                let roots = loans.iter().map(|&loan| self.loans[loan].place.root);
+                self.pinned.extend(roots);
+            }
+            Event::Declare(_) | Event::End { .. } => {}
+        }
         self.graph[self.at].events.push(event);
     }
 
@@ -165,7 +182,7 @@ impl Builder<'_, '_> {
         match self.body.expr(id).kind {
             ExprKind::Local(local) => Some((Place::local(local), Vec::new())),
             ExprKind::Field { base, field } => self.part(base, Step::Field(field)),
-            ExprKind::Index { base, index } => {
+            ExprKind::Index { base, index, .. } => {
                 let constant = match self.body.expr(index).kind {
                     ExprKind::Literal(Literal::Int(value)) => Some(value),
                     _ => None,
@@ -401,7 +418,7 @@ impl Builder<'_, '_> {
     fn indices(&mut self, id: ExprId) {
         match self.body.expr(id).kind {
             ExprKind::Field { base, .. } | ExprKind::Deref(base) => self.indices(base),
-            ExprKind::Index { base, index } => {
+            ExprKind::Index { base, index, .. } => {
                 self.indices(base);
                 self.expr(index, Mode::Value);
             }
@@ -719,6 +736,16 @@ impl Builder<'_, '_> {
             let at = self.body.pat(pat).span;
             slice = self.borrow_of(place.clone(), within, false, at);
         }
+        if matches!(binding, Binding::Borrowed | Binding::Matched)
+            && let Some((place, _)) = place
+        {
+            self.pinned.insert(place.root);
+        }
+        if !referred.is_empty()
+            && let Some((place, _)) = place
+        {
+            self.pinned.insert(place.root);
+        }
         for local in bound {
             let declared = self.body.local(local);
             if in_place && declared.mutable {
@@ -872,6 +899,14 @@ impl Builder<'_, '_> {
         let mut sources = Vec::new();
         // A `var self` receiver is claimed once its arguments are evaluated.
         let mut later = None;
+        if let (Some(receiver), Callee::Function(def, _)) = (receiver, callee)
+            && self.clones(def)
+            && self
+                .place_of(receiver)
+                .is_some_and(|(place, _)| !self.used[self.since..].contains(&place.root))
+        {
+            self.candidates.cloned.push(receiver);
+        }
         if let Some(receiver) = receiver {
             let convention = own.unwrap_or(Convention::Read);
             match self.place_of(receiver) {
@@ -944,6 +979,10 @@ impl Builder<'_, '_> {
         }
         if let Some((place, within, receiver)) = later {
             self.access(place, &within, How::Write, receiver);
+            // What a method that changes its receiver takes may stay in it.
+            for &(_, arg) in args {
+                self.keeps(arg, None);
+            }
         }
         self.needed(&sources);
         lent
@@ -1076,6 +1115,76 @@ impl Builder<'_, '_> {
         sources
     }
 
+    /// Records a value read out of something that keeps it.
+    fn copied(&mut self, id: ExprId, mode: Mode) {
+        if mode == Mode::Value && !self.moved_type(self.body.expr(id).ty) {
+            self.ownership.copies.insert(id);
+        }
+    }
+
+    /// Records that `holder` keeps the value of `id`, or the parts of the
+    /// literal it is, where they are copies.
+    fn keeps(&mut self, id: ExprId, holder: Option<LocalId>) {
+        let body = self.body;
+        match &body.expr(id).kind {
+            ExprKind::Construct { fields, .. } => {
+                for &(_, part) in fields {
+                    self.keeps(part, holder);
+                }
+            }
+            ExprKind::Array { elements } => {
+                for &part in elements {
+                    self.keeps(part, holder);
+                }
+            }
+            _ if self.ownership.copies.contains(&id) => {
+                self.candidates.kept.insert(id, holder);
+            }
+            _ => {}
+        }
+    }
+
+    /// Whether `method` is a `clone`.
+    fn clones(&self, method: DefId) -> bool {
+        let clone = self.map.lang_item(Lang::Clone);
+        self.map
+            .def(method)
+            .and_then(|data| data.owner)
+            .is_some_and(|owner| {
+                clone == Some(owner)
+                    || conformance(self.cx, owner).is_some_and(|c| clone == Some(c.trait_))
+            })
+    }
+
+    fn copy_lints(&mut self) {
+        let buffers = [
+            self.map.std_item("list", "List"),
+            self.map.std_item("map", "Map"),
+            self.map.std_item("set", "Set"),
+            self.map.std_item("bytes", "Bytes"),
+            self.map.std_item("mem", "Box"),
+        ];
+        let buffer = |ty: Ty| match ty {
+            Ty::String => true,
+            Ty::Adt(def, _) => buffers.contains(&Some(def)),
+            _ => false,
+        };
+        let owned = |local: LocalId| {
+            self.bindings[local as usize] == Binding::Owned
+                && !self.pinned.contains(&local)
+                && !self.ownership.borrowed.contains(&local)
+        };
+        let mut found = Vec::new();
+        for graph in self.done.iter().chain([&self.graph]) {
+            lints::copy_in_loop(self.body, graph, &self.candidates, buffer, &mut found);
+            lints::redundant_clones(graph, &self.candidates, owned, &mut found);
+        }
+        for (diag, at) in found {
+            let code = diag.code();
+            self.report(diag, code, at);
+        }
+    }
+
     fn values(&mut self, ids: impl IntoIterator<Item = ExprId>) -> Sources {
         let mut sources = Vec::new();
         for id in ids {
@@ -1097,6 +1206,9 @@ impl Builder<'_, '_> {
             };
             if how == How::Move {
                 self.ownership.moves.insert(id);
+            }
+            if mode == Mode::Value && how == How::Read {
+                self.ownership.copies.insert(id);
             }
             let held = place.path.is_empty() || self.borrows(expr.ty);
             let root = place.root;
@@ -1124,6 +1236,7 @@ impl Builder<'_, '_> {
                 self.values(fields.iter().map(|&(_, value)| value).chain(*base))
             }
             ExprKind::Field { base, .. } | ExprKind::Deref(base) => {
+                self.copied(id, mode);
                 let sources = self.expr(*base, Mode::Read);
                 if self.borrows(expr.ty) {
                     sources
@@ -1131,14 +1244,20 @@ impl Builder<'_, '_> {
                     Vec::new()
                 }
             }
-            ExprKind::Index { base, index } => {
+            ExprKind::Index { base, index, .. } => {
+                self.copied(id, mode);
                 let sources = self.expr(*base, Mode::Read);
                 self.expr(*index, Mode::Value);
                 if mode == Mode::Value && self.moved_type(expr.ty) {
                     let diag = error(
                         Code::E4011,
                         expr.span,
-                        "cannot move an element out of an array",
+                        if matches!(self.body.expr(*base).ty, Ty::Adt(def, _) if self.map.std_item("list", "List") == Some(def))
+                        {
+                            "cannot move an element out of a list"
+                        } else {
+                            "cannot move an element out of an array"
+                        },
                         "Only the owner of a value gives it away.",
                         "use it in place",
                     );
@@ -1207,10 +1326,11 @@ impl Builder<'_, '_> {
             ExprKind::Closure { index } => self.closure(id, *index),
             ExprKind::Block { stmts, tail } => {
                 self.open();
-                for stmt in stmts {
-                    self.statement(stmt);
-                }
+                let last = self.statements(stmts);
+                let used = self.used.len();
+                self.since = used;
                 let sources = tail.map_or_else(Vec::new, |tail| self.expr(tail, mode));
+                self.released_after(id, &last, used);
                 if id == body.root && self.returns_borrow {
                     let at = tail.map_or(expr.span, |tail| body.expr(tail).span);
                     self.leaves(Escape::Returned, &sources, at);
@@ -1432,6 +1552,7 @@ impl Builder<'_, '_> {
     fn repeat(&mut self, id: LoopId, at: Span, enter: impl FnOnce(&mut Self, usize), body: ExprId) {
         let exit = self.block();
         let head = self.step();
+        self.graph[head].head = true;
         self.loops.push(Loop {
             id,
             head,
@@ -1457,6 +1578,9 @@ impl Builder<'_, '_> {
             return;
         };
         self.indices(place);
+        if !compound && target.path.is_empty() {
+            self.keeps(value, Some(target.root));
+        }
         if compound {
             self.access(target, &within, How::Write, place);
             return;
@@ -1479,6 +1603,40 @@ impl Builder<'_, '_> {
         self.hold(root, &sources, part);
     }
 
+    /// Walks the statements of a block and gives, for each local they declare,
+    /// the last of them that uses it.
+    fn statements(&mut self, stmts: &[Stmt]) -> FxHashMap<LocalId, usize> {
+        let mut last = FxHashMap::default();
+        for (at, stmt) in stmts.iter().enumerate() {
+            let used = self.used.len();
+            self.since = used;
+            let declared = self.scopes.last().map_or(0, Vec::len);
+            self.statement(stmt);
+            let new = self.scopes.last().map(|scope| &scope[declared..]);
+            last.extend(new.into_iter().flatten().map(|&local| (local, at)));
+            for local in &self.used[used..] {
+                if let Some(found) = last.get_mut(local) {
+                    *found = at;
+                }
+            }
+        }
+        last
+    }
+
+    /// Records the locals of the block `id` that its tail, which used what
+    /// follows `used`, does not use.
+    fn released_after(&mut self, id: ExprId, last: &FxHashMap<LocalId, usize>, used: usize) {
+        let tail: FxHashSet<LocalId> = self.used[used..].iter().copied().collect();
+        let scope = self.scopes.last().into_iter().flatten();
+        let released: Vec<(usize, LocalId)> = scope
+            .filter(|local| !tail.contains(local))
+            .filter_map(|&local| Some((*last.get(&local)?, local)))
+            .collect();
+        if !released.is_empty() {
+            self.ownership.released.insert(id, released);
+        }
+    }
+
     fn statement(&mut self, stmt: &Stmt) {
         match stmt {
             Stmt::Expr(expr) => {
@@ -1499,6 +1657,10 @@ impl Builder<'_, '_> {
                     if !self.borrows(self.body.local(local).ty) {
                         sources.retain(|s| !matches!(s, Source::Temporary(_)));
                     }
+                    if let Some(init) = *init {
+                        self.keeps(init, Some(local));
+                    }
+                    self.candidates.bound.insert(local);
                     self.declare(local, Binding::Owned);
                     if !sources.is_empty() {
                         self.hold(local, &sources, false);
@@ -1661,7 +1823,11 @@ pub(super) fn build(
         in_place: Vec::new(),
         changed: FxHashSet::default(),
         written: FxHashSet::default(),
+        used: Vec::new(),
+        since: 0,
+        pinned: FxHashSet::default(),
         ownership: Ownership::default(),
+        candidates: Candidates::default(),
         reported: FxHashSet::default(),
         diags,
     };
@@ -1707,6 +1873,12 @@ pub(super) fn build(
     }
     builder.types();
     builder.unused_var_borrows();
+    builder.copy_lints();
+    let pinned = &builder.pinned;
+    #[allow(clippy::disallowed_methods)] // each list is filtered alone
+    for released in builder.ownership.released.values_mut() {
+        released.retain(|(_, local)| !pinned.contains(local));
+    }
     let mut graphs = builder.done;
     graphs.push(builder.graph);
     Built {

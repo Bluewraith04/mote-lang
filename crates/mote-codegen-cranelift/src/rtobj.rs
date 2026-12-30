@@ -13,7 +13,9 @@ use cranelift_codegen::ir::{
 };
 use cranelift_codegen::isa::{CallConv, TargetFrontendConfig};
 use cranelift_frontend::{FunctionBuilder, FunctionBuilderContext};
-use cranelift_module::{DataDescription, FuncId, Linkage, Module, ModuleReloc, ModuleRelocTarget};
+use cranelift_module::{
+    DataDescription, DataId, FuncId, Linkage, Module, ModuleReloc, ModuleRelocTarget,
+};
 use mote_ir::Intrinsic;
 
 use crate::error::CodegenError;
@@ -48,6 +50,7 @@ const SYS_MADVISE: i64 = 28;
 const SYS_CLOCK_GETTIME: i64 = 228;
 const CLOCK_MONOTONIC: i64 = 1;
 const SYS_EXIT_GROUP: i64 = 231;
+const SYS_GETRANDOM: i64 = 318;
 
 /// The arguments of the memory calls on Linux.
 const READ_WRITE: i64 = 3;
@@ -77,6 +80,8 @@ struct Pages {
     decommit: Decl,
     commit: Decl,
     clock: Decl,
+    entropy: Decl,
+    seed_variable: Decl,
 }
 
 /// What the generated functions know about the target.
@@ -162,9 +167,14 @@ pub(crate) fn define_runtime<M: Module>(
         decommit: page(Intrinsic::PageDecommit)?,
         commit: page(Intrinsic::PageCommit)?,
         clock: page(Intrinsic::Clock)?,
+        entropy: page(Intrinsic::Entropy)?,
+        seed_variable: page(Intrinsic::SeedVariable)?,
     };
     match system {
-        System::Windows => define_windows(module, &cx, &write, &exit, &pages)?,
+        System::Windows => {
+            define_windows(module, &cx, &write, &exit, &pages)?;
+            define_windows_seed(module, &cx, &pages)?;
+        }
         System::Linux => define_linux(module, &cx, &write, &exit, &pages)?,
     }
     define_fault(module, &cx, &fault, &write, &exit)?;
@@ -427,16 +437,31 @@ fn define_linux<M: Module>(
     let mote_start = module
         .declare_function("mote_start", Linkage::Export, &cx.sig(&[], &[]))
         .map_err(|e| compile_error("mote_start", &e))?;
-    // xor ebp, ebp; and rsp, -16; call mote_start; ud2
-    const START: [u8; 13] = [
-        0x31, 0xED, 0x48, 0x83, 0xE4, 0xF0, 0xE8, 0, 0, 0, 0, 0x0F, 0x0B,
+    let mut description = DataDescription::new();
+    description.define_zeroinit(8);
+    description.set_align(8);
+    let stack = runtime_data(module, "mote_initial_stack", true, &description)?;
+    // xor ebp, ebp; mov [rip+mote_initial_stack], rsp; and rsp, -16;
+    // call mote_start; ud2
+    const START: [u8; 20] = [
+        0x31, 0xED, 0x48, 0x89, 0x25, 0, 0, 0, 0, 0x48, 0x83, 0xE4, 0xF0, 0xE8, 0, 0, 0, 0, 0x0F,
+        0x0B,
     ];
-    let relocs = [ModuleReloc {
-        offset: 7,
-        kind: cranelift_codegen::binemit::Reloc::X86CallPCRel4,
-        name: ModuleRelocTarget::user(0, mote_start.as_u32()),
-        addend: -4,
-    }];
+    let relocs = [
+        ModuleReloc {
+            offset: 5,
+            kind: cranelift_codegen::binemit::Reloc::X86PCRel4,
+            name: ModuleRelocTarget::user(1, stack.as_u32()),
+            addend: -4,
+        },
+        ModuleReloc {
+            offset: 14,
+            kind: cranelift_codegen::binemit::Reloc::X86CallPCRel4,
+            name: ModuleRelocTarget::user(0, mote_start.as_u32()),
+            addend: -4,
+        },
+    ];
+    define_linux_seed(module, cx, syscall3, stack, pages)?;
     module
         .define_function_bytes(start, 16, &START, &relocs)
         .map_err(|e| compile_error("_start", &e))?;
@@ -651,6 +676,196 @@ fn define_fault<M: Module>(
         let status = int(b, i64t, i64::from(FAULT_STATUS));
         b.ins().call(exit, &[status]);
         b.ins().trap(TrapCode::unwrap_user(1));
+    })
+}
+
+/// The variable that fixes the seed of hashing.
+const SEED_NAME: &str = "MOTE_HASH_SEED";
+
+/// Declares zeroed or given bytes of the runtime.
+fn runtime_data<M: Module>(
+    module: &mut M,
+    name: &str,
+    writable: bool,
+    description: &DataDescription,
+) -> Result<DataId, CodegenError> {
+    let data = module
+        .declare_data(name, Linkage::Local, writable, false)
+        .map_err(|e| compile_error(name, &e))?;
+    module
+        .define_data(data, description)
+        .map_err(|e| compile_error(name, &e))?;
+    Ok(data)
+}
+
+/// `mote_entropy` and `mote_seed_variable` on Windows: `ProcessPrng` and
+/// `GetEnvironmentVariableA`.
+fn define_windows_seed<M: Module>(
+    module: &mut M,
+    cx: &Cx,
+    pages: &Pages,
+) -> Result<(), CodegenError> {
+    let (i64t, i32t, ptr) = (types::I64, types::I32, cx.pointer);
+    let mut import = |name: &str, sig: ir::Signature| {
+        module
+            .declare_function(name, Linkage::Import, &sig)
+            .map_err(|e| compile_error(name, &e))
+    };
+    let random = import("ProcessPrng", cx.sig(&[ptr, i64t], &[i32t]))?;
+    let variable = import(
+        "GetEnvironmentVariableA",
+        cx.sig(&[ptr, ptr, i32t], &[i32t]),
+    )?;
+    let mut description = DataDescription::new();
+    description.define([SEED_NAME.as_bytes(), &[0]].concat().into_boxed_slice());
+    let name = runtime_data(module, "mote_seed_name", false, &description)?;
+
+    define(module, cx, &pages.entropy, |b, m, _| {
+        let at = slot(b, 8);
+        let at = b.ins().stack_addr(ptr, at, 0);
+        let size = int(b, i64t, 8);
+        let target = func_ref(b, m, random);
+        b.ins().call(target, &[at, size]);
+        let bytes = b.ins().load(i64t, flags(), at, 0);
+        b.ins().return_(&[bytes]);
+    })?;
+
+    define(module, cx, &pages.seed_variable, |b, m, entry| {
+        let (at, cap) = {
+            let p = b.block_params(entry);
+            (p[0], p[1])
+        };
+        let name = m.declare_data_in_func(name, b.func);
+        let name = b.ins().symbol_value(ptr, name);
+        let cap = b.ins().ireduce(i32t, cap);
+        let target = func_ref(b, m, variable);
+        let call = b.ins().call(target, &[name, at, cap]);
+        let length = b.inst_results(call)[0];
+        let length = b.ins().uextend(i64t, length);
+        b.ins().return_(&[length]);
+    })
+}
+
+/// `mote_entropy` and `mote_seed_variable` on Linux: `getrandom`, and a walk
+/// of the environment that stands after the arguments on the first stack.
+fn define_linux_seed<M: Module>(
+    module: &mut M,
+    cx: &Cx,
+    syscall3: FuncId,
+    stack: DataId,
+    pages: &Pages,
+) -> Result<(), CodegenError> {
+    let (i64t, i8t, ptr) = (types::I64, types::I8, cx.pointer);
+    let mut description = DataDescription::new();
+    description.define(format!("{SEED_NAME}=").into_bytes().into_boxed_slice());
+    let name = runtime_data(module, "mote_seed_name", false, &description)?;
+    let prefix = SEED_NAME.len() as i64 + 1;
+
+    define(module, cx, &pages.entropy, |b, m, _| {
+        let at = slot(b, 8);
+        let at = b.ins().stack_addr(ptr, at, 0);
+        let number = int(b, i64t, SYS_GETRANDOM);
+        let size = int(b, i64t, 8);
+        let none = int(b, i64t, 0);
+        let target = func_ref(b, m, syscall3);
+        b.ins().call(target, &[number, at, size, none]);
+        let bytes = b.ins().load(i64t, flags(), at, 0);
+        b.ins().return_(&[bytes]);
+    })?;
+
+    define(module, cx, &pages.seed_variable, |b, m, entry| {
+        let (at, cap) = {
+            let p = b.block_params(entry);
+            (p[0], p[1])
+        };
+        let next = b.create_block();
+        let compare = b.create_block();
+        let matched = b.create_block();
+        let value = b.create_block();
+        let keep = b.create_block();
+        let store = b.create_block();
+        let step = b.create_block();
+        let found = b.create_block();
+        let unset = b.create_block();
+        let entry_at = b.append_block_param(next, ptr);
+        let text = b.append_block_param(compare, ptr);
+        let index = b.append_block_param(compare, i64t);
+        let length = b.append_block_param(value, i64t);
+
+        let stack = m.declare_data_in_func(stack, b.func);
+        let stack = b.ins().symbol_value(ptr, stack);
+        let stack = b.ins().load(ptr, flags(), stack, 0);
+        let count = b.ins().load(i64t, flags(), stack, 0);
+        // The count, the arguments and the 0 that ends them.
+        let skipped = b.ins().iadd_imm_s(count, 2);
+        let skipped = b.ins().imul_imm_s(skipped, 8);
+        let first = b.ins().iadd(stack, skipped);
+        b.ins().jump(next, &[value_arg(first)]);
+
+        b.switch_to_block(next);
+        let variable = b.ins().load(ptr, flags(), entry_at, 0);
+        let end = b.ins().icmp_imm_s(IntCC::Equal, variable, 0);
+        let zero = int(b, i64t, 0);
+        b.ins().brif(
+            end,
+            unset,
+            &[],
+            compare,
+            &[value_arg(variable), value_arg(zero)],
+        );
+
+        // A variable ends in a 0, which no byte of the name is.
+        b.switch_to_block(compare);
+        let name = m.declare_data_in_func(name, b.func);
+        let name = b.ins().symbol_value(ptr, name);
+        let wanted = b.ins().iadd(name, index);
+        let wanted = b.ins().load(i8t, flags(), wanted, 0);
+        let held = b.ins().iadd(text, index);
+        let held = b.ins().load(i8t, flags(), held, 0);
+        let differs = b.ins().icmp(IntCC::NotEqual, wanted, held);
+        let following = b.create_block();
+        let same = b.create_block();
+        b.ins().brif(differs, following, &[], same, &[]);
+        b.switch_to_block(following);
+        let after = b.ins().iadd_imm_s(entry_at, 8);
+        b.ins().jump(next, &[value_arg(after)]);
+        b.switch_to_block(same);
+        let index = b.ins().iadd_imm_s(index, 1);
+        let whole = b.ins().icmp_imm_s(IntCC::Equal, index, prefix);
+        b.ins().brif(
+            whole,
+            matched,
+            &[],
+            compare,
+            &[value_arg(text), value_arg(index)],
+        );
+
+        b.switch_to_block(matched);
+        let from = b.ins().iadd_imm_s(text, prefix);
+        let zero = int(b, i64t, 0);
+        b.ins().jump(value, &[value_arg(zero)]);
+
+        b.switch_to_block(value);
+        let source = b.ins().iadd(from, length);
+        let byte = b.ins().load(i8t, flags(), source, 0);
+        let end = b.ins().icmp_imm_s(IntCC::Equal, byte, 0);
+        b.ins().brif(end, found, &[], keep, &[]);
+        b.switch_to_block(keep);
+        let fits = b.ins().icmp(IntCC::SignedLessThan, length, cap);
+        b.ins().brif(fits, store, &[], step, &[]);
+        b.switch_to_block(store);
+        let destination = b.ins().iadd(at, length);
+        b.ins().store(flags(), byte, destination, 0);
+        b.ins().jump(step, &[]);
+        b.switch_to_block(step);
+        let longer = b.ins().iadd_imm_s(length, 1);
+        b.ins().jump(value, &[value_arg(longer)]);
+
+        b.switch_to_block(found);
+        b.ins().return_(&[length]);
+        b.switch_to_block(unset);
+        let zero = int(b, i64t, 0);
+        b.ins().return_(&[zero]);
     })
 }
 

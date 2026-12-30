@@ -402,14 +402,23 @@ impl Checker<'_, '_> {
             return len;
         }
         let (receiver, ty) = self.dereferenced(receiver, ty);
-        // The elements of an array are changed through a slice of it.
+        // The elements of an array or a list are changed through a slice of it.
         let (receiver, ty) = match self.elements_of(ty) {
-            Some(Seq::Array(element, _)) if name.as_str() == "iter_mut" => {
+            Some(Seq::Array(element, _) | Seq::List(element)) if name.as_str() == "iter_mut" => {
                 self.require_mutable(receiver);
                 let ty = self.mut_slice_of(element);
                 (self.view(receiver, ty), ty)
             }
             _ => (receiver, ty),
+        };
+        // A `String` has the methods of its text that it has none of itself.
+        let (receiver, ty) = if self.table.resolve(ty) == Ty::String
+            && !self.member_names(Ty::String).contains(&name.as_str())
+            && self.member_names(Ty::StrSlice).contains(&name.as_str())
+        {
+            (self.view(receiver, Ty::StrSlice), Ty::StrSlice)
+        } else {
+            (receiver, ty)
         };
         let Some(method) = self.find_method(ty, name, name_span, span) else {
             self.stray(args);

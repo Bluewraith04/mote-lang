@@ -1,5 +1,6 @@
 //! The names every module sees.
 
+pub import pkg.bytes.Bytes
 pub import pkg.clone.Clone
 pub import pkg.clone.Default
 pub import pkg.cmp.Eq
@@ -7,6 +8,7 @@ pub import pkg.cmp.Ord
 pub import pkg.cmp.Ordering
 pub import pkg.cmp.TotalOrd
 pub import pkg.convert.From
+pub import pkg.convert.FromStr
 pub import pkg.error.Error
 pub import pkg.error.ErrorKind
 pub import pkg.fmt.Debug
@@ -24,6 +26,8 @@ pub import pkg.list.MutRef
 pub import pkg.list.MutSlice
 pub import pkg.list.Ref
 pub import pkg.list.Slice
+pub import pkg.map.Map
+pub import pkg.mem.Box
 pub import pkg.ops.Close
 pub import pkg.ops.Drop
 pub import pkg.option.Option
@@ -33,3 +37,4 @@ pub import pkg.range.RangeFull
 pub import pkg.range.RangeInclusive
 pub import pkg.range.RangeTo
 pub import pkg.result.Result
+pub import pkg.set.Set

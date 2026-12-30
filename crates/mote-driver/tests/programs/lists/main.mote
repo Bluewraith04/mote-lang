@@ -1,0 +1,96 @@
+//! Lists grown, read, copied and dropped, with nothing left in use.
+
+import std.mem.alloc_stats
+
+fn check(passed: Bool) {
+    if !passed {
+        let zero = 0
+        let unused = 1 / zero
+    }
+}
+
+fn sum(values: List<Int>) -> Int {
+    var total = 0
+    for value in values {
+        total += value
+    }
+    total
+}
+
+fn numbers(n: Int) -> List<Int> {
+    var out: List<Int> = List.new()
+    var i = 0
+    while i < n {
+        out.push(i)
+        i += 1
+    }
+    out
+}
+
+fn copies() {
+    var a = numbers(100)
+    let b = a
+    a.push(100)
+    check(a.len() == 101 && b.len() == 100)
+    check(a[100] == 100 && b[99] == 99)
+    check(sum(a) == 5050 && sum(b) == 4950)
+    let empty: List<Int> = List.new()
+    check(empty.is_empty() && empty.len() == 0)
+}
+
+fn nested() {
+    var rows: List<List<Int>> = List.new()
+    rows.push(numbers(3))
+    rows.push(numbers(4))
+    let kept = rows
+    rows.push(numbers(5))
+    check(kept.len() == 2 && rows.len() == 3)
+    check(sum(rows[2]) == 10 && sum(kept[1]) == 6)
+}
+
+/// Adds to a copy of a list at compile time, where the other stays as it was.
+fn extended() -> Int {
+    let base = numbers(3)
+    var more = base
+    more.push(10)
+    sum(more) * 100 + sum(base)
+}
+
+const TOTAL: Int = extended()
+
+/// Says that it is dropped.
+@move_only
+struct Noisy {
+    id: Int
+}
+
+extend Noisy: Drop {
+    fn drop(var self) {
+        if self.id == 0 {
+            println("first dropped")
+        }
+        if self.id == 1 {
+            println("second dropped")
+        }
+    }
+}
+
+fn moved() {
+    var items: List<Noisy> = List.new()
+    var i = 0
+    while i < 10 {
+        items.push(Noisy { id: i })
+        i += 1
+    }
+    check(items.len() == 10)
+}
+
+fn main() {
+    let before = alloc_stats().live_blocks
+    copies()
+    nested()
+    moved()
+    check(TOTAL == 1303)
+    check(alloc_stats().live_blocks == before)
+    println("lists ok")
+}

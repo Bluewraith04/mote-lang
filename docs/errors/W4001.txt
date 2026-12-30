@@ -1,0 +1,36 @@
+TITLE
+    write after copy of the same buffer in a loop
+
+RULE
+    A loop does not write to a buffer that a copy made in the same iteration
+    still shares.
+
+WHY
+    A write to a shared buffer copies it first, here in every iteration.
+
+WRONG
+        fn main() {
+            var list = List.filled(2, 1)
+            for i in 0..3 {
+                let before = list
+                list.push(i)
+                println(before.len())
+            }
+        }
+
+RIGHT
+        fn main() {
+            var list = List.filled(2, 1)
+            for i in 0..3 {
+                let before = list.len()
+                list.push(i)
+                println(before)
+            }
+        }
+
+FIXES
+    1. Read what is needed before the write instead of keeping a copy.
+    2. Stop using the copy before the write.
+
+SEE ALSO
+    W4004

@@ -3,8 +3,9 @@
 
 mod build;
 mod flow;
+mod lints;
 
-use mote_base::{Code, Diag, FxHashSet, Span};
+use mote_base::{Code, Diag, FxHashMap, FxHashSet, Span};
 use mote_db::{Cx, Participant, query};
 
 use crate::body::{ExprId, LocalId, PatId, TypedBody};
@@ -18,8 +19,13 @@ use crate::typecheck::typecheck_body;
 pub struct Ownership {
     /// The place expressions that are moved out of.
     pub moves: FxHashSet<ExprId>,
+    /// The places whose value is copied into something that owns it.
+    pub copies: FxHashSet<ExprId>,
     /// The patterns whose bindings take the matched value.
     pub taking: FxHashSet<PatId>,
+    /// For each block, the locals it declares that nothing uses or borrows
+    /// after a statement of it, with the number of that statement.
+    pub released: FxHashMap<ExprId, Vec<(usize, LocalId)>>,
     /// The locals that name a value owned elsewhere.
     pub borrowed: FxHashSet<LocalId>,
 }
@@ -147,6 +153,8 @@ enum Event {
 struct Block {
     events: Vec<Event>,
     next: Vec<usize>,
+    /// Whether a loop begins here again.
+    head: bool,
 }
 
 /// Reports what is wrong with the ownership of a body and says what it moves.

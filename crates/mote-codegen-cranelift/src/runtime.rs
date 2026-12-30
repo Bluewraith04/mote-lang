@@ -117,6 +117,32 @@ pub extern "C" fn mote_heap_state() -> *mut u8 {
     STATE.0.get().cast()
 }
 
+/// Random bytes of the operating system.
+pub extern "C" fn mote_entropy() -> i64 {
+    use std::hash::{BuildHasher, Hasher};
+    // The keys of a `RandomState` come from the operating system.
+    std::collections::hash_map::RandomState::new()
+        .build_hasher()
+        .finish() as i64
+}
+
+/// Writes the text of `MOTE_HASH_SEED`, up to `cap` bytes, and gives its
+/// length, or 0 where it is unset.
+///
+/// # Safety
+///
+/// `at` is `cap` bytes that may be written.
+pub unsafe extern "C" fn mote_seed_variable(at: *mut u8, cap: i64) -> i64 {
+    let Some(value) = std::env::var_os("MOTE_HASH_SEED") else {
+        return 0;
+    };
+    let bytes = value.as_encoded_bytes();
+    let count = bytes.len().min(usize::try_from(cap).unwrap_or(0));
+    // SAFETY: the caller states the room, and `count` is within it.
+    unsafe { std::ptr::copy_nonoverlapping(bytes.as_ptr(), at, count) }
+    i64::try_from(bytes.len()).unwrap_or(i64::MAX)
+}
+
 /// Milliseconds since the first call, from 1.
 pub extern "C" fn mote_clock() -> i64 {
     static START: std::sync::OnceLock<std::time::Instant> = std::sync::OnceLock::new();

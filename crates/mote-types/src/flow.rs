@@ -118,7 +118,7 @@ impl Flow<'_> {
                 }
             }
             ExprKind::Field { base, .. } => self.expr(*base),
-            ExprKind::Index { base, index } => {
+            ExprKind::Index { base, index, .. } => {
                 self.expr(*base);
                 self.expr(*index);
             }

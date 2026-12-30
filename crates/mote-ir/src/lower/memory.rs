@@ -2,19 +2,26 @@
 
 use mote_base::{Code, Diag, Span};
 use mote_types::config::build_config;
+use mote_types::copy::{needs_drop, observable_drop};
 use mote_types::markers::Marker;
 use mote_types::sig::Convention;
 use mote_types::ty::{DefId, IntTy};
 use mote_types::{Ty, TyList, adt_instance, holds, item_signature};
 
-use super::{Diverged, Lowerer, Val};
-use crate::ir::{BinOp, Callee, CastOp, FaultKind, IntPred, Intrinsic, Op, Tag, Type, ValueId};
+use super::{Diverged, Lowerer, Ref, Val, instance_name};
+use crate::ir::{
+    BinOp, Callee, CalleeRef, CastOp, FaultKind, IntPred, Intrinsic, Op, Signature, Tag, Type,
+    ValueId,
+};
 
 impl Lowerer<'_, '_> {
     /// Writes the body being lowered, if it is one of the functions of pointers
     /// and raw memory.
     pub(super) fn memory_body(&mut self, declared: &[(Convention, Ty)]) -> bool {
-        const MEM: [&str; 29] = [
+        const MEM: [&str; 32] = [
+            "destroy_of",
+            "observable",
+            "duplicate",
             "check_aligned",
             "misalignment",
             "forget_bytes",
@@ -45,7 +52,7 @@ impl Lowerer<'_, '_> {
             "slice_at",
             "mut_slice_at",
         ];
-        const SYS: [&str; 8] = [
+        const SYS: [&str; 10] = [
             "atomic_add32",
             "page_map",
             "page_unmap",
@@ -53,14 +60,20 @@ impl Lowerer<'_, '_> {
             "page_commit",
             "page_size",
             "milliseconds",
+            "entropy",
+            "seed_variable",
             "is_null",
         ];
         const ALLOC: [&str; 3] = ["state", "interpreted", "checked"];
+        const OBJECT: [&str; 1] = ["run_glue"];
+        const LIST: [&str; 2] = ["list_destroy_of", "empty_object"];
         let written = Some(self.body_instance.0);
         let modules = [
             ("mem", &MEM[..]),
             ("rt.sys", &SYS[..]),
             ("rt.alloc", &ALLOC[..]),
+            ("rt.object", &OBJECT[..]),
+            ("list", &LIST[..]),
         ];
         let Some(name) = modules.iter().find_map(|&(module, names)| {
             let mut names = names.iter();
@@ -85,6 +98,26 @@ impl Lowerer<'_, '_> {
                 let at = self.argument(0);
                 let aligned = *name == "load";
                 self.load_at(at, type_argument(0), aligned)
+            }
+            "destroy_of" => Some(self.destroy_of("mem", "box_destroy", type_argument(0))),
+            "list_destroy_of" => Some(self.destroy_of("list", "list_destroy", type_argument(0))),
+            "empty_object" => Some(self.empty_object()),
+            "observable" => {
+                let shows = observable_drop(self.cx, &self.map, type_argument(0));
+                Some(self.b.iconst(Type::I8, u128::from(shows)))
+            }
+            "run_glue" => {
+                self.run_glue();
+                None
+            }
+            "duplicate" => {
+                let at = self.argument(0);
+                let ty = type_argument(0);
+                let value = self.load_from(at, ty);
+                if needs_drop(self.cx, &self.map, ty) {
+                    self.retain_at(Some(at), ty);
+                }
+                value
             }
             "store" | "store_unaligned" => {
                 let at = self.argument(0);
@@ -158,6 +191,11 @@ impl Lowerer<'_, '_> {
             }
             "page_size" => Some(self.page_size()),
             "milliseconds" => self.page_call(Intrinsic::Clock, Vec::new(), Some(Type::I64)),
+            "entropy" => self.page_call(Intrinsic::Entropy, Vec::new(), Some(Type::I64)),
+            "seed_variable" => {
+                let args = vec![self.argument(0), self.argument(1)];
+                self.page_call(Intrinsic::SeedVariable, args, Some(Type::I64))
+            }
             "atomic_add32" => {
                 let args = vec![self.argument(0), self.argument(1)];
                 self.page_call(Intrinsic::AtomicAdd32, args, Some(Type::I32))
@@ -168,7 +206,8 @@ impl Lowerer<'_, '_> {
                 Some(self.b.iconst(Type::I8, u128::from(comptime)))
             }
             "checked" => {
-                let checked = self.checks_unsafe();
+                // The interpreter checks every access itself.
+                let checked = self.checks_unsafe() && self.refs.is_none();
                 Some(self.b.iconst(Type::I8, u128::from(checked)))
             }
             "is_null" => {
@@ -229,6 +268,69 @@ impl Lowerer<'_, '_> {
         let values = value.into_iter().collect();
         self.b.emit(Op::Ret(values), &[], None);
         true
+    }
+
+    /// The address of the object that lists without elements share: a header
+    /// that says it stays, then a length and a capacity of zero.
+    fn empty_object(&mut self) -> ValueId {
+        // The immortal flag is the second bit of the upper half of word 0.
+        let mut bytes = (1u64 << 33).to_le_bytes().to_vec();
+        bytes.resize(32, 0);
+        let global = self.data_global(bytes);
+        self.b.emit1(Op::GlobalAddr(global), Type::Ptr, None)
+    }
+
+    /// The address of the function `destroy` of `module` for values of `held`.
+    fn destroy_of(&mut self, module: &str, destroy: &str, held: Ty) -> ValueId {
+        let Some(function) = self.map.std_item(module, destroy) else {
+            mote_base::ice!("`std.{module}` has no `{destroy}`");
+        };
+        let args = TyList::new(&[held]);
+        let map = self.map.clone();
+        let name = instance_name(self.cx, &map, function, args);
+        self.refer(name.clone(), Ref::Function((function, args)));
+        let glue = CalleeRef {
+            name,
+            sig: self.glue_signature(),
+            suspends: false,
+        };
+        let code = self.b.emit1(Op::FuncAddr(glue), Type::Ptr, None);
+        self.number_of(code)
+    }
+
+    /// An address as a `USize`.
+    fn number_of(&mut self, address: ValueId) -> ValueId {
+        let width = Ty::Int(IntTy::USize);
+        let slot = self.new_slot(width);
+        self.store_to(slot, width, address);
+        let Some(number) = self.load_from(slot, width) else {
+            mote_base::ice!("`USize` has a value");
+        };
+        number
+    }
+
+    /// The body of `run_glue`: a call of the function at an address.
+    fn run_glue(&mut self) {
+        let (glue, object) = (self.argument(0), self.argument(1));
+        let slot = self.new_slot(Ty::Int(IntTy::USize));
+        self.store_to(slot, Ty::Int(IntTy::USize), glue);
+        let load = Op::Load {
+            ptr: slot,
+            align: 1,
+        };
+        let code = self.b.emit1(load, Type::Ptr, None);
+        let callee = Callee::Indirect(self.glue_signature());
+        let op = Op::Call {
+            callee,
+            args: vec![code, object],
+        };
+        self.b.emit(op, &[], None);
+    }
+
+    /// The signature of a function that destroys an object.
+    fn glue_signature(&mut self) -> Signature {
+        let object = (Convention::Read, Ty::Int(IntTy::USize));
+        self.signature_of(&[object], Ty::Null)
     }
 
     /// Reports what a call of `std.mem` asks of the layout of its types: one
@@ -551,7 +653,7 @@ impl Lowerer<'_, '_> {
     }
 
     /// The address that the `var` parameter at `at` holds.
-    fn argument_address(&mut self, at: usize) -> ValueId {
+    pub(super) fn argument_address(&mut self, at: usize) -> ValueId {
         let local = self.body.typed.params[at];
         match self.locals[local as usize] {
             super::Storage::Ref(var) => self.b.use_var(var),

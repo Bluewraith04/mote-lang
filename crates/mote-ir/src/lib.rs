@@ -8,6 +8,7 @@ pub mod fault;
 pub mod interp;
 pub mod ir;
 pub mod layouts;
+pub mod lints;
 pub mod lower;
 pub mod mangle;
 pub mod mem2reg;

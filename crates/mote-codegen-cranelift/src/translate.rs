@@ -31,6 +31,8 @@ pub(crate) struct Imports {
     pub page_commit: FuncId,
     pub heap_state: FuncId,
     pub clock: FuncId,
+    pub entropy: FuncId,
+    pub seed_variable: FuncId,
     pub fault: FuncId,
     pub int128_divrem: FuncId,
 }
@@ -103,6 +105,8 @@ pub(crate) fn intrinsic_symbol(intrinsic: Intrinsic) -> &'static str {
         Intrinsic::PageCommit => "mote_page_commit",
         Intrinsic::HeapState => "mote_heap_state",
         Intrinsic::Clock => "mote_clock",
+        Intrinsic::Entropy => "mote_entropy",
+        Intrinsic::SeedVariable => "mote_seed_variable",
         Intrinsic::AtomicAdd32 => mote_base::ice!("`atomic_add32` has no runtime function"),
         Intrinsic::PtrDistance => mote_base::ice!("`ptr_distance` has no runtime function"),
         _ => mote_base::ice!("a volatile access has no runtime function"),
@@ -479,6 +483,10 @@ impl<M: Module> Translator<'_, '_, M> {
                     Callee::Intrinsic(Intrinsic::PageCommit) => Some(self.env.imports.page_commit),
                     Callee::Intrinsic(Intrinsic::HeapState) => Some(self.env.imports.heap_state),
                     Callee::Intrinsic(Intrinsic::Clock) => Some(self.env.imports.clock),
+                    Callee::Intrinsic(Intrinsic::Entropy) => Some(self.env.imports.entropy),
+                    Callee::Intrinsic(Intrinsic::SeedVariable) => {
+                        Some(self.env.imports.seed_variable)
+                    }
                     Callee::Intrinsic(_) => mote_base::ice!("an intrinsic written in place"),
                     Callee::Indirect(_) => None,
                 };
@@ -548,9 +556,12 @@ impl<M: Module> Translator<'_, '_, M> {
             | Op::Insert { .. }
             | Op::VariantMake { .. }
             | Op::TagOf(_)
-            | Op::VariantField { .. } => {
+            | Op::VariantField { .. }
+            | Op::Own { .. }
+            | Op::Retain { .. }
+            | Op::DropValue { .. } => {
                 ice!(
-                    "an aggregate operation reaches the code generator in `{}`",
+                    "an operation of an earlier level reaches the code generator in `{}`",
                     self.f.name
                 )
             }

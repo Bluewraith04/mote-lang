@@ -89,6 +89,8 @@ pub(crate) struct Lowerer<'a, 'cx> {
     strings: FxHashMap<Arc<str>, u32>,
     /// What the body drops, if it drops anything.
     drops: Option<Box<drop::Drops>>,
+    /// Whether the glue being written adds references and drops nothing.
+    retaining: bool,
     /// A default value is being lowered, in the body of the callee.
     in_default: bool,
     /// A construct that cannot be lowered was reported.
@@ -117,7 +119,7 @@ pub enum Ref {
     /// A named constant of this type.
     Constant(Instance, Ty),
     /// An operation of the interpreter, on elements of this type.
-    Operation(CompileOp, Ty),
+    Operation(CompileOp),
     /// A value of this type that only compile time has.
     Value(ConstValue, Ty),
 }
@@ -153,6 +155,7 @@ impl<'a, 'cx> Lowerer<'a, 'cx> {
             faults: FxHashMap::default(),
             strings: FxHashMap::default(),
             drops: None,
+            retaining: false,
             in_default: false,
             failed: false,
             diags: Vec::new(),
@@ -494,8 +497,13 @@ impl Lowerer<'_, '_> {
             self.get(declared);
         } else if self.map.std_item("mem", "set") == written {
             self.set(declared);
+        } else if self.map.std_item("list", "place") == written {
+            let at = self.argument_address(0);
+            self.ret(Some(at));
         } else if self.memory_body(declared) {
-        } else if self.map.std_item("list", "element") == written {
+        } else if self.map.std_item("list", "element") == written
+            || self.map.std_item("list", "element_ref") == written
+        {
             self.element();
         } else if let Ok(value) = self.lower_expr(root) {
             let values: Vec<ValueId> = value.into_iter().collect();

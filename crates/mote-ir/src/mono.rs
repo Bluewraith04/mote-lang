@@ -5,9 +5,10 @@ use std::sync::Arc;
 use mote_base::{ChainStep, Code, Diag, Note, Report, Span, StableHash, StableHasher};
 use mote_base::{FxHashMap, FxHashSet};
 use mote_db::{Cx, query};
-use mote_types::body::{Callee, ExprKind, TypedBody};
+use mote_types::body::{Callee, ExprKind, Literal, TypedBody};
 use mote_types::callable;
 use mote_types::comptime::compile_op;
+use mote_types::copy::is_list;
 use mote_types::entry::{MainForm, leak_report, main_form, main_function};
 use mote_types::sig::declaration_site;
 use mote_types::ty::DefKind;
@@ -73,8 +74,33 @@ query! {
             body.typed.staged.iter().any(|&(from, to)| from <= at && at < to)
         };
         // What drops also calls the `drop` methods of its types.
-        let types = body.typed.exprs.iter().map(|e| (e.ty, e.span));
+        // A literal that is only viewed as a slice makes no `String`.
+        let viewed: FxHashSet<u32> = body
+            .typed
+            .exprs
+            .iter()
+            .filter_map(|e| match e.kind {
+                ExprKind::Slice { base, .. } => {
+                    let literal = matches!(
+                        body.typed.expr(base).kind,
+                        ExprKind::Literal(Literal::String(_))
+                    );
+                    literal.then_some(base)
+                }
+                _ => None,
+            })
+            .collect();
+        let types = body
+            .typed
+            .exprs
+            .iter()
+            .enumerate()
+            .filter(|(at, _)| !viewed.contains(&(*at as u32)))
+            .map(|(_, e)| (e.ty, e.span));
         let types = types.chain(body.typed.locals.iter().map(|l| (l.ty, l.span)));
+        // A body the compiler writes may name a type only as its argument.
+        let at = body.typed.expr(body.typed.root).span;
+        let types = types.chain(key.1.as_slice().iter().map(|&ty| (ty, at)));
         let mut known = FxHashSet::default();
         let mut drops = Vec::new();
         for (ty, span) in types {
@@ -87,7 +113,7 @@ query! {
             ExprKind::Call {
                 callee: Callee::Function(def, args),
                 ..
-            } if !constant(def) && compile_op(cx, &map, def).is_none() => {
+            } if !constant(def) && compile_op(&map, def).is_none() => {
                 Some(((def, args), expr.span))
             }
             ExprKind::Closure { index } => {
@@ -99,9 +125,10 @@ query! {
         // A slice whose bounds are checked calls what says they failed.
         let checked = body.typed.exprs.iter().find(|e| match e.kind {
             ExprKind::Slice { start, end, .. } => start.is_some() || end.is_some(),
-            ExprKind::Index { base, .. } => {
-                map.slice_element(body.typed.expr(base).ty).is_some()
-            }
+            ExprKind::Index { base, .. } => match body.typed.expr(base).ty {
+                Ty::Adt(def, _) if is_list(&map, def) => true,
+                ty => map.slice_element(ty).is_some(),
+            },
             _ => false,
         });
         let faults = checked.into_iter().flat_map(|e| {
@@ -340,7 +367,7 @@ fn compile_only(cx: &Cx<'_>, map: &DefMap, root: Instance) -> bool {
         }
         let body = instance_body(cx, instance);
         // Operations inside `comptime` run in any function.
-        if !only_computed_uses(cx, map, &body.typed) {
+        if !only_computed_uses(map, &body.typed) {
             return true;
         }
         open.extend(
@@ -355,11 +382,11 @@ fn compile_only(cx: &Cx<'_>, map: &DefMap, root: Instance) -> bool {
 
 /// Whether every operation a body names is in code that only compile time
 /// runs.
-fn only_computed_uses(cx: &Cx<'_>, map: &DefMap, body: &TypedBody) -> bool {
+fn only_computed_uses(map: &DefMap, body: &TypedBody) -> bool {
     body.exprs.iter().enumerate().all(|(at, expr)| {
         let at = at as u32;
         !matches!(expr.kind, ExprKind::Call { callee: Callee::Function(def, _), .. }
-            if compile_op(cx, map, def).is_some())
+            if compile_op(map, def).is_some())
             || body.staged.iter().any(|&(from, to)| from <= at && at < to)
     })
 }

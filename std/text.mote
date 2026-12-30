@@ -1,14 +1,36 @@
 //! The methods of strings and characters.
 
+import pkg.bytes.Bytes
 import pkg.clone.Clone
+import pkg.clone.Default
 import pkg.cmp.Eq
 import pkg.cmp.Ord
 import pkg.cmp.Ordering
 import pkg.cmp.TotalOrd
+import pkg.collections.TryReserveError
+import pkg.convert.FromStr
+import pkg.fmt.Debug
 import pkg.fmt.Display
 import pkg.fmt.FmtError
 import pkg.fmt.Formatter
+import pkg.hash.Hash
+import pkg.hash.Hasher
+import pkg.iter.IntoIter
+import pkg.list.List
 import pkg.list.Slice
+import pkg.list.append_bytes
+import pkg.list.list_free
+import pkg.list.word_at
+import pkg.mem
+import pkg.mem.transmute
+import pkg.ops.Add
+import pkg.pattern.DoubleEndedSearcher
+import pkg.pattern.Pattern
+import pkg.pattern.ReverseSearcher
+import pkg.pattern.Searcher
+import pkg.range.Bound
+import pkg.range.RangeBounds
+import pkg.rt.object
 import pkg.sys
 
 struct OwnerChar {}
@@ -63,33 +85,388 @@ extend Char {
     }
 }
 
-extend String {
-    /// A string without text. Compile time only.
-    pub fn new() -> String {
-        loop {}
-    }
-
-    /// Adds a character at the end. Compile time only.
-    pub fn push(var self, c: Char) {
-        loop {}
-    }
-
-    /// Adds text at the end. Compile time only.
-    pub fn push_str(var self, text: StrSlice) {
-        loop {}
-    }
-
-    /// The length in bytes.
-    pub fn len(self) -> Int {
-        sys.byte_length(self)
-    }
-
-    pub fn is_empty(self) -> Bool {
-        self.len() == 0
-    }
-}
-
 extend StrSlice {
+    pub fn chars(self) -> Chars {
+        Chars { text: self, at: 0 }
+    }
+
+    /// Each character with the byte it starts at.
+    pub fn char_indices(self) -> CharIndices {
+        CharIndices { text: self, at: 0 }
+    }
+
+    pub fn bytes(self) -> StrBytes {
+        StrBytes { text: self, at: 0 }
+    }
+
+    /// The lines, which end at a line feed or a carriage return and line feed.
+    pub fn lines(self) -> Lines {
+        Lines { text: self, at: 0 }
+    }
+
+    /// The words between white space.
+    pub fn split_whitespace(self) -> SplitWhitespace {
+        SplitWhitespace { text: self, at: 0 }
+    }
+
+    pub fn char_count(self) -> Int {
+        let bytes = self.as_bytes()
+        var count = 0
+        var at = 0
+        while at < bytes.len() {
+            if !continues(bytes[at]) {
+                count += 1
+            }
+            at += 1
+        }
+        count
+    }
+
+    /// The first boundary at or after `index`.
+    pub fn ceil_char_boundary(self, index: Int) -> Int {
+        if index >= self.len() {
+            return self.len()
+        }
+        var at = if index < 0 { 0 } else { index }
+        while !self.is_char_boundary(at) {
+            at += 1
+        }
+        at
+    }
+
+    /// The first character of a text that is not empty.
+    pub(pkg) fn first_char(self) -> Char {
+        let (c, _) = decode(self.as_bytes(), 0)
+        c
+    }
+
+    pub fn split_at(self, mid: Int) -> (StrSlice, StrSlice) {
+        require_boundary(self, mid)
+        (self[..mid], self[mid..])
+    }
+
+    pub fn split_at_checked(self, mid: Int) -> (StrSlice, StrSlice)? {
+        if !self.is_char_boundary(mid) {
+            return null
+        }
+        Some((self[..mid], self[mid..]))
+    }
+
+    /// The text in `range`, if it lies inside and on characters.
+    pub fn get<R: RangeBounds<Int>>(self, range: R) -> StrSlice? {
+        let (start, end) = bounds(range, self.len())
+        if start > end || !self.is_char_boundary(start) || !self.is_char_boundary(end) {
+            return null
+        }
+        Some(self[start..end])
+    }
+
+    pub fn split<P: Pattern>(self, pat: P) -> Split<P> {
+        Split {
+            text: self,
+            searcher: pat.into_searcher(self),
+            start: 0,
+            end: self.len(),
+            done: false,
+        }
+    }
+
+    /// `split` that gives at most `n` pieces, the last one all that is left.
+    pub fn splitn<P: Pattern>(self, n: Int, pat: P) -> SplitN<P> {
+        SplitN { pieces: self.split(pat), left: n }
+    }
+
+    /// The pieces of `split`, from the last.
+    pub fn rsplit<P: Pattern>(self, pat: P) -> RSplit<P>
+    where
+        P.Searcher: ReverseSearcher,
+    {
+        RSplit { pieces: self.split(pat) }
+    }
+
+    /// What is before and after the first match.
+    pub fn split_once<P: Pattern>(self, pat: P) -> (StrSlice, StrSlice)? {
+        var searcher = pat.into_searcher(self)
+        match searcher.next_match() {
+            Some((start, end)) => Some((self[..start], self[end..])),
+            null => null,
+        }
+    }
+
+    /// What is before and after the last match.
+    pub fn rsplit_once<P: Pattern>(self, pat: P) -> (StrSlice, StrSlice)?
+    where
+        P.Searcher: ReverseSearcher,
+    {
+        var searcher = pat.into_searcher(self)
+        match searcher.next_match_back() {
+            Some((start, end)) => Some((self[..start], self[end..])),
+            null => null,
+        }
+    }
+
+    /// Without the white space at both ends.
+    pub fn trim(self) -> StrSlice {
+        self.trim_start().trim_end()
+    }
+
+    pub fn trim_start(self) -> StrSlice {
+        var at = 0
+        while at < self.len() {
+            let (c, width) = decode(self.as_bytes(), at)
+            if !is_space(c) {
+                break
+            }
+            at += width
+        }
+        self[at..]
+    }
+
+    pub fn trim_end(self) -> StrSlice {
+        var end = self.len()
+        while end > 0 {
+            let start = self.floor_char_boundary(end - 1)
+            let (c, _) = decode(self.as_bytes(), start)
+            if !is_space(c) {
+                break
+            }
+            end = start
+        }
+        self[..end]
+    }
+
+    /// Without the matches at both ends.
+    pub fn trim_matches<P: Pattern>(self, pat: P) -> StrSlice
+    where
+        P.Searcher: DoubleEndedSearcher,
+    {
+        var searcher = pat.into_searcher(self)
+        match searcher.next_reject() {
+            Some((start, first_end)) => {
+                let end = match searcher.next_reject_back() {
+                    Some((_, last_end)) => last_end,
+                    null => first_end,
+                }
+                self[start..end]
+            }
+            null => self[..0],
+        }
+    }
+
+    pub fn trim_start_matches<P: Pattern>(self, pat: P) -> StrSlice {
+        var searcher = pat.into_searcher(self)
+        match searcher.next_reject() {
+            Some((start, _)) => self[start..],
+            null => self[..0],
+        }
+    }
+
+    pub fn trim_end_matches<P: Pattern>(self, pat: P) -> StrSlice
+    where
+        P.Searcher: ReverseSearcher,
+    {
+        var searcher = pat.into_searcher(self)
+        match searcher.next_reject_back() {
+            Some((_, end)) => self[..end],
+            null => self[..0],
+        }
+    }
+
+    pub fn strip_prefix<P: Pattern>(self, pat: P) -> StrSlice? {
+        pat.strip_prefix_of(self)
+    }
+
+    pub fn strip_suffix<P: Pattern>(self, pat: P) -> StrSlice? where P.Searcher: ReverseSearcher {
+        pat.strip_suffix_of(self)
+    }
+
+    pub fn starts_with<P: Pattern>(self, pat: P) -> Bool {
+        pat.is_prefix_of(self)
+    }
+
+    pub fn ends_with<P: Pattern>(self, pat: P) -> Bool where P.Searcher: ReverseSearcher {
+        pat.is_suffix_of(self)
+    }
+
+    pub fn contains<P: Pattern>(self, pat: P) -> Bool {
+        pat.is_contained_in(self)
+    }
+
+    /// The byte where the first match starts.
+    pub fn find<P: Pattern>(self, pat: P) -> Int? {
+        var searcher = pat.into_searcher(self)
+        match searcher.next_match() {
+            Some((start, _)) => Some(start),
+            null => null,
+        }
+    }
+
+    /// The byte where the last match starts.
+    pub fn rfind<P: Pattern>(self, pat: P) -> Int?
+    where
+        P.Searcher: ReverseSearcher,
+    {
+        var searcher = pat.into_searcher(self)
+        match searcher.next_match_back() {
+            Some((start, _)) => Some(start),
+            null => null,
+        }
+    }
+
+    /// The text of each match, in order.
+    pub fn matches<P: Pattern>(self, pat: P) -> Matches<P> {
+        Matches { text: self, searcher: pat.into_searcher(self) }
+    }
+
+    /// A string with `to` in place of each match of `from`.
+    pub fn replace<P: Pattern>(self, from: P, to: StrSlice) -> String {
+        self.replacen(from, to, Int.MAX)
+    }
+
+    /// `replace` of the first `count` matches.
+    pub fn replacen<P: Pattern>(self, from: P, to: StrSlice, count: Int) -> String {
+        var out = String.new()
+        var searcher = from.into_searcher(self)
+        var copied = 0
+        var left = count
+        while left > 0 {
+            match searcher.next_match() {
+                Some((start, end)) => {
+                    out.push_str(self[copied..start])
+                    out.push_str(to)
+                    copied = end
+                    left -= 1
+                }
+                null => break,
+            }
+        }
+        out.push_str(self[copied..])
+        out
+    }
+
+    pub fn is_ascii(self) -> Bool {
+        let bytes = self.as_bytes()
+        var at = 0
+        while at < bytes.len() {
+            if bytes[at] >= 0x80 {
+                return false
+            }
+            at += 1
+        }
+        true
+    }
+
+    /// Equal, taking the letters of ASCII without their case.
+    pub fn eq_ignore_ascii_case(self, other: StrSlice) -> Bool {
+        if self.len() != other.len() {
+            return false
+        }
+        var at = 0
+        while at < self.len() {
+            if lowered(self.as_bytes()[at]) != lowered(other.as_bytes()[at]) {
+                return false
+            }
+            at += 1
+        }
+        true
+    }
+
+    pub fn to_ascii_lowercase(self) -> String {
+        var out = String.with_capacity(self.len())
+        for c in self.chars() {
+            out.push(if c.is_ascii_uppercase() { lowered(c as UInt8) as Char } else { c })
+        }
+        out
+    }
+
+    pub fn to_ascii_uppercase(self) -> String {
+        var out = String.with_capacity(self.len())
+        for c in self.chars() {
+            out.push(if c.is_ascii_lowercase() { (c as UInt8 - 32) as Char } else { c })
+        }
+        out
+    }
+
+    /// The value this text writes.
+    pub fn parse<T: FromStr>(self) -> Result<T, T.Error> {
+        T.from_str(self)
+    }
+
+    /// A string of this text `n` times over.
+    pub fn repeat(self, n: Int) -> String {
+        if n < 0 {
+            sys.contract_violated()
+        }
+        var out = String.new()
+        var left = n
+        while left > 0 {
+            out.push_str(self)
+            left -= 1
+        }
+        out
+    }
+
+    /// The text of `bytes`, which the caller states are UTF-8.
+    ///
+    /// # Safety
+    /// The bytes are UTF-8.
+    pub unsafe fn from_utf8_unchecked(bytes: Slice<UInt8>) -> StrSlice {
+        // SAFETY: the caller states the bytes.
+        unsafe {
+            transmute<Slice<UInt8>, StrSlice>(bytes)
+        }
+    }
+
+    /// The text of `bytes`, if they are UTF-8.
+    pub fn from_utf8(bytes: Slice<UInt8>) -> Result<StrSlice, Utf8Error> {
+        var at = 0
+        while at < bytes.len() {
+            match utf8_step(bytes, at) {
+                Ok(width) => at += width,
+                Err(length) => {
+                    let error_len: Int? = if length == 0 { null } else { Some(length) }
+                    return Err(Utf8Error { valid_up_to: at, error_len: error_len })
+                }
+            }
+        }
+        // SAFETY: every byte is part of a character.
+        unsafe {
+            Ok(transmute<Slice<UInt8>, StrSlice>(bytes))
+        }
+    }
+
+    pub fn as_bytes(self) -> Slice<UInt8> {
+        let bytes: Slice<UInt8> = self
+        bytes
+    }
+
+    /// A string of this text.
+    pub fn to_string(self) -> String {
+        var out = String.new()
+        out.push_str(self)
+        out
+    }
+
+    /// Whether `index` is between two characters or at an end.
+    pub fn is_char_boundary(self, index: Int) -> Bool {
+        if index == 0 || index == self.len() {
+            return true
+        }
+        index > 0 && index < self.len() && !continues(self.as_bytes()[index])
+    }
+
+    /// The last boundary at or before `index`.
+    pub fn floor_char_boundary(self, index: Int) -> Int {
+        if index >= self.len() {
+            return self.len()
+        }
+        var at = if index < 0 { 0 } else { index }
+        while !self.is_char_boundary(at) {
+            at -= 1
+        }
+        at
+    }
+
     /// The length in bytes.
     pub fn len(self) -> Int {
         sys.byte_length(self)
@@ -159,4 +536,805 @@ fn order(a: StrSlice, b: StrSlice) -> Ordering {
 /// Whether two texts hold the same bytes. Compile time only.
 pub(pkg) fn same_text(a: StrSlice, b: StrSlice) -> Bool {
     loop {}
+}
+
+/// The address of the object that a string refers to: its bytes start 32 bytes
+/// into it.
+fn text_object(text: StrSlice) -> USize {
+    text.as_ptr().address() - 32
+}
+
+/// Adds a reference to the object of `text`.
+pub(pkg) fn string_retain(var text: String) {
+    // SAFETY: a string refers to a live object.
+    unsafe {
+        object.retain(text_object(text.as_str()))
+    }
+}
+
+/// Drops the reference of `text`, and gives the object back with the last one.
+pub(pkg) fn string_release(var text: String) {
+    let at = text_object(text.as_str())
+    // SAFETY: a string refers to a live object, a list object of its bytes.
+    unsafe {
+        if object.release(at) {
+            list_free<UInt8>(at)
+        }
+    }
+}
+
+/// The character that starts at `at` of valid UTF-8, and how many bytes it has.
+fn decode(bytes: Slice<UInt8>, at: Int) -> (Char, Int) {
+    let first = bytes[at] as UInt32
+    var width = 1
+    var code = first
+    if first >= 0xF0 {
+        width = 4
+        code = first & 7
+    } else if first >= 0xE0 {
+        width = 3
+        code = first & 15
+    } else if first >= 0xC0 {
+        width = 2
+        code = first & 31
+    }
+    var i = 1
+    while i < width {
+        code = (code << 6) | (bytes[at + i] as UInt32 & 63)
+        i += 1
+    }
+    // SAFETY: the bytes are the encoding of a character.
+    unsafe {
+        (transmute<UInt32, Char>(code), width)
+    }
+}
+
+/// Writes the bytes of `c` to the start of `out`, and says how many there are.
+fn encode(c: Char, var out: [UInt8; 4]) -> Int {
+    let code = c as UInt32
+    if code < 0x80 {
+        out[0] = code as UInt8
+        return 1
+    }
+    var width = 2
+    var lead: UInt32 = 0xC0
+    if code >= 0x10000 {
+        width = 4
+        lead = 0xF0
+    } else if code >= 0x800 {
+        width = 3
+        lead = 0xE0
+    }
+    var rest = code
+    var i = width - 1
+    while i > 0 {
+        out[i] = (0x80u32 | (rest & 63)) as UInt8
+        rest = rest >> 6
+        i -= 1
+    }
+    out[0] = (lead | rest) as UInt8
+    width
+}
+
+/// Whether a byte goes on with a character that started before it.
+fn continues(byte: UInt8) -> Bool {
+    byte >= 0x80 && byte < 0xC0
+}
+
+/// Faults unless `at` is a place between characters.
+fn require_boundary(text: StrSlice, at: Int) {
+    if !text.is_char_boundary(at) {
+        sys.contract_violated()
+    }
+}
+
+/// The two ends of `range` in something `length` long.
+fn bounds<R: RangeBounds<Int>>(range: R, length: Int) -> (Int, Int) {
+    let start = match range.start_bound() {
+        Bound.Included(i) => i,
+        Bound.Excluded(i) => i + 1,
+        Bound.Unbounded => 0,
+    }
+    let end = match range.end_bound() {
+        Bound.Included(i) => i + 1,
+        Bound.Excluded(i) => i,
+        Bound.Unbounded => length,
+    }
+    (start, end)
+}
+
+/// The bounds of `range` in `text`, which lie on characters.
+fn resolve<R: RangeBounds<Int>>(text: StrSlice, range: R) -> (Int, Int) {
+    let (start, end) = bounds(range, text.len())
+    if start > end {
+        sys.contract_violated()
+    }
+    require_boundary(text, start)
+    require_boundary(text, end)
+    (start, end)
+}
+
+extend String {
+    /// Moves the bytes out, leaving the string empty.
+    fn take_bytes(var self) -> List<UInt8> {
+        let text = mem.replace(var self, "")
+        // SAFETY: a string object is a list object of its bytes.
+        unsafe {
+            transmute<String, List<UInt8>>(text)
+        }
+    }
+
+    fn put_bytes(var self, move bytes: List<UInt8>) {
+        self = of_bytes(bytes)
+    }
+
+    /// A string without text.
+    pub fn new() -> String {
+        ""
+    }
+
+    /// A string without text, with room for `cap` bytes.
+    pub fn with_capacity(cap: Int) -> String {
+        of_bytes(List.with_capacity(cap))
+    }
+
+    /// The string of `bytes`, if they are UTF-8.
+    pub fn from_utf8(bytes: Bytes) -> Result<String, Utf8Error> {
+        match StrSlice.from_utf8(bytes.as_slice()) {
+            Ok(_) => Ok(of_bytes(bytes.into_list())),
+            Err(error) => Err(error),
+        }
+    }
+
+    /// The string of `bytes`, which the caller states are UTF-8.
+    ///
+    /// # Safety
+    /// The bytes are UTF-8.
+    pub unsafe fn from_utf8_unchecked(bytes: Bytes) -> String {
+        of_bytes(bytes.into_list())
+    }
+
+    /// A copy of the bytes.
+    pub fn to_bytes(self) -> Bytes {
+        Bytes.from_slice(self.as_bytes())
+    }
+
+    /// The bytes, without a copy.
+    pub fn into_bytes(move self) -> Bytes {
+        var text = self
+        Bytes.from_list(text.take_bytes())
+    }
+
+    /// The string of `bytes`, if they are UTF-8.
+    pub fn from_utf8_slice(bytes: Slice<UInt8>) -> Result<String, Utf8Error> {
+        match StrSlice.from_utf8(bytes) {
+            Ok(text) => Ok(text.to_string()),
+            Err(error) => Err(error),
+        }
+    }
+
+    /// The string of `bytes`, with U+FFFD in place of what is not UTF-8.
+    pub fn from_utf8_lossy(bytes: Slice<UInt8>) -> String {
+        var out = String.with_capacity(bytes.len())
+        var at = 0
+        while at < bytes.len() {
+            match utf8_step(bytes, at) {
+                Ok(width) => {
+                    var list = out.take_bytes()
+                    append_bytes(var list, bytes[at..at + width])
+                    out.put_bytes(list)
+                    at += width
+                }
+                Err(skipped) => {
+                    out.push('\u{FFFD}')
+                    at += if skipped == 0 { bytes.len() - at } else { skipped }
+                }
+            }
+        }
+        out
+    }
+
+    /// A string of the characters a walk gives.
+    pub fn from_chars<I: IntoIter<Item = Char>>(move chars: I) -> String {
+        var out = String.new()
+        for c in chars {
+            out.push(c)
+        }
+        out
+    }
+
+    pub fn as_str(self) -> StrSlice {
+        self[..]
+    }
+
+    pub fn as_bytes(self) -> Slice<UInt8> {
+        self.as_str().as_bytes()
+    }
+
+    /// The length in bytes.
+    pub fn len(self) -> Int {
+        sys.byte_length(self)
+    }
+
+    pub fn is_empty(self) -> Bool {
+        self.len() == 0
+    }
+
+    /// How many bytes the string holds without growing.
+    pub fn capacity(self) -> Int {
+        // SAFETY: the capacity is the word after the length.
+        unsafe {
+            word_at(text_object(self.as_str()) + 24) as Int
+        }
+    }
+
+    /// Adds a character at the end.
+    pub fn push(var self, c: Char) {
+        var encoded: [UInt8; 4] = [0; 4]
+        let width = encode(c, var encoded)
+        var bytes = self.take_bytes()
+        append_bytes(var bytes, encoded[..width])
+        self.put_bytes(bytes)
+    }
+
+    /// Adds text at the end.
+    pub fn push_str(var self, text: StrSlice) {
+        if text.is_empty() {
+            return
+        }
+        var bytes = self.take_bytes()
+        append_bytes(var bytes, text.as_bytes())
+        self.put_bytes(bytes)
+    }
+
+    /// Adds a character before the byte at `idx`.
+    pub fn insert(var self, idx: Int, c: Char) {
+        var encoded: [UInt8; 4] = [0; 4]
+        let width = encode(c, var encoded)
+        require_boundary(self.as_str(), idx)
+        var bytes = self.take_bytes()
+        var tail = bytes.split_off(idx)
+        append_bytes(var bytes, encoded[..width])
+        bytes.append(var tail)
+        self.put_bytes(bytes)
+    }
+
+    /// Adds text before the byte at `idx`.
+    pub fn insert_str(var self, idx: Int, text: StrSlice) {
+        require_boundary(self.as_str(), idx)
+        var bytes = self.take_bytes()
+        var tail = bytes.split_off(idx)
+        append_bytes(var bytes, text.as_bytes())
+        bytes.append(var tail)
+        self.put_bytes(bytes)
+    }
+
+    /// Removes the last character and gives it.
+    pub fn pop(var self) -> Char? {
+        if self.is_empty() {
+            return null
+        }
+        let start = self.as_str().floor_char_boundary(self.len() - 1)
+        let (c, _) = decode(self.as_bytes(), start)
+        self.truncate(start)
+        Some(c)
+    }
+
+    /// Removes the character at byte `idx` and gives it.
+    pub fn remove(var self, idx: Int) -> Char {
+        require_boundary(self.as_str(), idx)
+        let (c, width) = decode(self.as_bytes(), idx)
+        var bytes = self.take_bytes()
+        var tail = bytes.split_off(idx + width)
+        bytes.truncate(idx)
+        bytes.append(var tail)
+        self.put_bytes(bytes)
+        c
+    }
+
+    /// Drops the bytes from `new_len` on.
+    pub fn truncate(var self, new_len: Int) {
+        if new_len >= self.len() {
+            return
+        }
+        require_boundary(self.as_str(), new_len)
+        var bytes = self.take_bytes()
+        bytes.truncate(new_len)
+        self.put_bytes(bytes)
+    }
+
+    pub fn clear(var self) {
+        var bytes = self.take_bytes()
+        bytes.clear()
+        self.put_bytes(bytes)
+    }
+
+    /// Makes room for `additional` more bytes.
+    pub fn reserve(var self, additional: Int) {
+        var bytes = self.take_bytes()
+        bytes.reserve(additional)
+        self.put_bytes(bytes)
+    }
+
+    /// Makes room for `additional` more bytes, if there is memory for them.
+    pub fn try_reserve(var self, additional: Int) -> Result<Null, TryReserveError> {
+        var bytes = self.take_bytes()
+        let result = bytes.try_reserve(additional)
+        self.put_bytes(bytes)
+        result
+    }
+
+    pub fn shrink_to_fit(var self) {
+        var bytes = self.take_bytes()
+        bytes.shrink_to_fit()
+        self.put_bytes(bytes)
+    }
+
+    /// Keeps the characters for which `f` holds.
+    pub fn retain<F: var fn(Char) -> Bool>(var self, var f: F) {
+        var kept = String.new()
+        var at = 0
+        while at < self.len() {
+            let (c, width) = decode(self.as_bytes(), at)
+            if f(c) {
+                kept.push(c)
+            }
+            at += width
+        }
+        self = kept
+    }
+
+    /// Removes the bytes from `at` on and gives them.
+    pub fn split_off(var self, at: Int) -> String {
+        require_boundary(self.as_str(), at)
+        var bytes = self.take_bytes()
+        let tail = bytes.split_off(at)
+        self.put_bytes(bytes)
+        of_bytes(tail)
+    }
+
+    /// Puts `replace_with` where the bytes in `range` were.
+    pub fn replace_range<R: RangeBounds<Int>>(var self, range: R, replace_with: StrSlice) {
+        let (start, end) = resolve(self.as_str(), range)
+        var bytes = self.take_bytes()
+        var tail = bytes.split_off(end)
+        bytes.truncate(start)
+        append_bytes(var bytes, replace_with.as_bytes())
+        bytes.append(var tail)
+        self.put_bytes(bytes)
+    }
+
+    /// Removes the text in `range` and walks its characters.
+    pub fn drain<R: RangeBounds<Int>>(var self, range: R) -> StringDrain {
+        let (start, end) = resolve(self.as_str(), range)
+        let removed = self.as_str()[start..end].to_string()
+        self.replace_range(start..end, "")
+        StringDrain { rest: removed, at: 0 }
+    }
+}
+
+/// The string whose object is that of `bytes`, which are UTF-8.
+fn of_bytes(move bytes: List<UInt8>) -> String {
+    // SAFETY: a list of bytes has the object of a string.
+    unsafe {
+        transmute<List<UInt8>, String>(bytes)
+    }
+}
+
+/// The characters a `drain` removed.
+pub struct StringDrain {
+    rest: String
+    at: Int
+}
+
+extend StringDrain: Iter {
+    type Item = Char
+
+    fn next(var self) -> Char? {
+        if self.at >= self.rest.len() {
+            return null
+        }
+        let (c, width) = decode(self.rest.as_bytes(), self.at)
+        self.at += width
+        Some(c)
+    }
+}
+
+/// Why bytes are not UTF-8.
+pub struct Utf8Error {
+    /// How many bytes from the start are valid.
+    pub valid_up_to: Int
+    /// The length of the invalid sequence, or `null` when the bytes end inside
+    /// a character.
+    pub error_len: Int?
+}
+
+/// The length of the character that starts at `at`, or `Err` of the length of
+/// what is invalid there, which is 0 when the bytes end inside a character.
+fn utf8_step(bytes: Slice<UInt8>, at: Int) -> Result<Int, Int> {
+    let first = bytes[at]
+    if first < 0x80 {
+        return Ok(1)
+    }
+    var width = 2
+    var low: UInt8 = 0x80
+    var high: UInt8 = 0xBF
+    if first >= 0xC2 && first <= 0xDF {
+        width = 2
+    } else if first >= 0xE0 && first <= 0xEF {
+        width = 3
+        if first == 0xE0 {
+            low = 0xA0
+        } else if first == 0xED {
+            high = 0x9F
+        }
+    } else if first >= 0xF0 && first <= 0xF4 {
+        width = 4
+        if first == 0xF0 {
+            low = 0x90
+        } else if first == 0xF4 {
+            high = 0x8F
+        }
+    } else {
+        return Err(1)
+    }
+    var i = 1
+    while i < width {
+        if at + i >= bytes.len() {
+            return Err(0)
+        }
+        let byte = bytes[at + i]
+        if byte < low || byte > high {
+            return Err(i)
+        }
+        low = 0x80
+        high = 0xBF
+        i += 1
+    }
+    Ok(width)
+}
+
+extend String: Eq {
+    fn eq(self, other: String) -> Bool {
+        self.as_str() == other.as_str()
+    }
+}
+
+extend String: Ord {
+    fn compare(self, other: String) -> Option<Ordering> {
+        Some(order(self.as_str(), other.as_str()))
+    }
+}
+
+extend String: TotalOrd {
+    fn cmp(self, other: String) -> Ordering {
+        order(self.as_str(), other.as_str())
+    }
+}
+
+extend String: Clone {
+    fn clone(self) -> String {
+        self
+    }
+}
+
+extend String: Default {
+    fn default() -> String {
+        ""
+    }
+}
+
+extend StrSlice: Hash {
+    fn hash<H: Hasher>(self, var h: H) {
+        h.write_str(self)
+    }
+}
+
+extend String: Hash {
+    fn hash<H: Hasher>(self, var h: H) {
+        h.write_str(self.as_str())
+    }
+}
+
+/// Writes a text in quotes, with the escapes of a literal.
+fn quoted(text: StrSlice, var f: Formatter) -> Result<Null, FmtError> {
+    f.write("\"")?
+    var at = 0
+    while at < text.len() {
+        let (c, width) = decode(text.as_bytes(), at)
+        let code = c as UInt32
+        match c {
+            '\n' => f.write("\\n")?,
+            '\r' => f.write("\\r")?,
+            '\t' => f.write("\\t")?,
+            '\\' => f.write("\\\\")?,
+            '"' => f.write("\\\"")?,
+            other => {
+                if code < 32 || code >= 127 && code < 160 {
+                    f.write("\\u{")?
+                    hex_digits(code, var f)?
+                    f.write("}")?
+                } else {
+                    f.write_char(other)?
+                }
+            }
+        }
+        at += width
+    }
+    f.write("\"")
+}
+
+fn hex_digits(value: UInt32, var f: Formatter) -> Result<Null, FmtError> {
+    if value >= 16 {
+        hex_digits(value / 16, var f)?
+    }
+    let digit = value % 16
+    f.write_char("0123456789abcdef".as_bytes()[digit as Int] as Char)
+}
+
+extend StrSlice: Debug {
+    fn fmt(self, var f: Formatter) -> Result<Null, FmtError> {
+        quoted(self, var f)
+    }
+}
+
+extend String: Debug {
+    fn fmt(self, var f: Formatter) -> Result<Null, FmtError> {
+        quoted(self.as_str(), var f)
+    }
+}
+
+extend String: Add<StrSlice> {
+    type Output = String
+
+    fn add(self, rhs: StrSlice) -> String {
+        var out = self
+        out.push_str(rhs)
+        out
+    }
+}
+
+/// Whether `c` is white space.
+fn is_space(c: Char) -> Bool {
+    let code = c as UInt32
+    code >= 9 && code <= 13 ||
+        code == 32 ||
+        code == 0x85 ||
+        code == 0xA0 ||
+        code == 0x1680 ||
+        code >= 0x2000 && code <= 0x200A ||
+        code == 0x2028 ||
+        code == 0x2029 ||
+        code == 0x202F ||
+        code == 0x205F ||
+        code == 0x3000
+}
+
+/// The byte with a capital letter of ASCII made small.
+fn lowered(byte: UInt8) -> UInt8 {
+    if byte >= 65 && byte <= 90 {
+        byte + 32
+    } else {
+        byte
+    }
+}
+
+/// The characters of a text.
+@borrow
+pub struct Chars {
+    text: StrSlice
+    at: Int
+}
+
+extend Chars: Iter {
+    type Item = Char
+
+    fn next(var self) -> Char? {
+        if self.at >= self.text.len() {
+            return null
+        }
+        let (c, width) = decode(self.text.as_bytes(), self.at)
+        self.at += width
+        Some(c)
+    }
+}
+
+/// The characters of a text and where they start.
+@borrow
+pub struct CharIndices {
+    text: StrSlice
+    at: Int
+}
+
+extend CharIndices: Iter {
+    type Item = (Int, Char)
+
+    fn next(var self) -> (Int, Char)? {
+        if self.at >= self.text.len() {
+            return null
+        }
+        let start = self.at
+        let (c, width) = decode(self.text.as_bytes(), start)
+        self.at += width
+        Some((start, c))
+    }
+}
+
+/// The bytes of a text.
+@borrow
+pub struct StrBytes {
+    text: StrSlice
+    at: Int
+}
+
+extend StrBytes: Iter {
+    type Item = UInt8
+
+    fn next(var self) -> UInt8? {
+        if self.at >= self.text.len() {
+            return null
+        }
+        let at = self.at
+        self.at += 1
+        Some(self.text.as_bytes()[at])
+    }
+}
+
+/// The lines of a text.
+@borrow
+pub struct Lines {
+    text: StrSlice
+    at: Int
+}
+
+extend Lines: Iter {
+    type Item = StrSlice
+
+    fn next(var self) -> StrSlice? {
+        let start = self.at
+        if start >= self.text.len() {
+            return null
+        }
+        var end = start
+        while end < self.text.len() && self.text.as_bytes()[end] != 10 {
+            end += 1
+        }
+        self.at = end + 1
+        if end < self.text.len() && end > start && self.text.as_bytes()[end - 1] == 13 {
+            end -= 1
+        }
+        Some(self.text[start..end])
+    }
+}
+
+/// The words of a text.
+@borrow
+pub struct SplitWhitespace {
+    text: StrSlice
+    at: Int
+}
+
+extend SplitWhitespace: Iter {
+    type Item = StrSlice
+
+    fn next(var self) -> StrSlice? {
+        let rest = self.text[self.at..].trim_start()
+        if rest.is_empty() {
+            return null
+        }
+        let start = self.text.len() - rest.len()
+        var end = start
+        while end < self.text.len() {
+            let (c, width) = decode(self.text.as_bytes(), end)
+            if is_space(c) {
+                break
+            }
+            end += width
+        }
+        self.at = end
+        Some(self.text[start..end])
+    }
+}
+
+/// The pieces of a text between the matches of a pattern.
+@borrow
+pub struct Split<P: Pattern> {
+    text: StrSlice
+    searcher: P.Searcher
+    /// The stretch that no piece has been given from.
+    start: Int
+    end: Int
+    done: Bool
+}
+
+extend<P: Pattern> Split<P>: Iter {
+    type Item = StrSlice
+
+    fn next(var self) -> StrSlice? {
+        if self.done {
+            return null
+        }
+        match self.searcher.next_match() {
+            Some((from, to)) => {
+                let start = self.start
+                self.start = to
+                Some(self.text[start..from])
+            }
+            null => {
+                self.done = true
+                Some(self.text[self.start..self.end])
+            }
+        }
+    }
+}
+
+/// At most so many pieces of a text.
+@borrow
+pub struct SplitN<P: Pattern> {
+    pieces: Split<P>
+    left: Int
+}
+
+extend<P: Pattern> SplitN<P>: Iter {
+    type Item = StrSlice
+
+    fn next(var self) -> StrSlice? {
+        if self.left <= 0 {
+            return null
+        }
+        self.left -= 1
+        if self.left > 0 {
+            return self.pieces.next()
+        }
+        if self.pieces.done {
+            return null
+        }
+        self.pieces.done = true
+        Some(self.pieces.text[self.pieces.start..self.pieces.end])
+    }
+}
+
+/// The pieces of a text, from the last.
+@borrow
+pub struct RSplit<P: Pattern> {
+    pieces: Split<P>
+}
+
+extend<P: Pattern> RSplit<P>: Iter where P.Searcher: ReverseSearcher {
+    type Item = StrSlice
+
+    fn next(var self) -> StrSlice? {
+        if self.pieces.done {
+            return null
+        }
+        match self.pieces.searcher.next_match_back() {
+            Some((from, to)) => {
+                let end = self.pieces.end
+                self.pieces.end = from
+                Some(self.pieces.text[to..end])
+            }
+            null => {
+                self.pieces.done = true
+                Some(self.pieces.text[self.pieces.start..self.pieces.end])
+            }
+        }
+    }
+}
+
+/// The matches of a pattern in a text.
+@borrow
+pub struct Matches<P: Pattern> {
+    text: StrSlice
+    searcher: P.Searcher
+}
+
+extend<P: Pattern> Matches<P>: Iter {
+    type Item = StrSlice
+
+    fn next(var self) -> StrSlice? {
+        match self.searcher.next_match() {
+            Some((start, end)) => Some(self.text[start..end]),
+            null => null,
+        }
+    }
 }

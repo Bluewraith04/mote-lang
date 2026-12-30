@@ -18,6 +18,10 @@ struct Summer {
 }
 
 extend Summer: Hasher {
+    fn finish(self) -> UInt64 {
+        self.total
+    }
+
     fn write_u8(var self, value: UInt8) {
         self.total = self.total * 31 + value as UInt64
     }

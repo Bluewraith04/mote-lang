@@ -199,6 +199,10 @@ impl Layout {
                 let Some(offset) = self.placed[o][s] else {
                     continue;
                 };
+                // Zero filled memory has no bytes to write.
+                if section.kind == Kind::Bss {
+                    continue;
+                }
                 let kind = section.kind.index();
                 let at = offset as usize;
                 contents[kind]

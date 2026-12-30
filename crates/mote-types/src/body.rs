@@ -41,6 +41,8 @@ pub enum Literal {
     Bool(bool),
     Char(char),
     String(Arc<str>),
+    /// The bytes of a byte string.
+    Bytes(Arc<[u8]>),
     Null,
 }
 
@@ -227,10 +229,12 @@ pub enum ExprKind {
     Repeat {
         value: ExprId,
     },
-    /// An element of a fixed array.
+    /// An element of an array, a slice or a list.
     Index {
         base: ExprId,
         index: ExprId,
+        /// Whether the element is changed where it is.
+        written: bool,
     },
     /// The length of a fixed array.
     Len(ExprId),

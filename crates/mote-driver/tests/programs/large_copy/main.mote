@@ -1,0 +1,5 @@
+fn main() {
+    let grid: [Int; 64] = [1; 64]
+    let other = grid
+    println(grid[0] + other[63])
+}

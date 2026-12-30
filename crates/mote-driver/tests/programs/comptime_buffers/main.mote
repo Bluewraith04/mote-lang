@@ -1,0 +1,57 @@
+//! Buffers give the same results while compiling as while running.
+
+import std.mem
+
+struct Pair {
+    n: Int
+}
+
+fn boxes() -> Int {
+    var a = Box.new(Pair { n: 5 })
+    let kept = a
+    mem.set(var a, Pair { n: 7 })
+    mem.get(a).n * 10 + mem.get(kept).n
+}
+
+fn maps() -> Int {
+    var map: Map<String, Int> = Map.new()
+    for i in 0..20 {
+        let _ = map.insert("k".to_string() + "x".repeat(i), i)
+    }
+    let kept = map
+    let _ = map.remove("kxxx")
+    map["kxxxxx"] + map.len() * 100 + kept.len() * 10000
+}
+
+fn sets() -> Int {
+    var set: Set<Int> = Set.new()
+    let _ = set.insert(1)
+    let _ = set.insert(1)
+    let _ = set.insert(2)
+    var sum = set.len() * 100
+    for x in set {
+        sum += x
+    }
+    sum
+}
+
+fn bytes() -> Int {
+    var bytes = Bytes.new()
+    bytes.push_u32_le(258)
+    let kept = bytes
+    bytes.push(9)
+    bytes.read_u32_le(0) as Int * 100 + bytes.len() * 10 + kept.len()
+}
+
+const BOXES: Int = boxes()
+const MAPS: Int = maps()
+const SETS: Int = sets()
+const BYTES: Int = bytes()
+
+fn main() {
+    println(BOXES)
+    println(MAPS)
+    println(SETS)
+    println(BYTES)
+    println(boxes() == BOXES && maps() == MAPS && sets() == SETS && bytes() == BYTES)
+}

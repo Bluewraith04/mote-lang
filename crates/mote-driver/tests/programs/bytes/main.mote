@@ -1,0 +1,137 @@
+//! A buffer of bytes and its numbers.
+
+import std.mem.alloc_stats
+import std.sys
+
+fn check(holds: Bool) {
+    if !holds {
+        sys.exit(1)
+    }
+}
+
+fn editing() {
+    var a = Bytes.new()
+    check(a.is_empty() && a.pop() == null)
+    let start: [UInt8; 3] = [1, 2, 3]
+    a.extend_from_slice(start[..])
+    let kept = a
+    a.push(4)
+    a.insert(0, 9)
+    a[1] = 7
+    check(a.len() == 5 && a[0] == 9 && a[1] == 7 && kept.len() == 3 && kept[0] == 1)
+    check(a.remove(0) == 9 && a.get(9) == null && a.get(0) == Some(7))
+    a.copy_within(0..3, 1)
+    check(a[1] == 7 && a[2] == 2 && a[3] == 3)
+    a.sort()
+    check(a[0] == 2 && a[3] == 7)
+    a.reverse()
+    check(a[0] == 7)
+    let tail = a.split_off(2)
+    check(a.len() == 2 && tail.len() == 2)
+    a.resize(4, 5)
+    a.fill(6)
+    check(a == Bytes.filled(4, 6) && a > kept)
+    a.clear()
+    check(a.is_empty())
+}
+
+fn numbers() {
+    var a = Bytes.new()
+    a.push_u16_le(0x0102)
+    a.push_u32_be(0x03040506)
+    a.push_i16_be(-2)
+    a.push_i64_le(-3)
+    a.push_u64_be(5)
+    a.push_u128_le(7)
+    a.push_i128_be(-9)
+    a.push_f32_le(1.5)
+    a.push_f64_be(-2.25)
+    check(a.len() == 68 && a[0] == 2 && a[2] == 3)
+    check(a.read_u16_le(0) == 0x0102 && a.read_u32_be(2) == 0x03040506)
+    check(a.read_i16_be(6) == -2 && a.read_i64_le(8) == -3 && a.read_u64_be(16) == 5)
+    check(a.read_u128_le(24) == 7 && a.read_i128_be(40) == -9)
+    check(a.read_f32_le(56) == 1.5 && a.read_f64_be(60) == -2.25)
+    check(a.try_read_u32_le(65) == null && a.try_read_u8_le(67).is_some())
+    check(a.try_write_u16_le(67, 1).is_err() && a.try_write_u16_le(0, 7).is_ok())
+    check(a.read_u16_le(0) == 7)
+}
+
+fn text() {
+    var a = Bytes.new()
+    a.extend_from_slice("hello hello".as_bytes())
+    check(a.find("lo".as_bytes()) == Some(3) && a.find("x".as_bytes()) == null)
+    check(a.starts_with("he".as_bytes()) && a.ends_with("llo".as_bytes()))
+    check(a.to_string_lossy() == "hello hello")
+    let hex = Bytes.from_slice("hi".as_bytes()).to_hex()
+    check(hex == "6869")
+    match Bytes.from_hex("6869FF") {
+        Ok(bytes) => check(bytes.len() == 3 && bytes[2] == 255),
+        Err(_) => check(false),
+    }
+    check(Bytes.from_hex("6").is_err() && Bytes.from_hex("zz").is_err())
+    let s = "text".to_string()
+    let copied = s.to_bytes()
+    let moved = s.into_bytes()
+    check(copied == moved)
+    let written = b"ab\xff\n"
+    check(written.len() == 4 && written[0] == 97 && written[2] == 255 && written[3] == 10)
+    check(a.find(b"o h") == Some(4))
+    match String.from_utf8(moved) {
+        Ok(back) => check(back == "text"),
+        Err(_) => check(false),
+    }
+}
+
+/// A hasher that keeps the sum of what it is fed.
+struct Sum {
+    total: Int
+}
+
+extend Sum: Hasher {
+    fn finish(self) -> UInt64 {
+        self.total as UInt64
+    }
+
+    fn write_u8(var self, value: UInt8) {
+        self.total += value as Int
+    }
+
+    fn write_u16(var self, value: UInt16) {
+        self.total += value as Int
+    }
+
+    fn write_u32(var self, value: UInt32) {
+        self.total += value as Int
+    }
+
+    fn write_u64(var self, value: UInt64) {
+        self.total += value as Int
+    }
+}
+
+fn hashing() {
+    var sum = Sum { total: 0 }
+    "ab".to_string().hash(var sum)
+    check(sum.total == 2 + 97 + 98)
+    Bytes.from_slice(b"\x01\x02").hash(var sum)
+    check(sum.total == 2 + 97 + 98 + 2 + 3)
+}
+
+fn hexed() -> Int {
+    var a = Bytes.new()
+    a.push_u32_le(7)
+    a.to_hex().len()
+}
+
+const HEXED: Int = hexed()
+
+fn main() {
+    let before = alloc_stats().live_blocks
+    editing()
+    numbers()
+    text()
+    hashing()
+    check(HEXED == 8)
+    check(alloc_stats().live_blocks == before)
+    println("bytes ok")
+}

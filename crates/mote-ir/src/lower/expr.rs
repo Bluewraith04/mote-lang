@@ -84,8 +84,10 @@ impl Lowerer<'_, '_> {
                 spread,
             } => self.call_value(id, *callee, args, *spread),
             ExprKind::FnValue(closure) => self.function_of(id, *closure),
-            ExprKind::Index { base, index } => {
-                let place = if self.is_place(*base) || self.is_slice(self.ty_of(*base)) {
+            ExprKind::Index { base, index, .. } => {
+                let base_ty = self.ty_of(*base);
+                let listed = self.list_element(base_ty).is_some();
+                let place = if listed || self.is_place(*base) || self.is_slice(base_ty) {
                     self.lower_place(id)?
                 } else {
                     let base_ty = self.ty_of(*base);
@@ -98,7 +100,7 @@ impl Lowerer<'_, '_> {
             ExprKind::Repeat { value } => self.repeat(expr.ty, *value),
             ExprKind::Len(base) => {
                 let Some((_, length)) = self.types.array(self.ty_of(*base)) else {
-                    let elements = self.elements(*base)?;
+                    let elements = self.elements(*base, false)?;
                     return Ok(Some(elements.len));
                 };
                 if self.is_place(*base) {
@@ -125,12 +127,19 @@ impl Lowerer<'_, '_> {
                 start,
                 end,
                 inclusive,
-            } => self.slice(*base, *start, *end, *inclusive, span),
+            } => {
+                let write = self.map.std_item("list", "MutSlice")
+                    == match expr.ty {
+                        Ty::Adt(def, _) => Some(def),
+                        _ => None,
+                    };
+                self.slice(*base, *start, *end, *inclusive, span, write)
+            }
             ExprKind::Deref(_) => {
                 let place = self.lower_place(id)?;
                 Ok(self.read_place(&place))
             }
-            ExprKind::Block { stmts, tail } => self.block(stmts, *tail),
+            ExprKind::Block { stmts, tail } => self.block(id, stmts, *tail),
             ExprKind::If {
                 conditions,
                 then,
@@ -261,6 +270,12 @@ impl Lowerer<'_, '_> {
             Literal::Float(bits) => {
                 let t = self.value_type(ty)?;
                 Some(self.float_const(t, f64::from_bits(*bits)))
+            }
+            Literal::Bytes(bytes) => {
+                let global = self.data_global(bytes.to_vec());
+                let data = self.b.emit1(Op::GlobalAddr(global), Type::Ptr, None);
+                let len = self.b.iconst(Type::I64, bytes.len() as u128);
+                Some(self.make_slice(len, data))
             }
             Literal::String(text) => {
                 let global = self.string_global(text);
@@ -649,10 +664,14 @@ impl Lowerer<'_, '_> {
                     }
                 }
             }
-            ExprKind::Index { base, index } => {
+            ExprKind::Index {
+                base,
+                index,
+                written,
+            } => {
                 let base_ty = self.ty_of(*base);
-                if self.is_slice(base_ty) {
-                    return self.slice_element_place(*base, *index, expr.span);
+                if self.is_slice(base_ty) || self.list_element(base_ty).is_some() {
+                    return self.slice_element_place(*base, *index, *written, expr.span);
                 }
                 let place = self.lower_place(*base)?;
                 self.element_place(&place, base_ty, *index, expr.span)
@@ -679,7 +698,7 @@ impl Lowerer<'_, '_> {
         }
     }
 
-    fn read_place(&mut self, place: &Place) -> Val {
+    pub(crate) fn read_place(&mut self, place: &Place) -> Val {
         match place {
             Place::Zst => None,
             Place::Mem { addr, ty } => self.load_from(*addr, *ty),
@@ -816,10 +835,10 @@ impl Lowerer<'_, '_> {
 
     // Control flow ----------------------------------------------------------
 
-    fn block(&mut self, stmts: &[Stmt], tail: Option<ExprId>) -> Lowered {
+    fn block(&mut self, id: ExprId, stmts: &[Stmt], tail: Option<ExprId>) -> Lowered {
         let mark = self.mark();
         self.open_scope();
-        let result = self.statements(stmts, tail);
+        let result = self.statements(id, stmts, tail);
         if result.is_ok() {
             self.close_scope();
         }
@@ -828,8 +847,8 @@ impl Lowerer<'_, '_> {
         result
     }
 
-    fn statements(&mut self, stmts: &[Stmt], tail: Option<ExprId>) -> Lowered {
-        for stmt in stmts {
+    fn statements(&mut self, id: ExprId, stmts: &[Stmt], tail: Option<ExprId>) -> Lowered {
+        for (at, stmt) in stmts.iter().enumerate() {
             let mark = self.mark();
             match stmt {
                 Stmt::Expr(expr) => {
@@ -843,6 +862,7 @@ impl Lowerer<'_, '_> {
             }
             self.drop_temps(mark.temps);
             self.end_temps(mark.temps);
+            self.release(id, at);
         }
         let Some(tail) = tail else {
             return Ok(None);

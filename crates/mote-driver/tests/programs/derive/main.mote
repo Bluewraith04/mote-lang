@@ -38,6 +38,8 @@ struct Sum {
 }
 
 extend Sum: Hasher {
+    fn finish(self) -> UInt64 { self.total }
+
     fn write_u8(var self, value: UInt8) { self.total = self.total * 31 + value as UInt64 }
     fn write_u16(var self, value: UInt16) { self.total = self.total * 31 + value as UInt64 }
     fn write_u32(var self, value: UInt32) { self.total = self.total * 31 + value as UInt64 }

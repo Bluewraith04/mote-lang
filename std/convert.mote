@@ -10,3 +10,11 @@ extend<T> T: From<T> {
         value
     }
 }
+
+/// A type whose values are written as text.
+pub trait FromStr {
+    /// Why a text writes no value.
+    type Error
+
+    fn from_str(s: StrSlice) -> Result<Self, Self.Error>
+}

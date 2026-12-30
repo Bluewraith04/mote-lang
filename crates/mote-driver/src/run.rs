@@ -115,7 +115,13 @@ fn run_wasm(
         file.display()
     ));
     out.finish();
-    let status = Command::new(&runner).arg("run").arg(&file).status();
+    let mut command = Command::new(&runner);
+    command.arg("run");
+    // A module sees no variable of the host that is not passed on.
+    if std::env::var_os("MOTE_HASH_SEED").is_some() {
+        command.args(["--env", "MOTE_HASH_SEED"]);
+    }
+    let status = command.arg(&file).status();
     remove(&file);
     match status {
         Ok(status) => status.code().map_or(FAILED, |code| code as u8),

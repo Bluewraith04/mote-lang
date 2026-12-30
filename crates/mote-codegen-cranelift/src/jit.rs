@@ -22,6 +22,9 @@ use crate::opt::Opt;
 use crate::runtime::{self, FaultSite};
 use crate::translate::{self, Env, Imports, Sites, clif_signature, intrinsic_symbol};
 
+/// The bytes of stack the program starts with, as a built executable has.
+const MAIN_STACK: usize = 8 << 20;
+
 /// The target this process runs on, if the compiler has it.
 pub fn host_target() -> Option<Target> {
     if cfg!(all(target_arch = "x86_64", target_os = "windows")) {
@@ -76,8 +79,17 @@ impl Program {
         // SAFETY: the address is the finalized code of a function that takes
         // nothing and gives nothing, in the convention of the host.
         let entry: extern "C" fn() = unsafe { std::mem::transmute(address) };
-        entry();
-        Ok(())
+        std::thread::scope(|scope| {
+            let thread = std::thread::Builder::new()
+                .name("main".to_string())
+                .stack_size(MAIN_STACK)
+                .spawn_scoped(scope, move || entry())
+                .map_err(|error| RunError::Thread(error.to_string()))?;
+            if let Err(panic) = thread.join() {
+                std::panic::resume_unwind(panic);
+            }
+            Ok(())
+        })
     }
 
     /// Calls a function of up to four `i64` parameters that gives one `i64` or
@@ -354,6 +366,11 @@ pub(crate) fn new_module(opt: Opt) -> Result<JITModule, CodegenError> {
     builder.symbol("mote_page_commit", runtime::mote_page_commit as *const u8);
     builder.symbol("mote_heap_state", runtime::mote_heap_state as *const u8);
     builder.symbol("mote_clock", runtime::mote_clock as *const u8);
+    builder.symbol("mote_entropy", runtime::mote_entropy as *const u8);
+    builder.symbol(
+        "mote_seed_variable",
+        runtime::mote_seed_variable as *const u8,
+    );
     builder.symbol("mote_fault", runtime::mote_fault as *const u8);
     builder.symbol("mote_memcpy", runtime::mote_memcpy as *const u8);
     builder.symbol(
@@ -388,6 +405,8 @@ pub(crate) fn declare_imports<M: cranelift_module::Module>(
     let page_commit = page(mote_ir::Intrinsic::PageCommit)?;
     let heap_state = page(mote_ir::Intrinsic::HeapState)?;
     let clock = page(mote_ir::Intrinsic::Clock)?;
+    let entropy = page(mote_ir::Intrinsic::Entropy)?;
+    let seed_variable = page(mote_ir::Intrinsic::SeedVariable)?;
     let int = |ty| ir::AbiParam::new(ty);
     let mut fault = ir::Signature::new(call_conv);
     fault.params = vec![int(pointer), int(ir::types::I64), int(ir::types::I64)];
@@ -411,6 +430,8 @@ pub(crate) fn declare_imports<M: cranelift_module::Module>(
         page_commit,
         heap_state,
         clock,
+        entropy,
+        seed_variable,
         fault,
         int128_divrem,
     })

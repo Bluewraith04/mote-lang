@@ -4,7 +4,7 @@ use crate::body::{BinaryOp, UnaryOp};
 use crate::ty::Ty;
 
 /// The files of `std`, by path.
-pub const SOURCES: [(&str, &str); 28] = [
+pub const SOURCES: [(&str, &str); 34] = [
     ("<std>/mod.mote", include_str!("../../../std/mod.mote")),
     ("<std>/array.mote", include_str!("../../../std/array.mote")),
     ("<std>/clone.mote", include_str!("../../../std/clone.mote")),
@@ -17,7 +17,18 @@ pub const SOURCES: [(&str, &str); 28] = [
     ("<std>/fmt.mote", include_str!("../../../std/fmt.mote")),
     ("<std>/hash.mote", include_str!("../../../std/hash.mote")),
     ("<std>/iter.mote", include_str!("../../../std/iter.mote")),
+    (
+        "<std>/collections.mote",
+        include_str!("../../../std/collections.mote"),
+    ),
     ("<std>/list.mote", include_str!("../../../std/list.mote")),
+    ("<std>/map.mote", include_str!("../../../std/map.mote")),
+    ("<std>/set.mote", include_str!("../../../std/set.mote")),
+    (
+        "<std>/numeric.mote",
+        include_str!("../../../std/numeric.mote"),
+    ),
+    ("<std>/bytes.mote", include_str!("../../../std/bytes.mote")),
     ("<std>/mem.mote", include_str!("../../../std/mem.mote")),
     (
         "<std>/location.mote",
@@ -39,6 +50,10 @@ pub const SOURCES: [(&str, &str); 28] = [
     (
         "<std>/result.mote",
         include_str!("../../../std/result.mote"),
+    ),
+    (
+        "<std>/pattern.mote",
+        include_str!("../../../std/pattern.mote"),
     ),
     ("<std>/range.mote", include_str!("../../../std/range.mote")),
     (

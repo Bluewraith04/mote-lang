@@ -1,0 +1,149 @@
+//! Boxes copied, written, moved and dropped, with nothing left in use.
+
+import std.mem
+import std.mem.alloc_stats
+
+fn check(passed: Bool) {
+    if !passed {
+        let zero = 0
+        let unused = 1 / zero
+    }
+}
+
+struct Pair {
+    left: Box<Int>
+    right: Box<Int>
+}
+
+struct Node {
+    value: Int
+    next: Option<Box<Node>>
+}
+
+fn read(b: Box<Int>) -> Int {
+    mem.get(b)
+}
+
+fn take(move b: Box<Int>) -> Box<Int> {
+    b
+}
+
+fn copies() {
+    var a = Box.new(1)
+    check(a.is_unique())
+    var b = a
+    check(!a.is_unique())
+    mem.set(var b, 2)
+    check(mem.get(a) == 1 && mem.get(b) == 2)
+    check(a.is_unique() && b.is_unique())
+    let c = take(a)
+    b = c
+    check(read(b) == 1 && read(a) == 1)
+    a = Box.new(3)
+    check(read(c) == 1 && read(a) == 3)
+}
+
+fn inside() {
+    let shared = Box.new(5)
+    var pair = Pair { left: shared, right: shared }
+    let other = pair
+    mem.set(var pair.left, 6)
+    check(mem.get(other.left) == 5 && mem.get(pair.left) == 6)
+    let kept = pair.right
+    let row: [Box<Int>; 2] = [shared, kept]
+    let first = row[0]
+    let Pair { left, right } = other
+    check(mem.get(first) + mem.get(left) + mem.get(right) == 15)
+    var outer = Box.new(Box.new(7))
+    let before = outer
+    mem.set(var outer, Box.new(8))
+    check(mem.get(mem.get(before)) == 7 && mem.get(mem.get(outer)) == 8)
+}
+
+fn chains() {
+    var head: Option<Box<Node>> = null
+    var i = 0
+    while i < 100 {
+        head = Some(Box.new(Node { value: i, next: head }))
+        i += 1
+    }
+    let same = head
+    match same {
+        Some(node) => check(mem.get(node).value == 99),
+        null => check(false),
+    }
+}
+
+fn taken() {
+    let a = Box.new(9)
+    let b = a
+    check(a.into_inner() == 9)
+    check(b.into_inner() == 9)
+}
+
+/// Says that it is dropped.
+@move_only
+struct Noisy {
+    id: Int
+}
+
+extend Noisy: Drop {
+    fn drop(var self) {
+        println("dropped")
+    }
+}
+
+fn moved() {
+    var a = Box.new(Noisy { id: 1 })
+    check(a.is_unique())
+    mem.set(var a, Noisy { id: 2 })
+    let b = a
+    let inner = b.into_inner()
+    check(inner.id == 2)
+}
+
+/// A box is let go after the statement that uses it last.
+fn last_use() {
+    let a = Box.new(1)
+    let b = a
+    check(b.is_unique())
+    var c = Box.new(2)
+    let d = c
+    var i = 0
+    while i < 3 {
+        check(!d.is_unique() && mem.get(c) == 2)
+        i += 1
+    }
+    check(d.is_unique())
+    let items: [Box<Int>; 1] = [Box.new(5)]
+    let view = items[..]
+    let other = Box.new(9)
+    check(view[0].is_unique() && other.is_unique())
+    check(mem.get(view[0]) == 5)
+    var last = Box.new(6)
+    last = Box.new(7)
+}
+
+fn pair<T>(value: T) -> (T, T) {
+    (value, value)
+}
+
+fn generics() {
+    let (left, right) = pair(Box.new(4))
+    check(mem.get(left) + mem.get(right) == 8)
+    let lazy = Box.new_with(|| 3)
+    check(mem.get(lazy) == 3)
+}
+
+fn main() {
+    let before = alloc_stats().live_blocks
+    copies()
+    inside()
+    chains()
+    taken()
+    moved()
+    last_use()
+    generics()
+    check(alloc_stats().live_blocks == before)
+    println("boxes ok")
+}

@@ -7,6 +7,7 @@ use crate::ir::{
     AggClass, AggId, BinOp, BlockId, CastOp, FieldKind, Function, InstId, Level, Op, Tag, Type,
     UnOp, ValueId,
 };
+use crate::ownership::Cells;
 
 /// The group of checks that a failure belongs to.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -27,6 +28,8 @@ pub enum Rule {
     Faults,
     /// The tables of layouts, slots, globals and locations.
     Tables,
+    /// Every owned value is moved or dropped.
+    Ownership,
 }
 
 impl Rule {
@@ -40,6 +43,7 @@ impl Rule {
             Rule::Calls => "calls",
             Rule::Faults => "faults",
             Rule::Tables => "tables",
+            Rule::Ownership => "ownership",
         }
     }
 }
@@ -82,6 +86,7 @@ pub fn verify(f: &Function) -> Vec<VerifyError> {
     }
     v.ssa_and_types();
     v.levels();
+    v.balance();
     v.reducibility();
     v.errors
 }
@@ -693,6 +698,13 @@ impl Verifier<'_> {
             }
             Op::Call { callee, args } => self.check_call(block, id, callee, args, &res),
             Op::Br(_) | Op::Unreachable => {}
+            Op::Own { .. } => expect(self, &[]),
+            Op::Retain { ptr: p, glue } | Op::DropValue { ptr: p, glue, .. } => {
+                if ty(*p) != Type::Ptr || glue.sig.params != [Type::Ptr] {
+                    self.err_types(block, id, "a call of glue needs a ptr and glue of a ptr");
+                }
+                expect(self, &[]);
+            }
             Op::CondBr { cond, .. } => {
                 if ty(*cond) != Type::I1 {
                     self.err_types(block, id, "the condition is not an i1");
@@ -897,6 +909,53 @@ impl Verifier<'_> {
 
     // Levels --------------------------------------------------------------
 
+    /// Ownership cells are resolved after level L0.
+    fn no_cells(&mut self) {
+        let f = self.f;
+        for (at, block) in f.blocks.iter().enumerate() {
+            for &id in &block.insts {
+                let named = match &f.inst(id).op {
+                    Op::Own { .. } => true,
+                    Op::DropValue { cells, .. } => !cells.is_empty(),
+                    _ => false,
+                };
+                if named {
+                    let here = Some(BlockId(at as u32));
+                    self.fail(Rule::Level, here, "an ownership cell after level L0");
+                    return;
+                }
+            }
+        }
+    }
+
+    /// Each cell is moved or dropped before it is given a value again and
+    /// before the function returns.
+    fn balance(&mut self) {
+        let f = self.f;
+        if f.level != Level::L0 || !self.errors.is_empty() {
+            return;
+        }
+        let cells = Cells::of(f);
+        for (at, entry) in cells.entries.iter().enumerate() {
+            let here = BlockId(at as u32);
+            let Some(mut state) = entry.clone() else {
+                continue;
+            };
+            for id in f.block_insts(here) {
+                let held = match &f.inst(id).op {
+                    Op::Own { cell, owned: true } => state.may_hold(*cell).then_some(*cell),
+                    Op::Ret(_) => state.first_held(),
+                    _ => None,
+                };
+                if let Some(cell) = held {
+                    let message = format!("the value of cell {cell} is lost");
+                    self.fail(Rule::Ownership, Some(here), message);
+                }
+                state.step(&f.inst(id).op);
+            }
+        }
+    }
+
     fn levels(&mut self) {
         let f = self.f;
         if !self.errors.is_empty() {
@@ -911,6 +970,9 @@ impl Verifier<'_> {
                 None,
                 "a result by address after the ABI is lowered",
             );
+        }
+        if f.level != Level::L0 {
+            self.no_cells();
         }
         if f.level != Level::L2 {
             return;
@@ -940,6 +1002,8 @@ impl Verifier<'_> {
                     Op::LoadAgg { .. } => "load_agg",
                     Op::StoreAgg { .. } => "store_agg",
                     Op::FieldAddr { .. } => "field_addr",
+                    Op::Retain { .. } => "retain",
+                    Op::DropValue { .. } => "drop_value",
                     Op::Call {
                         callee: crate::ir::Callee::Direct(direct),
                         ..

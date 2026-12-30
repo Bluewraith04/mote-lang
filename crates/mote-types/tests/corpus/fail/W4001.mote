@@ -1,0 +1,26 @@
+fn main() {
+    var list = List.filled(2, 1)
+    var kept: List<List<Int>> = List.new()
+    for i in 0..3 {
+        let before = list
+        list.push(i) //~ W4001
+        println(before.len())
+    }
+    for i in 0..3 {
+        kept.push(list)
+        list.push(i) //~ W4001
+    }
+    for i in 0..3 {
+        let before = list
+        println(before.len())
+        list.push(i)
+    }
+    let last = list
+    list.push(9)
+    for i in 0..3 {
+        let pair: [List<Int>; 2] = [list, list]
+        list.push(i) //~ W4001
+        println(pair[0].len())
+    }
+    println(last.len() + kept.len())
+}
