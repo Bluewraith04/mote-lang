@@ -317,7 +317,7 @@ pub fn is_static_type(cx: &Cx<'_>, ty: Ty) -> bool {
     match ty {
         Ty::Adt(def, args) => {
             let map = def_map(cx, ());
-            if map.std_item("list", "List") == Some(def) {
+            if crate::copy::is_list(&map, def) || crate::copy::is_box(&map, def) {
                 return false;
             }
             if map.array_def() == Some(def) || map.std_item("list", "Slice") == Some(def) {
