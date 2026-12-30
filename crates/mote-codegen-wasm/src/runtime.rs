@@ -1,10 +1,11 @@
-//! The functions every module carries: writing, exiting and faulting.
+//! The functions every module carries: writing, exiting, faulting and the
+//! seed of hashing.
 //!
-//! They are written here as instructions and call the two WASI imports.
+//! They are written here as instructions and call the WASI imports.
 
 use wasm_encoder::{BlockType, Function, Instruction as I, MemArg, MemArgTarget, ValType};
 
-use crate::{FD_WRITE, PROC_EXIT, SCRATCH, SYS_WRITE};
+use crate::{ENVIRON_GET, ENVIRON_SIZES_GET, FD_WRITE, PROC_EXIT, RANDOM_GET, SCRATCH, SYS_WRITE};
 
 // The status of a program that faults.
 const FAULT_STATUS: i32 = mote_ir::fault::FAULT_STATUS;
@@ -242,6 +243,145 @@ pub(crate) fn fault() -> Function {
         I::I32Const(FAULT_STATUS),
         I::Call(PROC_EXIT),
         I::Unreachable,
+        I::End,
+    ]);
+    finish(function, &body)
+}
+
+/// `() -> i64`: eight bytes of `random_get`.
+pub(crate) fn entropy() -> Function {
+    finish(
+        Function::new([]),
+        &[
+            I::I32Const(SCRATCH as i32),
+            I::I32Const(8),
+            I::Call(RANDOM_GET),
+            I::If(BlockType::Empty),
+            I::Unreachable,
+            I::End,
+            I::I32Const(SCRATCH as i32),
+            I::I64Load(mem(0)),
+            I::End,
+        ],
+    )
+}
+
+/// `(at: i32, cap: i64) -> i64`: writes the text of `MOTE_HASH_SEED`, up to
+/// `cap` bytes, and gives its length, or 0 where it is unset. The environment
+/// is read into pages of its own.
+pub(crate) fn seed_variable() -> Function {
+    const NAME: &[u8] = b"MOTE_HASH_SEED=";
+    // Locals: 2 = the count of variables, 3 = the pointers to them, 4 = the
+    // variable, 5 = one of them, 6 = the length of its value.
+    let function = Function::new([(5, ValType::I32)]);
+    let mut body: Vec<I<'static>> = vec![
+        I::I32Const(SCRATCH as i32),
+        I::I32Const(SCRATCH as i32 + 4),
+        I::Call(ENVIRON_SIZES_GET),
+        I::If(BlockType::Empty),
+        I::Unreachable,
+        I::End,
+        I::I32Const(SCRATCH as i32),
+        I::I32Load(mem(0)),
+        I::LocalTee(2),
+        I::I32Eqz,
+        I::If(BlockType::Empty),
+        I::I64Const(0),
+        I::Return,
+        I::End,
+        // The pointers, then the text they point to.
+        I::LocalGet(2),
+        I::I32Const(2),
+        I::I32Shl,
+        I::I32Const(SCRATCH as i32 + 4),
+        I::I32Load(mem(0)),
+        I::I32Add,
+        I::I32Const(0xFFFF),
+        I::I32Add,
+        I::I32Const(16),
+        I::I32ShrU,
+        I::MemoryGrow(0),
+        I::LocalTee(3),
+        I::I32Const(-1),
+        I::I32Eq,
+        I::If(BlockType::Empty),
+        I::Unreachable,
+        I::End,
+        I::LocalGet(3),
+        I::I32Const(16),
+        I::I32Shl,
+        I::LocalTee(3),
+        I::LocalGet(3),
+        I::LocalGet(2),
+        I::I32Const(2),
+        I::I32Shl,
+        I::I32Add,
+        I::Call(ENVIRON_GET),
+        I::If(BlockType::Empty),
+        I::Unreachable,
+        I::End,
+        // Each variable, the last first.
+        I::Loop(BlockType::Empty),
+        I::LocalGet(2),
+        I::I32Const(1),
+        I::I32Sub,
+        I::LocalTee(2),
+        I::I32Const(2),
+        I::I32Shl,
+        I::LocalGet(3),
+        I::I32Add,
+        I::I32Load(mem(0)),
+        I::LocalSet(4),
+        I::Block(BlockType::Empty),
+    ];
+    // A variable ends in a 0, which no byte of the name is.
+    for (offset, &byte) in NAME.iter().enumerate() {
+        body.extend([
+            I::LocalGet(4),
+            I::I32Load8U(mem(offset as u64)),
+            I::I32Const(i32::from(byte)),
+            I::I32Ne,
+            I::BrIf(0),
+        ]);
+    }
+    body.extend([
+        I::LocalGet(4),
+        I::I32Const(NAME.len() as i32),
+        I::I32Add,
+        I::LocalSet(4),
+        I::Loop(BlockType::Empty),
+        I::LocalGet(4),
+        I::LocalGet(6),
+        I::I32Add,
+        I::I32Load8U(mem(0)),
+        I::LocalTee(5),
+        I::If(BlockType::Empty),
+        I::LocalGet(6),
+        I::I64ExtendI32U,
+        I::LocalGet(1),
+        I::I64LtS,
+        I::If(BlockType::Empty),
+        I::LocalGet(0),
+        I::LocalGet(6),
+        I::I32Add,
+        I::LocalGet(5),
+        I::I32Store8(mem(0)),
+        I::End,
+        I::LocalGet(6),
+        I::I32Const(1),
+        I::I32Add,
+        I::LocalSet(6),
+        I::Br(1),
+        I::End,
+        I::End,
+        I::LocalGet(6),
+        I::I64ExtendI32U,
+        I::Return,
+        I::End,
+        I::LocalGet(2),
+        I::BrIf(0),
+        I::End,
+        I::I64Const(0),
         I::End,
     ]);
     finish(function, &body)

@@ -1,7 +1,8 @@
 //! The direct Wasm back end: machine-ready IR becomes one finished module for
 //! `wasm32-wasi`.
 //!
-//! The module imports `fd_write` and `proc_exit` from
+//! The module imports `fd_write`, `proc_exit`, `random_get` and the two
+//! `environ` functions from
 //! `wasi_snapshot_preview1` and exports its memory and `_start`. Linear memory
 //! holds the stack of the program first, then a scratch area, the string
 //! literals and the fault records.
@@ -42,10 +43,15 @@ pub(crate) const STACK_POINTER: u32 = 0;
 // The indices of the functions every module has.
 pub(crate) const FD_WRITE: u32 = 0;
 pub(crate) const PROC_EXIT: u32 = 1;
-pub(crate) const SYS_WRITE: u32 = 2;
-pub(crate) const SYS_EXIT: u32 = 3;
-pub(crate) const FAULT: u32 = 4;
-const FIRST_USER: u32 = 5;
+pub(crate) const RANDOM_GET: u32 = 2;
+pub(crate) const ENVIRON_SIZES_GET: u32 = 3;
+pub(crate) const ENVIRON_GET: u32 = 4;
+pub(crate) const SYS_WRITE: u32 = 5;
+pub(crate) const SYS_EXIT: u32 = 6;
+pub(crate) const FAULT: u32 = 7;
+pub(crate) const ENTROPY: u32 = 8;
+pub(crate) const SEED_VARIABLE: u32 = 9;
+const FIRST_USER: u32 = 10;
 
 /// The parameters and results of a function type.
 type FuncType = (Vec<ValType>, Vec<ValType>);
@@ -237,6 +243,9 @@ pub fn compile(
     let sys_exit = types.index(vec![ValType::I64], vec![]);
     let fault = types.index(vec![ValType::I32, ValType::I64], vec![]);
     let start = types.index(vec![], vec![]);
+    let two_words = types.index(vec![ValType::I32; 2], vec![ValType::I32]);
+    let entropy = types.index(vec![], vec![ValType::I64]);
+    let seed_variable = types.index(vec![ValType::I32, ValType::I64], vec![ValType::I64]);
     let user: Vec<u32> = functions
         .iter()
         .map(|f| {
@@ -271,10 +280,17 @@ pub fn compile(
         "proc_exit",
         wasm_encoder::EntityType::Function(proc_exit),
     );
+    for name in ["random_get", "environ_sizes_get", "environ_get"] {
+        imports.import(
+            "wasi_snapshot_preview1",
+            name,
+            wasm_encoder::EntityType::Function(two_words),
+        );
+    }
     module_bytes.section(&imports);
 
     let mut declared = FunctionSection::new();
-    for ty in [sys_write, sys_exit, fault] {
+    for ty in [sys_write, sys_exit, fault, entropy, seed_variable] {
         declared.function(ty);
     }
     for &ty in &user {
@@ -343,6 +359,8 @@ pub fn compile(
     code.function(&runtime::sys_write());
     code.function(&runtime::sys_exit());
     code.function(&runtime::fault());
+    code.function(&runtime::entropy());
+    code.function(&runtime::seed_variable());
     for body in bodies {
         let mut wasm = wasm_encoder::Function::new(body.locals);
         for instruction in &body.instructions {
@@ -371,9 +389,14 @@ pub fn compile(
     let mut names = NameMap::new();
     names.append(FD_WRITE, "wasi.fd_write");
     names.append(PROC_EXIT, "wasi.proc_exit");
+    names.append(RANDOM_GET, "wasi.random_get");
+    names.append(ENVIRON_SIZES_GET, "wasi.environ_sizes_get");
+    names.append(ENVIRON_GET, "wasi.environ_get");
     names.append(SYS_WRITE, "mote.sys_write");
     names.append(SYS_EXIT, "mote.sys_exit");
     names.append(FAULT, "mote.fault");
+    names.append(ENTROPY, "mote.entropy");
+    names.append(SEED_VARIABLE, "mote.seed_variable");
     for function in &functions {
         names.append(indices[&function.name], &function.name);
     }

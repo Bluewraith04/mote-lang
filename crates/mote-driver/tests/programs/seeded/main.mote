@@ -1,0 +1,6 @@
+import std.hash.BuildDefaultHasher
+import std.hash.BuildHasher
+
+fn main() {
+    println(BuildDefaultHasher.new().hash_one<Int>(1))
+}

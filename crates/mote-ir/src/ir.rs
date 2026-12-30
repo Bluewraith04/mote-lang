@@ -321,10 +321,15 @@ pub enum Intrinsic {
     /// `(ptr, i32) -> i32`: adds to the word at an address in one step that no
     /// thread interrupts, and gives what it held.
     AtomicAdd32,
+    /// `() -> i64`: bytes of the operating system's randomness.
+    Entropy,
+    /// `(at: ptr, cap: i64) -> i64`: writes the text of `MOTE_HASH_SEED`, up
+    /// to `cap` bytes, and gives its length, or 0 where it is unset.
+    SeedVariable,
 }
 
 impl Intrinsic {
-    pub const ALL: [Intrinsic; 20] = [
+    pub const ALL: [Intrinsic; 22] = [
         Intrinsic::SysWrite,
         Intrinsic::SysExit,
         Intrinsic::PtrDistance,
@@ -345,6 +350,8 @@ impl Intrinsic {
         Intrinsic::HeapState,
         Intrinsic::Clock,
         Intrinsic::AtomicAdd32,
+        Intrinsic::Entropy,
+        Intrinsic::SeedVariable,
     ];
 
     pub fn name(self) -> &'static str {
@@ -369,6 +376,8 @@ impl Intrinsic {
             Intrinsic::HeapState => "heap_state",
             Intrinsic::Clock => "clock",
             Intrinsic::AtomicAdd32 => "atomic_add32",
+            Intrinsic::Entropy => "entropy",
+            Intrinsic::SeedVariable => "seed_variable",
         }
     }
 
@@ -448,7 +457,13 @@ impl Intrinsic {
                 noreturn: false,
                 memory_ret: None,
             },
-            Intrinsic::Clock => Signature {
+            Intrinsic::SeedVariable => Signature {
+                params: vec![Type::Ptr, Type::I64],
+                rets: vec![Type::I64],
+                noreturn: false,
+                memory_ret: None,
+            },
+            Intrinsic::Clock | Intrinsic::Entropy => Signature {
                 params: Vec::new(),
                 rets: vec![Type::I64],
                 noreturn: false,

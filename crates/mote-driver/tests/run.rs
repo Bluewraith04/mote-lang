@@ -2,6 +2,8 @@
 
 mod support;
 
+use std::process::Command;
+
 use support::{Ran, jit, mote, program, scratch, text};
 
 #[track_caller]
@@ -230,4 +232,26 @@ fn bytes_are_edited_and_read_as_numbers() {
 #[test]
 fn maps_and_sets_keep_the_order_of_their_keys() {
     passes("maps", "{\"a\": 1, \"b\": 2}{1, 2, 3}\nmaps ok\n");
+}
+
+#[test]
+fn hashing_takes_its_seed_from_the_process_or_the_environment() {
+    let cache = scratch("run-seeded");
+    let path = program("seeded");
+    let seeded = |seed: Option<&str>| {
+        let mut command = Command::new(env!("CARGO_BIN_EXE_mote"));
+        command
+            .args(["run", text(&path)])
+            .env("MOTE_CACHE_DIR", &cache);
+        match seed {
+            Some(seed) => command.env("MOTE_HASH_SEED", seed),
+            None => command.env_remove("MOTE_HASH_SEED"),
+        };
+        Ran::of(&command.output().expect("the mote binary starts"))
+    };
+    assert_ne!(seeded(None).stdout, seeded(None).stdout);
+    assert_eq!(seeded(Some("5")).stdout, "679025700220350242\n");
+    let junk = seeded(Some("five"));
+    assert_eq!(junk.status, Some(101), "{}", junk.stderr);
+    assert!(junk.stderr.contains("MOTE_HASH_SEED"), "{}", junk.stderr);
 }

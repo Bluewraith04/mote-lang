@@ -52,7 +52,7 @@ impl Lowerer<'_, '_> {
             "slice_at",
             "mut_slice_at",
         ];
-        const SYS: [&str; 8] = [
+        const SYS: [&str; 10] = [
             "atomic_add32",
             "page_map",
             "page_unmap",
@@ -60,6 +60,8 @@ impl Lowerer<'_, '_> {
             "page_commit",
             "page_size",
             "milliseconds",
+            "entropy",
+            "seed_variable",
             "is_null",
         ];
         const ALLOC: [&str; 3] = ["state", "interpreted", "checked"];
@@ -189,6 +191,11 @@ impl Lowerer<'_, '_> {
             }
             "page_size" => Some(self.page_size()),
             "milliseconds" => self.page_call(Intrinsic::Clock, Vec::new(), Some(Type::I64)),
+            "entropy" => self.page_call(Intrinsic::Entropy, Vec::new(), Some(Type::I64)),
+            "seed_variable" => {
+                let args = vec![self.argument(0), self.argument(1)];
+                self.page_call(Intrinsic::SeedVariable, args, Some(Type::I64))
+            }
             "atomic_add32" => {
                 let args = vec![self.argument(0), self.argument(1)];
                 self.page_call(Intrinsic::AtomicAdd32, args, Some(Type::I32))

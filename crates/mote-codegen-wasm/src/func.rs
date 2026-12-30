@@ -17,7 +17,7 @@ use mote_ir::{
 use wasm_encoder::{BlockType, Ieee32, Ieee64, Instruction as I, MemArg, MemArgTarget, ValType};
 
 use crate::error::WasmError;
-use crate::{FAULT, STACK_POINTER, SYS_EXIT, SYS_WRITE};
+use crate::{ENTROPY, FAULT, SEED_VARIABLE, STACK_POINTER, SYS_EXIT, SYS_WRITE};
 
 /// The addresses and indices a function refers to.
 pub(crate) struct Env<'a> {
@@ -756,6 +756,8 @@ impl<'a> Emitter<'a> {
                     },
                     Callee::Intrinsic(Intrinsic::SysWrite) => Some(SYS_WRITE),
                     Callee::Intrinsic(Intrinsic::SysExit) => Some(SYS_EXIT),
+                    Callee::Intrinsic(Intrinsic::Entropy) => Some(ENTROPY),
+                    Callee::Intrinsic(Intrinsic::SeedVariable) => Some(SEED_VARIABLE),
                     Callee::Intrinsic(
                         Intrinsic::PtrDistance
                         | Intrinsic::PageMap

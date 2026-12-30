@@ -1,5 +1,7 @@
 //! Hashing: a value feeds itself to a `Hasher`.
 
+import pkg.rt.sys
+
 /// What a value is fed to.
 pub trait Hasher {
     /// The hash of what was written.
@@ -199,7 +201,8 @@ fn rotated(value: UInt64, by: Int) -> UInt64 {
     (value << by) | (value >> (64 - by))
 }
 
-/// The hasher a `Map` uses: each word is multiplied into the state.
+/// The hasher a `Map` uses: each word is multiplied into the state. `new` takes
+/// the seed of the process.
 pub struct DefaultHasher {
     state: UInt64
 }
@@ -210,7 +213,7 @@ const DEFAULT_PRIME: UInt64 = 0xE7037ED1A0B428DB
 
 extend DefaultHasher {
     pub fn new() -> DefaultHasher {
-        DefaultHasher { state: DEFAULT_SEED }
+        DefaultHasher.with_seed(sys.hash_seed())
     }
 
     pub fn with_seed(seed: UInt64) -> DefaultHasher {

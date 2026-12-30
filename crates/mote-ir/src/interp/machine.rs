@@ -441,6 +441,8 @@ impl Machine<'_, '_> {
                         crate::ir::Callee::Intrinsic(
                             crate::ir::Intrinsic::HeapState
                             | crate::ir::Intrinsic::Clock
+                            | crate::ir::Intrinsic::Entropy
+                            | crate::ir::Intrinsic::SeedVariable
                             | crate::ir::Intrinsic::AtomicAdd32,
                         ) => return Err(Stop::Outside("the heap of the running program")),
                         crate::ir::Callee::Intrinsic(crate::ir::Intrinsic::MarkUninit) => {

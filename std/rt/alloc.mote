@@ -64,6 +64,11 @@ pub(pkg) const WAITING: USize = 52
 /// Whether the deep drop chain has been told of.
 pub(pkg) const WARNED: USize = 54
 
+/// Whether the seed of hashing has been read, and the seed.
+pub(pkg) const SEED_SET: USize = 55
+
+pub(pkg) const SEED: USize = 56
+
 /// How many blocks given back wait before reuse.
 const QUARANTINE: USize = 1024
 

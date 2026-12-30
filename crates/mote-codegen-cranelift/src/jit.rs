@@ -366,6 +366,11 @@ pub(crate) fn new_module(opt: Opt) -> Result<JITModule, CodegenError> {
     builder.symbol("mote_page_commit", runtime::mote_page_commit as *const u8);
     builder.symbol("mote_heap_state", runtime::mote_heap_state as *const u8);
     builder.symbol("mote_clock", runtime::mote_clock as *const u8);
+    builder.symbol("mote_entropy", runtime::mote_entropy as *const u8);
+    builder.symbol(
+        "mote_seed_variable",
+        runtime::mote_seed_variable as *const u8,
+    );
     builder.symbol("mote_fault", runtime::mote_fault as *const u8);
     builder.symbol("mote_memcpy", runtime::mote_memcpy as *const u8);
     builder.symbol(
@@ -400,6 +405,8 @@ pub(crate) fn declare_imports<M: cranelift_module::Module>(
     let page_commit = page(mote_ir::Intrinsic::PageCommit)?;
     let heap_state = page(mote_ir::Intrinsic::HeapState)?;
     let clock = page(mote_ir::Intrinsic::Clock)?;
+    let entropy = page(mote_ir::Intrinsic::Entropy)?;
+    let seed_variable = page(mote_ir::Intrinsic::SeedVariable)?;
     let int = |ty| ir::AbiParam::new(ty);
     let mut fault = ir::Signature::new(call_conv);
     fault.params = vec![int(pointer), int(ir::types::I64), int(ir::types::I64)];
@@ -423,6 +430,8 @@ pub(crate) fn declare_imports<M: cranelift_module::Module>(
         page_commit,
         heap_state,
         clock,
+        entropy,
+        seed_variable,
         fault,
         int128_divrem,
     })
