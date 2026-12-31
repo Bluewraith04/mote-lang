@@ -241,9 +241,13 @@ query! {
                 return false;
             }
             for &(callee, _) in &instance_callees(cx, at).0 {
-                if seen.len() < MAX_SEARCH && seen.insert(callee) {
+                if seen.insert(callee) {
                     waiting.push(callee);
                 }
+            }
+            // What is too large to search is not taken to be closed.
+            if seen.len() > MAX_SEARCH {
+                return false;
             }
         }
         true
