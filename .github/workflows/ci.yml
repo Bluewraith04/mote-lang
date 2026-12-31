@@ -3,6 +3,10 @@ name: CI
 on:
   pull_request:
     branches: [dev]
+    # A pull request that changes only these files changes no code.
+    paths-ignore:
+      - "**/LICENSE"
+      - "**/README.md"
 
 permissions:
   contents: read
