@@ -1115,6 +1115,16 @@ impl Builder<'_, '_> {
         sources
     }
 
+    /// How a block or a branch of type `ty` takes its value: what it gives is
+    /// a value of its own, even where the whole is only read.
+    fn yields(&self, ty: Ty, mode: Mode) -> Mode {
+        if mode == Mode::Read && !is_exclusive_borrow(self.cx, self.map, ty) {
+            Mode::Value
+        } else {
+            mode
+        }
+    }
+
     /// Records a value read out of something that keeps it.
     fn copied(&mut self, id: ExprId, mode: Mode) {
         if mode == Mode::Value && !self.moved_type(self.body.expr(id).ty) {
@@ -1329,7 +1339,8 @@ impl Builder<'_, '_> {
                 let last = self.statements(stmts);
                 let used = self.used.len();
                 self.since = used;
-                let sources = tail.map_or_else(Vec::new, |tail| self.expr(tail, mode));
+                let yields = self.yields(expr.ty, mode);
+                let sources = tail.map_or_else(Vec::new, |tail| self.expr(tail, yields));
                 self.released_after(id, &last, used);
                 if id == body.root && self.returns_borrow {
                     let at = tail.map_or(expr.span, |tail| body.expr(tail).span);
@@ -1350,13 +1361,14 @@ impl Builder<'_, '_> {
                 let claims = self.claims.len();
                 self.open();
                 self.conditions(conditions, failed);
-                let mut sources = self.expr(*then, mode);
+                let yields = self.yields(expr.ty, mode);
+                let mut sources = self.expr(*then, yields);
                 self.close(expr.span);
                 self.claims.truncate(claims);
                 self.edge(self.at, join);
                 self.at = failed;
                 if let Some(otherwise) = *otherwise {
-                    sources.extend(self.expr(otherwise, mode));
+                    sources.extend(self.expr(otherwise, yields));
                 }
                 self.edge(self.at, join);
                 self.at = join;
@@ -1396,7 +1408,8 @@ impl Builder<'_, '_> {
                         self.step();
                     }
                     self.matched(arm.pat, *scrutinee, &found, *in_place);
-                    sources.extend(self.expr(arm.body, mode));
+                    let yields = self.yields(expr.ty, mode);
+                    sources.extend(self.expr(arm.body, yields));
                     self.close(expr.span);
                     self.edge(self.at, join);
                     dispatch = next;
