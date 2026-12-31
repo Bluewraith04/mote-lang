@@ -29,6 +29,12 @@ fn a_weak_reference_is_empty_once_its_object_is_dropped() {
 }
 
 #[test]
+fn a_class_takes_type_parameters_derives_and_traits() {
+    let expected = "8\ntrue\nfalse\n1\npoint\n5\nfour\n11\n";
+    passes("class_traits", expected);
+}
+
+#[test]
 fn an_unmanaged_reference_is_counted_by_hand() {
     let expected = "kept\n7\n2\n1\ndropped\nafter\n8\ndropped\nend\n";
     passes("unmanaged_references", expected);
@@ -61,7 +67,8 @@ fn leak_run(flags: &[&str]) -> Ran {
     let path = program("leak_cycles");
     let mut args = vec!["run", text(&path)];
     args.extend(flags);
-    mote(&args, &scratch("run-leak_cycles"))
+    // Each run has a folder of its own, as the tests run side by side.
+    mote(&args, &scratch(&format!("run-leak_cycles{}", flags.concat())))
 }
 
 #[test]
@@ -98,6 +105,7 @@ fn what_a_shared_place_and_an_arena_refuse_stops_the_run() {
     refused("error_shared_slice", "E4016");
     refused("error_shared_var", "E4015");
     refused("error_shared_lend", "E4015");
+    refused("error_shared_match", "E4016");
     refused("error_resurrect", "E4030");
     refused("error_arena_reset", "E4003");
     refused("error_arena_drop", "E4041");

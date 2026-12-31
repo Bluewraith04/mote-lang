@@ -38,7 +38,8 @@ fn takes(node: SyntaxKind, name: &str) -> bool {
                 | TUPLE_FIELD
                 | VARIANT
         ),
-        "derive" | "move_only" => matches!(node, STRUCT_ITEM | ENUM_ITEM),
+        "derive" => matches!(node, STRUCT_ITEM | CLASS_ITEM | ENUM_ITEM),
+        "move_only" => matches!(node, STRUCT_ITEM | ENUM_ITEM),
         "borrow" => matches!(node, STRUCT_ITEM | ENUM_ITEM),
         "borrows_from" => node == FN_ITEM,
         "derive_fn" => node == FN_ITEM,

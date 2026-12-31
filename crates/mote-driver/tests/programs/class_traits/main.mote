@@ -1,0 +1,61 @@
+trait Named {
+    fn name(self) -> String
+}
+
+class Pair<T> {
+    var left: T
+    right: T
+}
+
+extend<T> Pair<T> {
+    fn swap_in(self, value: T) -> T {
+        let old = self.left
+        self.left = value
+        old
+    }
+}
+
+@derive(Eq, Debug, Clone)
+class Point {
+    var x: Int
+    y: Int
+}
+
+extend Point: Named {
+    fn name(self) -> String {
+        "point"
+    }
+}
+
+class Bag {
+    var items: List<Int>
+    var count: Int = 3
+}
+
+fn shout<N: Named>(n: N) {
+    println(n.name())
+}
+
+fn main() {
+    let pair = Pair { left: 1, right: 2 }
+    println(pair.swap_in(5) + pair.left + pair.right)
+
+    let a = Point { x: 1, y: 2 }
+    let b = a.clone()
+    println(a == b)
+    b.x = 9
+    println(a == b)
+    println(a.x)
+    shout(a)
+
+    let bag = Bag { items: List.new() }
+    bag.items.push(4)
+    bag.count += 1
+    println(bag.items.len() + bag.count)
+    match bag.count {
+        4 => println("four"),
+        _ => println("other"),
+    }
+    let Point { x, y } = b
+    println(x + y)
+}

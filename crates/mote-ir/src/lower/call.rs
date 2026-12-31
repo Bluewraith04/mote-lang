@@ -156,7 +156,7 @@ impl Lowerer<'_, '_> {
 
     /// Whether `id` is a place inside a class object, which other references
     /// reach too.
-    fn is_shared(&self, id: ExprId) -> bool {
+    pub(super) fn is_shared(&self, id: ExprId) -> bool {
         let body = self.typed();
         match body.typed.expr(id).kind {
             ExprKind::Field { base, .. } => {
@@ -221,6 +221,21 @@ impl Lowerer<'_, '_> {
             ty = normalize_concrete(self.cx, inner);
         }
         Ok(Some(address))
+    }
+
+    /// Reports a `match var` of a shared place, whose bindings would name
+    /// parts that another reference can replace.
+    pub(super) fn binds_shared(&mut self, scrutinee: ExprId) {
+        if !self.is_shared(scrutinee) {
+            return;
+        }
+        let span = self.typed().typed.expr(scrutinee).span;
+        let at = Span::new(span.file, span.lo() + self.offset, span.hi() + self.offset);
+        let diag = Diag::error(Code::E4016, "cannot borrow from a field of a class")
+            .primary(at, "other references to the object may replace this value")
+            .rule("A shared place is never borrowed from.")
+            .help("copy it to a `var` local, match that, and assign it back");
+        self.diags.push(diag);
     }
 
     /// Reports a shared place that is lent to code that may reach the object

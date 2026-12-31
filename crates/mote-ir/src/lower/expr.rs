@@ -149,7 +149,12 @@ impl Lowerer<'_, '_> {
                 scrutinee,
                 in_place,
                 arms,
-            } => self.match_expr(id, *scrutinee, *in_place, arms),
+            } => {
+                if *in_place {
+                    self.binds_shared(*scrutinee);
+                }
+                self.match_expr(id, *scrutinee, *in_place, arms)
+            }
             ExprKind::Loop { id: loop_id, body } => self.loop_expr(id, *loop_id, *body),
             ExprKind::While {
                 id: loop_id,

@@ -10,7 +10,8 @@ use support::{
 };
 
 /// Programs that start and end.
-const PROGRAMS: [&str; 55] = [
+const PROGRAMS: [&str; 56] = [
+    "class_traits",
     "classes",
     "weak_references",
     "unmanaged_references",
