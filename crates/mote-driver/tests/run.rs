@@ -133,6 +133,12 @@ fn a_long_chain_of_boxes_is_freed_without_recursion() {
 }
 
 #[test]
+fn a_branch_that_yields_a_counted_value_keeps_it_alive() {
+    let expected = "abc\nabc\nabc\nabc\nabc\nabc\n3\nabc\nabc\nabc\nabc\nabc\n";
+    passes("branch_values", expected);
+}
+
+#[test]
 fn a_write_copies_only_what_is_shared() {
     passes("cow", "cow ok\n");
 }

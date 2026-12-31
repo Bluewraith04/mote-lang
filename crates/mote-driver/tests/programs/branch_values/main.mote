@@ -1,0 +1,30 @@
+struct Entry {
+    name: String
+}
+
+fn get(name: String) -> String? {
+    name
+}
+
+fn main() {
+    var top = "ab"
+    top.push('c')
+    let o: String? = top
+    let y = if let Some(x) = o { x } else { "" }
+    println(y)
+    println(if let Some(x) = o { x } else { "" })
+    println(o!)
+    println(o!)
+    println(o ?? "none")
+    println(get(top)!)
+    println(get(top)!.len())
+    println(match o {
+        Some(x) => x,
+        null => "none",
+    })
+    let entry = Entry { name: top }
+    println({ entry.name })
+    println(if top.len() > 2 { entry.name } else { top })
+    println(top)
+    println(y)
+}
