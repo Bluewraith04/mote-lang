@@ -68,7 +68,10 @@ fn leak_run(flags: &[&str]) -> Ran {
     let mut args = vec!["run", text(&path)];
     args.extend(flags);
     // Each run has a folder of its own, as the tests run side by side.
-    mote(&args, &scratch(&format!("run-leak_cycles{}", flags.concat())))
+    mote(
+        &args,
+        &scratch(&format!("run-leak_cycles{}", flags.concat())),
+    )
 }
 
 #[test]
