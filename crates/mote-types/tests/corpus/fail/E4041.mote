@@ -1,0 +1,8 @@
+import std.mem.Arena
+
+fn main() {
+    let arena = Arena.new()
+    var name = "a"
+    name.push('b')
+    let held = arena.alloc(name) //~ E4041
+}

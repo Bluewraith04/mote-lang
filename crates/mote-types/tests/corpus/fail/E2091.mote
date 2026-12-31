@@ -1,0 +1,7 @@
+struct Point {
+    x: Int
+}
+
+fn look(seen: Weak<Point>) {} //~ E2091
+
+fn main() {}

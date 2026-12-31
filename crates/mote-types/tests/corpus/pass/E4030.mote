@@ -1,0 +1,11 @@
+class Node {
+    value: Int = 0
+}
+
+extend Node: Drop {
+    fn drop(var self) {
+        println(self.value)
+    }
+}
+
+fn main() {}

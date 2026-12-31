@@ -77,7 +77,7 @@ impl Lowerer<'_, '_> {
         const OBJECT: [&str; 1] = ["run_glue"];
         const LIST: [&str; 2] = ["list_destroy_of", "empty_object"];
         const ARENA: [&str; 1] = ["arena_ref"];
-        const LEAKS: [&str; 3] = ["tracking", "denied", "as_json"];
+        const LEAKS: [&str; 4] = ["tracking", "denied", "as_json", "reporter"];
         let written = Some(self.body_instance.0);
         let modules = [
             ("arena", &ARENA[..]),
@@ -254,6 +254,13 @@ impl Lowerer<'_, '_> {
                 let comptime = self.refs.is_some();
                 Some(self.b.iconst(Type::I8, u128::from(comptime)))
             }
+            // Only a build that registers objects has code that reports them.
+            "reporter" => Some(if self.tracks_leaks() {
+                self.glue_of("rt.leaks", "report_glue", TyList::EMPTY)
+            } else {
+                let none = self.b.emit1(Op::Null, Type::Ptr, None);
+                self.number_of(none)
+            }),
             "tracking" | "denied" | "as_json" => {
                 let config = build_config(self.cx);
                 let set = match *name {
@@ -344,10 +351,14 @@ impl Lowerer<'_, '_> {
 
     /// The address of the function `destroy` of `module` for values of `held`.
     fn destroy_of(&mut self, module: &str, destroy: &str, held: Ty) -> ValueId {
+        self.glue_of(module, destroy, TyList::new(&[held]))
+    }
+
+    /// The address of the glue function `destroy` of `module` at `args`.
+    fn glue_of(&mut self, module: &str, destroy: &str, args: TyList) -> ValueId {
         let Some(function) = self.map.std_item(module, destroy) else {
             mote_base::ice!("`std.{module}` has no `{destroy}`");
         };
-        let args = TyList::new(&[held]);
         let map = self.map.clone();
         let name = instance_name(self.cx, &map, function, args);
         self.refer(name.clone(), Ref::Function((function, args)));

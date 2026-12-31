@@ -248,9 +248,7 @@ impl Lowerer<'_, '_> {
             self.spread_arguments(args, &params, &mut operands)?;
         } else {
             for (&arg, &(convention, _)) in args.iter().zip(&params) {
-                if convention == Convention::Var {
-                    self.lends_shared(arg, None);
-                }
+                self.lends_shared(arg, None, convention);
                 operands.extend(self.lower_argument(arg, convention)?);
             }
             for (&arg, &(convention, _)) in args.iter().zip(&params) {

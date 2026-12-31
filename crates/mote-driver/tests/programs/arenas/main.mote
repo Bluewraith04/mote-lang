@@ -1,0 +1,73 @@
+import std.mem
+import std.mem.Arena
+import std.mem.FixedArena
+import std.mem.Scratch
+
+struct Point {
+    x: Int
+    y: Int
+}
+
+struct Loud {
+    id: Int
+}
+
+@move_only
+struct Noisy {
+    id: Int
+}
+
+extend Noisy: Drop {
+    fn drop(var self) {
+        println(self.id)
+    }
+}
+
+fn main() {
+    var arena = Arena.new()
+    let a = arena.alloc(Point { x: 1, y: 2 })
+    let b = a
+    b.x = 10
+    println(a.x + a.y)
+    let s = arena.alloc_slice(4, 7)
+    println(s[0] + s[3] + s.len())
+    let text = arena.alloc_str("hello")
+    println(text)
+    let n1 = arena.alloc_dropping(Noisy { id: 1 })
+    let n2 = arena.alloc_dropping(Noisy { id: 2 })
+    println(n1.id + n2.id)
+    var total = 0
+    for i in 0..2000 {
+        let p = arena.alloc(Point { x: i, y: i })
+        total += p.x
+    }
+    println(total)
+    println(arena.allocated_bytes() > 30000)
+    arena.reset()
+    println(arena.allocated_bytes())
+    let c = arena.alloc(Point { x: 3, y: 4 })
+    println(c.x * c.y)
+
+    var buffer: [UInt8; 64] = [0; 64]
+    var fixed = FixedArena.from_bytes(var buffer)
+    let q = fixed.try_alloc(Point { x: 5, y: 6 })
+    println(q?.x ?? 0)
+    let r = fixed.try_alloc_slice(100, 0)
+    println(r == null)
+    println(fixed.remaining() < 56)
+
+    with scratch = Scratch.get() {
+        let p = scratch.alloc(Point { x: 8, y: 9 })
+        println(p.y)
+    }
+    with scratch = Scratch.get() {
+        println(scratch.allocated_bytes())
+    }
+    let plain = Arena.new()
+    let five = plain.alloc(5)
+    println(mem.get(five))
+    var held = five
+    mem.set(var held, 9)
+    println(mem.get(five))
+    println("end")
+}

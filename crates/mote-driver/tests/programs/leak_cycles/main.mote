@@ -1,0 +1,38 @@
+
+class Node {
+    var next: Node?
+}
+
+class Tree {
+    var root: Leaf?
+}
+
+class Leaf {
+    var parent: Tree?
+    name: String
+}
+
+class Hub {
+    var links: List<Hub>
+}
+
+class Lone {
+    id: Int
+}
+
+fn main() {
+    let a = Node { next: null }
+    let b = Node { next: a }
+    a.next = b
+
+    let tree = Tree { root: null }
+    var name = "l"
+    name.push('1')
+    tree.root = Leaf { parent: tree, name: name }
+
+    let hub = Hub { links: List.new() }
+    hub.links.push(hub)
+
+    let fine = Lone { id: 3 }
+    println(fine.id)
+}

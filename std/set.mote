@@ -197,15 +197,26 @@ extend<T: Eq> SetIter<T>: Iter {
     }
 }
 
-/// The values a set had, in order.
+/// The values a set had, in order. `for` walks those that can be copied.
 pub struct SetDrain<T: Eq + ?Copyable> {
     entries: MapDrain<T, Null>
 }
 
-extend<T: Eq + ?Copyable> SetDrain<T>: Iter {
+extend<T: Eq> SetDrain<T>: Iter {
     type Item = T
 
     fn next(var self) -> T? {
+        self.take_next()
+    }
+}
+
+extend<T: Eq + ?Copyable> SetDrain<T> {
+    /// The next value, which the caller owns.
+    pub fn next(var self) -> T? {
+        self.take_next()
+    }
+
+    fn take_next(var self) -> T? {
         match self.entries.next() {
             Some((value, _)) => Some(value),
             null => null,

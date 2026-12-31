@@ -853,8 +853,9 @@ fn write_number(var out: Formatter, number: USize) {
 /// Says on standard error what the program ends without freeing.
 pub(pkg) fn report_leaks() {
     release_spare_scratch()
-    if leaks.tracking() && leaks.report() {
-        leaks.fail_if_denied()
+    // The report is reached through what registering leaves behind, so that a
+    // program that registers nothing does not carry it.
+    if leaks.report_registered() {
         return
     }
     let (blocks, bytes, _) = counts()

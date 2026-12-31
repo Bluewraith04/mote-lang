@@ -1,0 +1,8 @@
+class Node {
+    id: Int
+}
+
+fn main() {
+    let weak: Weak<Node> = Weak.new(Node { id: 1 })
+    println(weak.is_alive())
+}

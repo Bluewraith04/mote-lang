@@ -1601,7 +1601,7 @@ pub struct Ref<T: ?Copyable> {
     handle: USize
 }
 
-/// A `Ref` or a `MutRef`: a place that is read.
+/// A `Ref`, a `MutRef`, an `ArenaRef` or a `Box`: a place that is read.
 pub trait Referring {
     type Item
 }
@@ -1614,7 +1614,7 @@ extend<T> MutRef<T>: Referring {
     type Item = T
 }
 
-/// A `MutRef` or a `Box`: a place that is written.
+/// A `MutRef`, an `ArenaRef` or a `Box`: a place that is written.
 pub trait Settable<T: ?Copyable> {}
 
 extend<T: ?Copyable> MutRef<T>: Settable<T> {}

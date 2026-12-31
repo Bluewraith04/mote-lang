@@ -18,6 +18,100 @@ fn passes(name: &str, expected_output: &str) {
 }
 
 #[test]
+fn copies_of_a_class_value_name_one_object() {
+    passes("classes", "6\n6\na\n7\n12\n0\n3\n1\n7\n");
+}
+
+#[test]
+fn a_weak_reference_is_empty_once_its_object_is_dropped() {
+    let expected = "true\n1\n1\ntrue\n7\n7\n-1\nfalse\ntrue\n101\n1\ntrue\n1\n0\n0\n";
+    passes("weak_references", expected);
+}
+
+#[test]
+fn an_unmanaged_reference_is_counted_by_hand() {
+    let expected = "kept\n7\n2\n1\ndropped\nafter\n8\ndropped\nend\n";
+    passes("unmanaged_references", expected);
+}
+
+#[test]
+fn an_arena_drops_what_asked_for_it_when_it_is_reset() {
+    let expected = "12\n18\nhello\n3\n1999000\ntrue\n2\n1\n0\n12\n5\ntrue\ntrue\n9\n0\n5\n9\nend\n";
+    passes("arenas", expected);
+}
+
+#[test]
+fn a_list_and_a_string_live_in_an_arena() {
+    let expected = "100\n104\n5000\ntrue\n1\n3\nabc\n103\nn1\n2\n7\n8\nend\n";
+    passes("arena_lists", expected);
+}
+
+#[test]
+fn lists_maps_and_sets_hold_move_only_values() {
+    passes("move_only_lists", "true\n2\n1223\n3\ntrue\ntrue\n");
+    passes(
+        "move_only_maps",
+        "true\n2\n10\ntrue\nfalse\ntrue\n5\n0\n3305\n0\n22\n",
+    );
+    passes("map_hasher", "42\n7\nok\n");
+}
+
+/// A leak report of the program, run with `flags`.
+fn leak_run(flags: &[&str]) -> Ran {
+    let path = program("leak_cycles");
+    let mut args = vec!["run", text(&path)];
+    args.extend(flags);
+    mote(&args, &scratch("run-leak_cycles"))
+}
+
+#[test]
+fn a_leaked_cycle_is_reported_by_its_path() {
+    let ran = leak_run(&[]);
+    assert_eq!((ran.stdout.as_str(), ran.status), ("3\n", Some(0)));
+    for path in [
+        "leak cycle: Hub.links -> Hub (1 object, ",
+        "leak cycle: Leaf.parent -> Tree.root -> Leaf (2 objects, ",
+        "leak cycle: Node.next -> Node.next -> Node (2 objects, ",
+    ] {
+        assert!(ran.stderr.contains(path), "{path}: {}", ran.stderr);
+    }
+}
+
+#[test]
+fn a_leak_is_a_json_line_and_can_fail_the_run() {
+    let ran = leak_run(&["--format=json", "--deny-leaks"]);
+    assert_eq!(ran.status, Some(101), "{}", ran.stderr);
+    let line = "{\"schema\": \"mote-leak/1\", \"kind\": \"cycle\", \"types\": [\"Node\"]";
+    assert!(ran.stderr.contains(line), "{}", ran.stderr);
+}
+
+#[test]
+fn a_release_build_reports_no_leaks() {
+    let ran = leak_run(&["--profile=speed"]);
+    assert_eq!((ran.stderr.as_str(), ran.status), ("", Some(0)));
+    let ran = leak_run(&["--profile=speed", "--detect-leaks"]);
+    assert!(ran.stderr.contains("leak cycle: "), "{}", ran.stderr);
+}
+
+#[test]
+fn what_a_shared_place_and_an_arena_refuse_stops_the_run() {
+    refused("error_shared_slice", "E4016");
+    refused("error_shared_var", "E4015");
+    refused("error_shared_lend", "E4015");
+    refused("error_resurrect", "E4030");
+    refused("error_arena_reset", "E4003");
+    refused("error_arena_drop", "E4041");
+    refused("error_arena_escape", "E4004");
+}
+
+#[test]
+fn a_weak_reference_to_an_object_nothing_holds_is_warned_of() {
+    let ran = jit("dead_weak", &scratch("run-dead_weak"));
+    assert_eq!((ran.stdout.as_str(), ran.status), ("false\n", Some(0)));
+    assert!(ran.stderr.starts_with("warning[W2005]"), "{}", ran.stderr);
+}
+
+#[test]
 fn boxes_share_until_one_writes() {
     passes("boxes", "dropped\ndropped\nboxes ok\n");
 }

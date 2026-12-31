@@ -373,7 +373,8 @@ pub fn compile(
     }
     module_bytes.section(&declared);
 
-    if !table.is_empty() {
+    // A call through the table needs one, whether or not a function is in it.
+    {
         let size = table.len() as u64 + 1;
         let mut tables = TableSection::new();
         tables.table(TableType {

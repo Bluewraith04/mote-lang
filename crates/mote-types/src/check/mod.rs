@@ -256,6 +256,9 @@ pub(crate) fn check_function(
     checker.finish()
 }
 
+/// The node of a field, its name and its default.
+type DeclaredDefault = (SyntaxNode, Option<(Symbol, Span)>, Option<ast::Expr>);
+
 /// Checks the field defaults of a struct. Each is an expression of its own that
 /// sees the names of the module; [`TypedBody::defaults`] has it at the position
 /// of its field.
@@ -282,23 +285,22 @@ pub(crate) fn check_field_defaults(
         return checker.finish();
     };
     let file = checker.file;
-    let fields: Vec<(SyntaxNode, Option<(Symbol, Span)>, Option<ast::Expr>)> =
-        match ast::ClassItem::cast(root.clone()) {
-            Some(class) => class.fields().map_or_else(Vec::new, |list| {
+    let fields: Vec<DeclaredDefault> = match ast::ClassItem::cast(root.clone()) {
+        Some(class) => class.fields().map_or_else(Vec::new, |list| {
+            let fields = list.fields();
+            fields
+                .map(|f| (f.syntax().clone(), name_of(file, &f), f.default()))
+                .collect()
+        }),
+        None => ast::StructItem::cast(root)
+            .and_then(|item| item.fields())
+            .map_or_else(Vec::new, |list| {
                 let fields = list.fields();
                 fields
                     .map(|f| (f.syntax().clone(), name_of(file, &f), f.default()))
                     .collect()
             }),
-            None => ast::StructItem::cast(root)
-                .and_then(|item| item.fields())
-                .map_or_else(Vec::new, |list| {
-                    let fields = list.fields();
-                    fields
-                        .map(|f| (f.syntax().clone(), name_of(file, &f), f.default()))
-                        .collect()
-                }),
-        };
+    };
     for (field, name, value) in fields {
         let Some(value) = value else {
             continue;

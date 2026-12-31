@@ -4,6 +4,7 @@ use mote_base::{Code, Diag, Span};
 use mote_types::Ty;
 use mote_types::body::{Callee, ExprId, ExprKind};
 use mote_types::comptime::compile_op;
+use mote_types::copy::is_move_only;
 use mote_types::defs::Builtin;
 use mote_types::sig::{Convention, SigKind};
 use mote_types::ty::{DefId, DefKind, IntTy};
@@ -45,9 +46,9 @@ impl Lowerer<'_, '_> {
                     mote_base::ice!("a call of something that is not a function");
                 };
                 if let Some(receiver) = receiver
-                    && self.lends_hasher(def, receiver)
+                    && let Some(path) = self.lent_field(def, receiver)
                 {
-                    return self.hasher_of(receiver);
+                    return self.lend_field(receiver, path);
                 }
                 let sig = &super::concrete(self.cx, sig.substitute(type_args.as_slice()));
                 let ir_sig = self.ir_signature(sig);
@@ -97,16 +98,14 @@ impl Lowerer<'_, '_> {
                     }
                 }
                 if let Some(receiver) = receiver
-                    && matches!(sig.receiver, Some((Convention::Var, _)))
+                    && let Some((convention, _)) = sig.receiver
                     && !self.is_class(self.ty_of(receiver))
                 {
-                    self.lends_shared(receiver, Some((def, type_args)));
+                    self.lends_shared(receiver, Some((def, type_args)), convention);
                 }
                 for &(param, arg) in args {
                     let at = param as usize + usize::from(receiver.is_some());
-                    if declared[at].0 == Convention::Var {
-                        self.lends_shared(arg, Some((def, type_args)));
-                    }
+                    self.lends_shared(arg, Some((def, type_args)), declared[at].0);
                 }
                 // The callee owns what is moved to it.
                 if let (Some(receiver), Some((Convention::Move, _))) = (receiver, &sig.receiver) {
@@ -173,26 +172,29 @@ impl Lowerer<'_, '_> {
         }
     }
 
-    /// Whether `def` is `hasher` of a `Map` or a `Set`, which the compiler
-    /// writes where it is called: it lends a field of its receiver.
-    fn lends_hasher(&self, def: DefId, receiver: ExprId) -> bool {
+    /// The fields to go through for `def`, a method of `std` that lends a
+    /// field of its `receiver`: the compiler writes it where it is called.
+    fn lent_field(&self, def: DefId, receiver: ExprId) -> Option<&'static [u32]> {
+        // `Map` is `{table, hasher}`, `Set` is `{map}` and `VacantEntry` is
+        // `{table, hash, sought}`.
+        const LENT: [(&str, &str, &str, &[u32]); 3] = [
+            ("map", "Map", "hasher", &[1]),
+            ("set", "Set", "hasher", &[0, 1]),
+            ("map", "VacantEntry", "key", &[2]),
+        ];
         let Ty::Adt(of, _) = self.typed().typed.expr(receiver).ty else {
-            return false;
+            return None;
         };
-        let named = self
-            .map
-            .def(def)
-            .is_some_and(|d| d.name.as_str() == "hasher");
-        let owners = [("map", "Map"), ("set", "Set")];
-        named
-            && owners
-                .iter()
-                .any(|&(module, name)| self.map.std_item(module, name) == Some(of))
+        let name = self.map.def(def)?.name;
+        let found = LENT.iter().find(|&&(module, owner, method, _)| {
+            name.as_str() == method && self.map.std_item(module, owner) == Some(of)
+        });
+        found.map(|&(_, _, _, path)| path)
     }
 
-    /// The address of the hasher of the map or set `receiver`, as a `Ref`.
-    fn hasher_of(&mut self, receiver: ExprId) -> Lowered {
-        let ty = self.typed().typed.expr(receiver).ty;
+    /// The address of the field at `path` of `receiver`, as a `Ref`.
+    fn lend_field(&mut self, receiver: ExprId, path: &[u32]) -> Lowered {
+        let mut ty = self.typed().typed.expr(receiver).ty;
         let place = if self.is_place(receiver) {
             self.lower_place(receiver)?
         } else {
@@ -205,42 +207,49 @@ impl Lowerer<'_, '_> {
         let Some(mut address) = self.place_address(&place) else {
             return Ok(Some(self.b.emit1(Op::Null, Type::Ptr, None)));
         };
-        let Ty::Adt(def, args) = ty else {
-            return Ok(Some(address));
-        };
-        // A `Set` keeps its hasher in the `Map` that is its one field.
-        let map = if self.map.std_item("set", "Set") == Some(def) {
-            let fields = adt_instance(self.cx, (def, args));
-            let Some(inner) = fields.and_then(|s| Some(s.variants.first()?.fields.first()?.ty))
-            else {
-                return Ok(Some(address));
+        for &field in path {
+            // A field without bytes has no address of its own.
+            address = self.field_address(ty, address, 0, field).unwrap_or(address);
+            let Ty::Adt(def, args) = ty else {
+                break;
             };
-            address = self.field_address(ty, address, 0, 0).unwrap_or(address);
-            normalize_concrete(self.cx, inner)
-        } else {
-            ty
-        };
-        // A hasher without bytes has no field to name.
-        Ok(Some(
-            self.field_address(map, address, 0, 1).unwrap_or(address),
-        ))
+            let sig = adt_instance(self.cx, (def, args));
+            let inner = sig.and_then(|s| Some(s.variants.first()?.fields.get(field as usize)?.ty));
+            let Some(inner) = inner else {
+                break;
+            };
+            ty = normalize_concrete(self.cx, inner);
+        }
+        Ok(Some(address))
     }
 
-    /// Reports a shared place that goes by `var` to code that may reach the
-    /// object again; `to` is the instance called, if it is known.
-    pub(super) fn lends_shared(&mut self, arg: ExprId, to: Option<Instance>) {
+    /// Reports a shared place that is lent to code that may reach the object
+    /// again, which a `var` parameter is, and a `read` one of a move-only
+    /// value; `to` is the instance called, if it is known.
+    pub(super) fn lends_shared(
+        &mut self,
+        arg: ExprId,
+        to: Option<Instance>,
+        convention: Convention,
+    ) {
         if !self.is_shared(arg) || to.is_some_and(|to| closed_instance(self.cx, to)) {
             return;
         }
+        let params = &mote_types::generics_of(self.cx, self.body_instance.0).params;
+        let ty = self.ty_of(arg);
+        let message = match convention {
+            Convention::Var => "a shared field cannot be `var` for code that may reach it",
+            Convention::Read if is_move_only(self.cx, &self.map, params, ty) => {
+                "a move-only field cannot be lent to code that may reach it"
+            }
+            _ => return,
+        };
         let span = self.typed().typed.expr(arg).span;
         let at = Span::new(span.file, span.lo() + self.offset, span.hi() + self.offset);
-        let diag = Diag::error(
-            Code::E4015,
-            "a shared field cannot be `var` for code that may reach it",
-        )
-        .primary(at, "other references to the object see this field")
-        .rule("A shared place is `var` only for a function that runs no code put into it.")
-        .help("take the value out with `mem.replace`, change it, and assign it back");
+        let diag = Diag::error(Code::E4015, message)
+            .primary(at, "other references to the object see this field")
+            .rule("A shared place is lent only to a function that runs no code put into it.")
+            .help("take the value out with `mem.replace`, use it, and assign it back");
         self.diags.push(diag);
     }
 

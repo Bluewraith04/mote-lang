@@ -197,7 +197,7 @@ impl<'a, 'cx> Types<'a, 'cx> {
                 marks: variants.iter().map(|v| v.tag).collect(),
             },
         };
-        let offsets = variant_offsets(&layout);
+        let offsets = variant_offsets(layout);
         let mut out = Vec::new();
         for (variant, offsets) in variants.iter().zip(offsets) {
             let mut fields = Vec::new();

@@ -1,0 +1,20 @@
+@move_only
+struct Token {
+    id: Int
+}
+
+extend Token {
+    fn show(self, then: fn()) {
+        then()
+        println(self.id)
+    }
+}
+
+class Holder {
+    var token: Token
+}
+
+fn main() {
+    let holder = Holder { token: Token { id: 1 } }
+    holder.token.show(|| {})
+}

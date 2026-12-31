@@ -1,0 +1,8 @@
+import std.mem.Arena
+
+fn main() {
+    var arena = Arena.new()
+    let held = arena.alloc(1)
+    arena.reset()
+    let again = held
+}

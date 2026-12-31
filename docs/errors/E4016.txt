@@ -1,5 +1,5 @@
 TITLE
-    borrow of a shared place
+    borrow type created from a shared place
 
 RULE
     No borrow is made of what a field of a class holds.

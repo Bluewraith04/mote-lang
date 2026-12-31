@@ -1,0 +1,53 @@
+class Node {
+    value: Int
+    var parent: Weak<Node> = null
+}
+
+class Loud {
+    id: Int
+}
+
+extend Loud: Drop {
+    fn drop(var self) {
+        println(self.id)
+    }
+}
+
+struct Seen {
+    at: Weak<Loud>
+}
+
+fn root() -> Node {
+    Node { value: 1 }
+}
+
+fn main() {
+    let top = root()
+    let leaf = Node { value: 2 }
+    println(leaf.parent == null)
+    leaf.parent = top
+    println(leaf.parent?.value ?? 9)
+    println(leaf.parent?.value ?? 0)
+    let p = leaf.parent
+    let w: Weak<Node> = leaf.parent
+    println(w.is_alive())
+    var seen = Seen { at: null }
+    {
+        let loud = Loud { id: 7 }
+        seen.at = loud
+        println(seen.at?.id ?? -1)
+    }
+    println(seen.at?.id ?? -1)
+    println(seen.at.is_alive())
+    let none: Loud? = seen.at.upgrade()
+    println(none == null)
+    println(101)
+    println(top.value)
+    println(w.is_alive())
+    println(w.upgrade()?.value ?? 0)
+    let made = Weak.new(top)
+    let list: [Weak<Node>; 2] = [made, w]
+    for item in list {
+        println(item.upgrade()?.value ?? 0)
+    }
+}

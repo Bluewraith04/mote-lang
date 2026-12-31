@@ -720,13 +720,9 @@ extend<K: Eq + ?Copyable, V: ?Copyable> OccupiedEntry<K, V> {
 }
 
 extend<K: Eq + ?Copyable, V: ?Copyable> VacantEntry<K, V> {
+    /// The key that was looked for. The compiler writes this body.
     pub fn key(self) -> Ref<K> {
-        // SAFETY: the place is only read, and the result borrows `self`.
-        unsafe {
-            var sought = self.sought
-            let at = mem.transmute<MutRef<K>, USize>(place(var sought))
-            mem.transmute<USize, Ref<K>>(at)
-        }
+        loop {}
     }
 
     pub fn into_key(move self) -> K {
@@ -861,16 +857,27 @@ extend<K: Eq, V: ?Copyable> MapIterMut<K, V>: Iter {
     }
 }
 
-/// The entries a map had, in order.
+/// The entries a map had, in order. `for` walks those that can be copied.
 pub struct MapDrain<K: Eq + ?Copyable, V: ?Copyable> {
     slots: List<Slot<K, V>?>
     at: Int
 }
 
-extend<K: Eq + ?Copyable, V: ?Copyable> MapDrain<K, V>: Iter {
+extend<K: Eq, V> MapDrain<K, V>: Iter {
     type Item = (K, V)
 
     fn next(var self) -> (K, V)? {
+        self.take_next()
+    }
+}
+
+extend<K: Eq + ?Copyable, V: ?Copyable> MapDrain<K, V> {
+    /// The next entry, which the caller owns.
+    pub fn next(var self) -> (K, V)? {
+        self.take_next()
+    }
+
+    fn take_next(var self) -> (K, V)? {
         while self.at < self.slots.len() {
             let at = self.at
             self.at += 1
@@ -912,7 +919,7 @@ extend<K: Eq + Hash + ?Copyable, V, S: BuildHasher> Map<K, V, S>: Index<K> {
     }
 }
 
-extend<K: Eq + Hash + ?Copyable, V, S: BuildHasher> Map<K, V, S>: Clone {
+extend<K: Eq + Hash, V, S: BuildHasher> Map<K, V, S>: Clone {
     fn clone(self) -> Self {
         self
     }
@@ -925,7 +932,7 @@ extend<K: Eq + Hash + ?Copyable, V> Map<K, V>: Default {
 }
 
 /// Maps are equal where they have the same entries, in whatever order.
-extend<K: Eq + Hash + ?Copyable, V: Eq, S: BuildHasher> Map<K, V, S>: Eq {
+extend<K: Eq + Hash, V: Eq, S: BuildHasher> Map<K, V, S>: Eq {
     fn eq(self, other: Self) -> Bool {
         if self.len() != other.len() {
             return false
@@ -942,7 +949,7 @@ extend<K: Eq + Hash + ?Copyable, V: Eq, S: BuildHasher> Map<K, V, S>: Eq {
     }
 }
 
-extend<K: Eq + Hash + ?Copyable, V: Hash, S: BuildHasher> Map<K, V, S>: Hash {
+extend<K: Eq + Hash, V: Hash, S: BuildHasher> Map<K, V, S>: Hash {
     fn hash<H: Hasher>(self, var h: H) {
         var sum: UInt64 = 0
         for (k, v) in self.iter() {
@@ -956,7 +963,7 @@ extend<K: Eq + Hash + ?Copyable, V: Hash, S: BuildHasher> Map<K, V, S>: Hash {
     }
 }
 
-extend<K: Eq + Hash + Debug + ?Copyable, V: Debug, S: BuildHasher> Map<K, V, S>: Debug {
+extend<K: Eq + Hash + Debug, V: Debug, S: BuildHasher> Map<K, V, S>: Debug {
     fn fmt(self, var f: Formatter) -> Result<Null, FmtError> {
         f.write("{")?
         var first = true

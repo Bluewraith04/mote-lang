@@ -1,5 +1,5 @@
 TITLE
-    weak reference to an object nothing else holds
+    weak reference to an object nothing else holds (dead-weak-reference)
 
 RULE
     A weak reference does not keep its object alive.

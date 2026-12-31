@@ -1,0 +1,7 @@
+class Point {
+    x: Int
+}
+
+fn look(seen: Weak<Point>) {}
+
+fn main() {}

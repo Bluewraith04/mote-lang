@@ -180,6 +180,9 @@ fn tracing_callees(
     if is("class_drop") {
         out.extend(of("rt.leaks", "forget", none));
     }
+    if map.std_item("rt.leaks", "reporter") == Some(key.0) {
+        out.extend(of("rt.leaks", "report_glue", none));
+    }
     if is("trace_of") {
         out.extend(of("mem", "class_trace", key.1));
     }

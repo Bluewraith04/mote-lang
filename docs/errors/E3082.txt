@@ -1,5 +1,5 @@
 TITLE
-    Drop on a copied struct or enum
+    Drop on a Copyable struct or enum
 
 RULE
     Only a class or a `@move_only` struct or enum implements `Drop`.

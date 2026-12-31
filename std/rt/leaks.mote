@@ -47,6 +47,8 @@ const TABLES: USize = 58
 
 const EDGES: USize = 59
 
+const REPORTER: USize = 60
+
 /// Whether the build registers its objects.
 pub(pkg) fn tracking() -> Bool {
     // The compiler writes this body.
@@ -192,6 +194,40 @@ unsafe fn grow(slot: USize) {
     }
 }
 
+/// The address of `report_glue`, or 0 in a build that registers nothing.
+fn reporter() -> USize {
+    // The compiler writes this body.
+    sys.contract_violated()
+}
+
+/// Reports the registered objects, if this build registers any. Gives whether
+/// the report named anything.
+pub(pkg) fn report_registered() -> Bool {
+    if !tracking() {
+        return false
+    }
+    // SAFETY: the word is of the heap.
+    unsafe {
+        let glue = get(kept(REPORTER))
+        if glue == 0 {
+            return false
+        }
+        object.run_glue(glue, 0)
+        get(kept(REPORTER)) == 0
+    }
+}
+
+/// Writes the report and, if it names anything, clears the reporter.
+fn report_glue(object: USize) {
+    if report() {
+        fail_if_denied()
+        // SAFETY: the word is of the heap.
+        unsafe {
+            put(kept(REPORTER), 0)
+        }
+    }
+}
+
 /// Registers an object with its type, where it was made and its size.
 pub(pkg) fn register(object: USize, name: StrSlice, site: StrSlice, bytes: USize, trace: USize) {
     let slot = table_slot(object)
@@ -210,6 +246,7 @@ pub(pkg) fn register(object: USize, name: StrSlice, site: StrSlice, bytes: USize
         put(word(record, SITE_LENGTH), site.len() as USize)
         put(word(record, BYTES), bytes)
         put(word(record, TRACE), trace)
+        put(kept(REPORTER), reporter())
     }
 }
 
