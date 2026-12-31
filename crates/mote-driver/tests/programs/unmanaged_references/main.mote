@@ -1,0 +1,39 @@
+import std.mem
+import std.mem.Unmanaged
+
+class Node {
+    value: Int
+}
+
+extend Node: Drop {
+    fn drop(var self) {
+        println("dropped")
+    }
+}
+
+fn hand_over(node: Node) -> Unmanaged<Node> {
+    Unmanaged.retain(node)
+}
+
+fn main() {
+    let kept: Unmanaged<Node> = {
+        let node = Node { value: 7 }
+        hand_over(node)
+    }
+    println("kept")
+    unsafe {
+        let held: Unmanaged<Node> = Unmanaged.from_raw(kept.to_raw())
+        let seen = held.peek()
+        println(seen.value)
+        println(mem.strong_count(seen))
+        held.release()
+        println(mem.strong_count(seen))
+    }
+    println("after")
+    let again = Unmanaged.retain(Node { value: 8 })
+    unsafe {
+        let node = again.take_retained()
+        println(node.value)
+    }
+    println("end")
+}

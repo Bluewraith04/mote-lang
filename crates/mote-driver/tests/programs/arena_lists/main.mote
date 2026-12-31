@@ -1,0 +1,55 @@
+import std.mem.Arena
+import std.mem.Scratch
+
+@move_only
+struct Noisy {
+    id: Int
+}
+
+extend Noisy: Drop {
+    fn drop(var self) {
+        println(self.id)
+    }
+}
+
+fn main() {
+    let arena = Arena.new()
+    var xs = arena.list<Int>()
+    for i in 0..100 {
+        xs.push(i)
+    }
+    println(xs.len())
+    println(xs[5] + xs[99])
+    xs[0] = 50
+    var total = 0
+    for x in xs {
+        total += x
+    }
+    println(total)
+    println(arena.allocated_bytes() > 800)
+    xs.sort()
+    println(xs.first() ?? -1)
+
+    var text = arena.string()
+    text.push_str("ab")
+    text.push('c')
+    println(text.len())
+    println(text.to_string())
+    let copy = text.clone()
+    let numbers = xs.clone()
+    println(numbers.len() + copy.len())
+
+    var names = arena.list<String>()
+    var name = "n"
+    name.push('1')
+    names.push(name)
+    println(names[0])
+
+    with scratch = Scratch.get() {
+        var noisy = scratch.list<Noisy>()
+        noisy.push(Noisy { id: 7 })
+        noisy.push(Noisy { id: 8 })
+        println(noisy.len())
+    }
+    println("end")
+}

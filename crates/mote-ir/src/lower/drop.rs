@@ -1,12 +1,15 @@
 //! Drops and `close` calls. A local drops where its scope is left, and a value
 //! that nothing has taken drops at the end of its statement.
 
-use mote_base::{FxHashMap, FxHashSet, intern};
+use mote_base::{FileId, FxHashMap, FxHashSet, Span, intern};
 use mote_db::Cx;
 use mote_types::body::{ExprId, ExprKind, LocalId, PatId, PatKind, TypedBody, WithBinding};
 use mote_types::borrow::Ownership;
+use mote_types::comptime::{ConstValue, source_position};
+use mote_types::config::build_config;
 use mote_types::copy::{
-    implements_drop, is_box, is_counted, is_list, is_move_only, needs_drop, observable_drop,
+    implements_drop, is_box, is_counted, is_list, is_move_only, is_weak, needs_drop,
+    observable_drop,
 };
 use mote_types::lang::Lang;
 use mote_types::sig::SigKind;
@@ -15,8 +18,8 @@ use mote_types::ty::DefId;
 use mote_types::ty::IntTy;
 use mote_types::{DefMap, Ty, TyList, adt_instance, item_signature, normalize_concrete, resolve};
 
-use super::{Lowered, Lowerer, Ref, Storage, Val, concrete, instance_name};
-use crate::ir::{BinOp, BlockId, CalleeRef, IntPred, Op, Type, ValueId};
+use super::{Diverged, Lowered, Lowerer, Ref, Storage, Val, concrete, instance_name};
+use crate::ir::{BinOp, BlockId, Callee, CalleeRef, FieldKind, IntPred, Op, Type, ValueId};
 use crate::mono::Instance;
 
 /// The fields that lead to a part of a value.
@@ -76,15 +79,33 @@ struct Counted {
 }
 
 fn counted(map: &DefMap, def: DefId) -> Option<Counted> {
-    let (module, names): (&str, &[&str]) = if is_box(map, def) {
+    let (module, names): (&str, &[&str]) = if map.is_class(def) {
+        let names = &[
+            "class_new",
+            "class_retain",
+            "class_release",
+            "class_destroy",
+        ];
+        ("mem", names)
+    } else if is_box(map, def) {
         let names = &["box_retain", "box_payload", "box_isolate", "box_destroy"];
         ("mem", names)
     } else if is_list(map, def) {
         ("list", &["list_retain", "list_destroy", "list_isolate"])
+    } else if is_weak(map, def) {
+        ("mem", &["weak_retain", "weak_release"])
     } else {
         return None;
     };
-    let prefix = if is_box(map, def) { "box" } else { "list" };
+    let prefix = if map.is_class(def) {
+        "class"
+    } else if is_weak(map, def) {
+        "weak"
+    } else if is_box(map, def) {
+        "box"
+    } else {
+        "list"
+    };
     let item = |name: &str| map.std_item(module, name);
     Some(Counted {
         retain: item(&format!("{prefix}_retain")),
@@ -93,10 +114,31 @@ fn counted(map: &DefMap, def: DefId) -> Option<Counted> {
     })
 }
 
+/// The type arguments of the functions that count the references of `ty`: a
+/// class is given whole.
+fn glue_args(map: &DefMap, def: DefId, args: TyList, ty: Ty) -> TyList {
+    if map.is_class(def) {
+        TyList::new(&[ty])
+    } else {
+        args
+    }
+}
+
 /// The function of `std` named `name` that handles the references of a
 /// `String`.
 fn string_glue(map: &DefMap, name: &str) -> Option<Instance> {
     Some((map.std_item("text", name)?, TyList::new(&[])))
+}
+
+/// The `drop` method that the program declares for `ty`.
+fn own_drop(cx: &Cx<'_>, map: &DefMap, ty: Ty) -> Option<Instance> {
+    if !implements_drop(cx, map, ty) {
+        return None;
+    }
+    let drop = map.lang_item(Lang::Drop)?;
+    let (block, args) = resolve(cx, &Predicate::new(drop, &[ty]))?;
+    let method = implementation(map, block, intern("drop"))?;
+    Some((method, TyList::new(&args)))
 }
 
 /// The `drop` method that `ty` has of its own.
@@ -107,15 +149,9 @@ fn drop_method(cx: &Cx<'_>, map: &DefMap, ty: Ty) -> Option<Instance> {
     if let Ty::Adt(def, args) = ty
         && let Some(glue) = counted(map, def)
     {
-        return Some((glue.release?, args));
+        return Some((glue.release?, glue_args(map, def, args, ty)));
     }
-    if !implements_drop(cx, map, ty) {
-        return None;
-    }
-    let drop = map.lang_item(Lang::Drop)?;
-    let (block, args) = resolve(cx, &Predicate::new(drop, &[ty]))?;
-    let method = implementation(map, block, intern("drop"))?;
-    Some((method, TyList::new(&args)))
+    own_drop(cx, map, ty)
 }
 
 /// The types of the values that a value of `ty` holds.
@@ -153,7 +189,11 @@ pub(crate) fn drop_methods(
     {
         // The compiler also calls these where a value is copied, read or
         // written.
-        found.extend(glue.others.into_iter().map(|function| (function, args)));
+        let given = glue_args(map, def, args, ty);
+        found.extend(glue.others.into_iter().map(|function| (function, given)));
+        if map.is_class(def) {
+            found.extend(own_drop(cx, map, ty));
+        }
     }
     for inner in held(cx, map, ty) {
         mote_base::stack_guard(|| drop_methods(cx, map, inner, seen, found));
@@ -607,21 +647,102 @@ impl Lowerer<'_, '_> {
         self.retaining = was;
     }
 
+    /// Whether class objects and arenas are registered.
+    pub(super) fn tracks_leaks(&self) -> bool {
+        self.refs.is_none() && build_config(self.cx).tracks_leaks()
+    }
+
+    /// Calls a function of `std`, giving its result when it has one.
+    pub(super) fn call_runtime(
+        &mut self,
+        module: &str,
+        name: &str,
+        types: &[Ty],
+        args: Vec<ValueId>,
+    ) -> Option<ValueId> {
+        let Some(function) = self.map.std_item(module, name) else {
+            mote_base::ice!("`std.{module}` has no `{name}`");
+        };
+        let signature = item_signature(self.cx, function);
+        let SigKind::Fn(sig) = &signature.kind else {
+            mote_base::ice!("`{name}` is not a function");
+        };
+        let types = TyList::new(types);
+        let sig = concrete(self.cx, sig.substitute(types.as_slice()));
+        let ret = self.value_type(sig.ret);
+        let ir_sig = self.ir_signature(&sig);
+        let map = self.map.clone();
+        let name = instance_name(self.cx, &map, function, types);
+        self.refer(name.clone(), Ref::Function((function, types)));
+        let callee = Callee::Direct(CalleeRef {
+            name,
+            sig: ir_sig,
+            suspends: false,
+        });
+        let op = Op::Call { callee, args };
+        match ret {
+            Some(ret) => Some(self.b.emit1(op, ret, None)),
+            None => {
+                self.b.emit(op, &[], None);
+                None
+            }
+        }
+    }
+
+    /// States the references of the value of type `ty` at `address`.
+    pub(super) fn trace_at(&mut self, address: Option<ValueId>, ty: Ty) {
+        let was = std::mem::replace(&mut self.tracing, true);
+        self.drop_walk(address, ty, None, &mut Vec::new(), &[]);
+        self.tracing = was;
+    }
+
+    /// What a trace does at a counted value: names the object of a class, or
+    /// goes into a buffer.
+    fn call_trace(&mut self, address: Option<ValueId>, ty: Ty) {
+        let (Some(address), Ty::Adt(def, args)) = (address, ty) else {
+            return;
+        };
+        let held = args.as_slice().first().copied();
+        let (module, name, types) = if self.map.is_class(def) {
+            ("rt.leaks", "edge", None)
+        } else if is_box(&self.map, def) {
+            ("mem", "box_trace", held)
+        } else if is_list(&self.map, def) {
+            ("list", "list_trace", held)
+        } else {
+            return;
+        };
+        let Some(object) = self.load_from(address, Ty::Int(IntTy::USize)) else {
+            return;
+        };
+        let types: Vec<Ty> = types.into_iter().collect();
+        self.call_runtime(module, name, &types, vec![object]);
+    }
+
     fn call_drop(&mut self, address: Option<ValueId>, ty: Ty) {
+        if self.tracing {
+            self.call_trace(address, ty);
+            return;
+        }
         let found = if self.retaining {
             // A copy of a counted value adds the reference that its drop
             // releases.
             match ty {
                 Ty::String => string_glue(&self.map, "string_retain"),
-                Ty::Adt(def, args) => counted(&self.map, def).and_then(|g| Some((g.retain?, args))),
+                Ty::Adt(def, args) => counted(&self.map, def)
+                    .and_then(|g| Some((g.retain?, glue_args(&self.map, def, args, ty)))),
                 _ => None,
             }
         } else {
             drop_method(self.cx, &self.map, ty)
         };
-        let Some((method, args)) = found else {
-            return;
-        };
+        if let Some(method) = found {
+            self.call_glue(address, method);
+        }
+    }
+
+    /// Calls a method that takes the value at `address` by `var`.
+    fn call_glue(&mut self, address: Option<ValueId>, (method, args): Instance) {
         let signature = item_signature(self.cx, method);
         let SigKind::Fn(sig) = &signature.kind else {
             return;
@@ -661,6 +782,10 @@ impl Lowerer<'_, '_> {
     ) {
         if let Some((element, length)) = self.types.array(ty) {
             self.drop_elements(address, element, length);
+            return;
+        }
+        // The fields of a class drop with the object, not with a reference.
+        if matches!(ty, Ty::Adt(def, _) if self.map.is_class(def)) {
             return;
         }
         let Ty::Adt(def, args) = ty else {
@@ -716,6 +841,194 @@ impl Lowerer<'_, '_> {
         self.b.br(done, &[]);
         self.b.seal(done);
         self.b.switch_to(done);
+    }
+
+    /// A new object of the class with the values of its fields, as a reference.
+    pub(super) fn class_make(&mut self, class: Ty, values: &[Val]) -> Val {
+        let Some(function) = self.map.std_item("mem", "class_new") else {
+            mote_base::ice!("`std.mem` has no `class_new`");
+        };
+        let signature = item_signature(self.cx, function);
+        let SigKind::Fn(sig) = &signature.kind else {
+            mote_base::ice!("`class_new` is not a function");
+        };
+        let args = TyList::new(&[class]);
+        let sig = concrete(self.cx, sig.substitute(args.as_slice()));
+        let ir_sig = self.ir_signature(&sig);
+        let map = self.map.clone();
+        let name = instance_name(self.cx, &map, function, args);
+        self.refer(name.clone(), Ref::Function((function, args)));
+        let callee = Callee::Direct(CalleeRef {
+            name,
+            sig: ir_sig,
+            suspends: false,
+        });
+        let op = Op::Call {
+            callee,
+            args: Vec::new(),
+        };
+        let address = self.address_type();
+        let object = self.b.emit1(op, address, None);
+        let slot = self.new_slot(Ty::Int(IntTy::USize));
+        self.store_to(slot, Ty::Int(IntTy::USize), object);
+        let reference = self.load_from(slot, class)?;
+        let Ty::Adt(def, type_args) = class else {
+            mote_base::ice!("{class:?} is not a class");
+        };
+        let sig = adt_instance(self.cx, (def, type_args))?;
+        let fields = sig.variants.iter().flat_map(|v| &v.fields);
+        let fields: Vec<Ty> = fields.map(|f| normalize_concrete(self.cx, f.ty)).collect();
+        for (field, (&value, inner)) in values.iter().zip(fields).enumerate() {
+            if let Some(value) = value
+                && let Some(at) = self.class_field(class, reference, field as u32)
+            {
+                self.store_at(at, inner, value, true);
+            }
+        }
+        Some(reference)
+    }
+
+    /// The body of `class_drop`: the `drop` of the program, then the fields.
+    pub(super) fn class_drop(&mut self, class: Ty, object: ValueId) {
+        let slot = self.new_slot(Ty::Int(IntTy::USize));
+        self.store_to(slot, Ty::Int(IntTy::USize), object);
+        if let Some(method) = own_drop(self.cx, &self.map, class) {
+            self.call_glue(Some(slot), method);
+        }
+        let Ty::Adt(def, args) = class else {
+            mote_base::ice!("the drop of {class:?} is not that of a class");
+        };
+        let Some(sig) = adt_instance(self.cx, (def, args)) else {
+            return;
+        };
+        // The class value in the slot is the address of the object.
+        let Some(reference) = self.load_from(slot, class) else {
+            mote_base::ice!("a class value without bytes");
+        };
+        let fields = sig.variants.iter().flat_map(|v| &v.fields);
+        let fields: Vec<Ty> = fields.map(|f| normalize_concrete(self.cx, f.ty)).collect();
+        for (field, inner) in fields.into_iter().enumerate() {
+            let Some(at) = self.class_field(class, reference, field as u32) else {
+                continue;
+            };
+            self.drop_at(Some(at), inner, None, &[]);
+        }
+    }
+
+    /// A `USize` as an address.
+    pub(super) fn pointer_of(&mut self, number: ValueId) -> ValueId {
+        let width = Ty::Int(IntTy::USize);
+        let slot = self.new_slot(width);
+        self.store_to(slot, width, number);
+        let load = Op::Load {
+            ptr: slot,
+            align: 1,
+        };
+        self.b.emit1(load, Type::Ptr, None)
+    }
+
+    /// Registers the object `made` of a class, with where it was made.
+    pub(super) fn note_object(&mut self, class: Ty, made: Val, span: Span) -> Result<(), Diverged> {
+        let Some(reference) = made else {
+            return Ok(());
+        };
+        let width = Ty::Int(IntTy::USize);
+        let slot = self.new_slot(width);
+        self.store_to(slot, class, reference);
+        let Some(object) = self.load_from(slot, width) else {
+            return Ok(());
+        };
+        let at = self.offset + span.lo();
+        let position = source_position(self.cx, FileId::from_u32(self.file), at);
+        let site = format!("{}:{}:{}", position.file, position.line, position.column);
+        let site = ConstValue::Str(site.into());
+        let site = self.materialize(&site, Ty::StrSlice, span)?;
+        let name = match class {
+            Ty::Adt(def, _) => self.map.def(def).map_or("", |d| d.name.as_str()),
+            _ => "",
+        };
+        let name = ConstValue::Str(name.into());
+        let name = self.materialize(&name, Ty::StrSlice, span)?;
+        let mut args = vec![object];
+        args.extend(name);
+        args.extend(site);
+        self.call_runtime("mem", "note_object", &[class], args);
+        Ok(())
+    }
+
+    /// The body of `class_trace`: the references of each field of the object,
+    /// after the name of the field.
+    pub(super) fn class_trace(&mut self, class: Ty, object: ValueId) {
+        let Ty::Adt(def, args) = class else {
+            mote_base::ice!("the trace of {class:?} is not that of a class");
+        };
+        let Some(sig) = adt_instance(self.cx, (def, args)) else {
+            return;
+        };
+        let slot = self.new_slot(Ty::Int(IntTy::USize));
+        self.store_to(slot, Ty::Int(IntTy::USize), object);
+        let Some(reference) = self.load_from(slot, class) else {
+            mote_base::ice!("a class value without bytes");
+        };
+        let owner = self
+            .map
+            .def(def)
+            .map_or("", |d| d.name.as_str())
+            .to_string();
+        let fields = sig.variants.iter().flat_map(|v| &v.fields);
+        let fields: Vec<(String, Ty)> = fields
+            .map(|f| {
+                let label = format!("{owner}.{}", f.name.as_str());
+                (label, normalize_concrete(self.cx, f.ty))
+            })
+            .collect();
+        let at = self.body.typed.expr(self.body.typed.root).span;
+        for (field, (label, inner)) in fields.into_iter().enumerate() {
+            if !needs_drop(self.cx, &self.map, inner) {
+                continue;
+            }
+            let Some(address) = self.class_field(class, reference, field as u32) else {
+                continue;
+            };
+            let label = ConstValue::Str(label.into());
+            let Ok(label) = self.materialize(&label, Ty::StrSlice, at) else {
+                return;
+            };
+            self.call_runtime("rt.leaks", "label", &[], label.into_iter().collect());
+            self.trace_at(Some(address), inner);
+        }
+    }
+
+    /// The address of a field of the object that `reference` names; `None` for
+    /// one that takes no bytes.
+    pub(super) fn class_field(
+        &mut self,
+        class: Ty,
+        reference: ValueId,
+        field: u32,
+    ) -> Option<ValueId> {
+        let (agg, start) = self.types.payload(&mut self.b.f, class);
+        let agg = agg?;
+        if self.b.f.agg(agg).variants[0].fields[field as usize].kind == FieldKind::Zst {
+            return None;
+        }
+        let offset = self.pointer_offset(start);
+        let fields = self.b.emit1(
+            Op::PtrAdd {
+                ptr: reference,
+                offset,
+                inbounds: true,
+            },
+            Type::Ptr,
+            None,
+        );
+        let op = Op::FieldAddr {
+            agg,
+            ptr: fields,
+            variant: 0,
+            field,
+        };
+        Some(self.b.emit1(op, Type::Ptr, None))
     }
 
     /// The elements drop in index order.

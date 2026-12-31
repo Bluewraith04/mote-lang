@@ -1,0 +1,49 @@
+@move_only
+@derive(Eq, Hash, Debug)
+struct Id {
+    n: Int
+}
+
+fn main() {
+    var m: Map<Id, Id> = Map.new()
+    let _ = m.insert(Id { n: 1 }, Id { n: 10 })
+    let _ = m.insert(Id { n: 2 }, Id { n: 20 })
+    println(m.contains_key(Id { n: 1 }))
+    println(m.len())
+    match m.remove(Id { n: 1 }) {
+        Some(v) => println(v.n),
+        null => println(-1),
+    }
+
+    var s: Set<Id> = Set.new()
+    println(s.insert(Id { n: 5 }))
+    println(s.insert(Id { n: 5 }))
+    println(s.contains(Id { n: 5 }))
+    var drained = s.drain()
+    while let Some(x) = drained.next() {
+        println(x.n)
+    }
+    println(s.len())
+
+    var values: Map<Int, Id> = Map.new()
+    let _ = values.insert(1, Id { n: 100 })
+    let _ = values.insert(2, Id { n: 200 })
+    for v in values.values_mut() {
+        v.n = v.n + 1
+    }
+    for (k, v) in values.iter_mut() {
+        v.n = v.n + k
+    }
+    var total = 0
+    var entries = values.drain()
+    while let Some((k, v)) = entries.next() {
+        total += k * 1000 + v.n
+    }
+    println(total)
+    println(values.len())
+
+    var rest = m.drain()
+    while let Some((k, v)) = rest.next() {
+        println(k.n + v.n)
+    }
+}

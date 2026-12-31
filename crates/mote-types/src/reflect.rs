@@ -174,6 +174,17 @@ impl Reflect<'_, '_> {
                 variants: Vec::new(),
             });
         }
+        if let Some(c) = ast::ClassItem::cast(node.clone()) {
+            return Some(Written {
+                meta: meta_of(&c),
+                doc: doc_of(&c),
+                fields: c.fields().map_or_else(Vec::new, |list| {
+                    let kept = list.fields().filter(|f| exists(f.syntax()));
+                    kept.map(|f| Noted::of(&f)).collect()
+                }),
+                variants: Vec::new(),
+            });
+        }
         let e = ast::EnumItem::cast(node)?;
         let listed = e.variants().into_iter().flat_map(|l| l.variants());
         let variants = listed

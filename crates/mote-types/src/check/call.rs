@@ -335,7 +335,12 @@ impl Checker<'_, '_> {
                 self.poison(span)
             }
             Resolved::Value => {
-                let receiver = self.expr(&receiver, None);
+                let mut receiver = self.place_expr(&receiver);
+                // A weak reference has methods of its own; the others are
+                // those of its object.
+                if !super::weak::WEAK_METHODS.contains(&name.as_str()) {
+                    receiver = self.weak_read(receiver, None);
+                }
                 let target = Target {
                     name,
                     at: name_span,
@@ -401,7 +406,7 @@ impl Checker<'_, '_> {
         {
             return len;
         }
-        let (receiver, ty) = self.dereferenced(receiver, ty);
+        let (receiver, ty) = self.arena_value(receiver, ty, Some(name));
         // The elements of an array or a list are changed through a slice of it.
         let (receiver, ty) = match self.elements_of(ty) {
             Some(Seq::Array(element, _) | Seq::List(element)) if name.as_str() == "iter_mut" => {
@@ -462,8 +467,24 @@ impl Checker<'_, '_> {
                 "take a `MutSlice`",
             );
         }
+        // A class value is a reference, and what it refers to may change.
+        let reference = self.is_class_ty(ty);
+        if convention == Convention::Var
+            && !reference
+            && let Place::Fixed(field) = self.place(receiver)
+        {
+            let at = self.body.expr(receiver).span;
+            self.report(
+                Code::E2033,
+                at,
+                format!("`{name}` changes its receiver, the field `{field}`"),
+                "A class field changes after construction only when it is `var`.",
+                "declare the field with `var`",
+            );
+        }
         // A temporary may change: it is a place of its own.
         if convention == Convention::Var
+            && !reference
             && let Place::Immutable(local) = self.place(receiver)
             && !self.bound_by_with(receiver)
         {

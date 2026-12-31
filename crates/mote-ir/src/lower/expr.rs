@@ -64,7 +64,7 @@ impl Lowerer<'_, '_> {
                 ..
             } => self.construct(expr.ty, *variant, fields, *base, span),
             ExprKind::Field { base, field } => {
-                if self.is_place(*base) {
+                if self.is_place(*base) || self.is_class(typed.typed.expr(*base).ty) {
                     let place = self.lower_place(id)?;
                     Ok(self.read_place(&place))
                 } else {
@@ -149,7 +149,12 @@ impl Lowerer<'_, '_> {
                 scrutinee,
                 in_place,
                 arms,
-            } => self.match_expr(id, *scrutinee, *in_place, arms),
+            } => {
+                if *in_place {
+                    self.binds_shared(*scrutinee);
+                }
+                self.match_expr(id, *scrutinee, *in_place, arms)
+            }
             ExprKind::Loop { id: loop_id, body } => self.loop_expr(id, *loop_id, *body),
             ExprKind::While {
                 id: loop_id,
@@ -396,7 +401,7 @@ impl Lowerer<'_, '_> {
                     // The rest of the base drops with its statement.
                     self.skip_part(base, vec![index as u32]);
                     let field_ty = sig.variants[variant as usize].fields[index].ty;
-                    *slot = Some(self.field_of(base_value, 0, index as u32, field_ty));
+                    *slot = Some(self.part_of(ty, base_value, 0, index as u32, field_ty));
                 }
             }
         }
@@ -410,6 +415,14 @@ impl Lowerer<'_, '_> {
                 let key = (adt, (args, index as u32));
                 *slot = Some(self.field_default(key, field_ty, span)?);
             }
+        }
+        if self.is_class(ty) {
+            let values: Vec<Val> = values.into_iter().map(Option::flatten).collect();
+            let made = self.class_make(ty, &values);
+            if self.tracks_leaks() {
+                self.note_object(ty, made, span)?;
+            }
+            return Ok(made);
         }
         let Some(agg) = self.types.agg(&mut self.b.f, ty) else {
             return Ok(None);
@@ -596,6 +609,7 @@ impl Lowerer<'_, '_> {
         match self.body.typed.expr(id).kind {
             ExprKind::Local(_) | ExprKind::Deref(_) => true,
             ExprKind::Index { base, .. } if self.is_slice(self.ty_of(base)) => true,
+            ExprKind::Field { base, .. } if self.is_class(self.ty_of(base)) => true,
             ExprKind::Field { base, .. } | ExprKind::Index { base, .. } => self.is_place(base),
             _ => false,
         }
@@ -632,6 +646,15 @@ impl Lowerer<'_, '_> {
             }),
             ExprKind::Field { base, field } => {
                 let base_ty = self.ty_of(*base);
+                if self.is_class(base_ty) {
+                    let Some(object) = self.lower_expr(*base)? else {
+                        mote_base::ice!("a class value without bytes");
+                    };
+                    return Ok(match self.class_field(base_ty, object, *field) {
+                        Some(addr) => Place::Mem { addr, ty: expr.ty },
+                        None => Place::Zst,
+                    });
+                }
                 match self.lower_place(*base)? {
                     Place::Zst => Ok(Place::Zst),
                     Place::Var { local, mut path } => {

@@ -1,5 +1,11 @@
 //! Moving values in and out of places, pointers and raw memory.
 
+pub import pkg.arena.Arena
+pub import pkg.arena.ArenaList
+pub import pkg.arena.ArenaRef
+pub import pkg.arena.ArenaString
+pub import pkg.arena.FixedArena
+pub import pkg.arena.Scratch
 import pkg.clone.Clone
 import pkg.cmp.Eq
 import pkg.cmp.Ord
@@ -32,6 +38,7 @@ import pkg.rt.alloc.interpreted
 import pkg.rt.alloc.last_zeroed
 import pkg.rt.alloc.obtain
 import pkg.rt.alloc.within
+import pkg.rt.leaks
 import pkg.rt.object
 import pkg.rt.sys.map
 import pkg.rt.sys.unmap
@@ -106,7 +113,7 @@ unsafe fn load_unaligned<T: ?Copyable>(at: UnsafeRawPointer) -> T {
 }
 
 /// Writes `value` at an aligned address, dropping nothing.
-unsafe fn store<T: ?Copyable>(at: UnsafeMutableRawPointer, move value: T) {
+pub(pkg) unsafe fn store<T: ?Copyable>(at: UnsafeMutableRawPointer, move value: T) {
     // The compiler writes this body.
     sys.contract_violated()
 }
@@ -161,19 +168,21 @@ pub(pkg) fn slice_data<T: ?Copyable>(items: Slice<T>) -> UnsafePointer<T> {
 }
 
 /// The address of the first byte of a string.
-fn text_data(text: StrSlice) -> UnsafePointer<UInt8> {
+pub(pkg) fn text_data(text: StrSlice) -> UnsafePointer<UInt8> {
     // The compiler writes this body.
     sys.contract_violated()
 }
 
 /// The `len` elements at `data` as a slice.
-unsafe fn slice_at<T: ?Copyable>(data: UnsafePointer<T>, len: Int) -> Slice<T> {
+pub(pkg) unsafe fn slice_at<T: ?Copyable>(data: UnsafePointer<T>, len: Int) -> Slice<T> {
     // The compiler writes this body.
     sys.contract_violated()
 }
 
 /// The `len` elements at `data` as a slice that writes.
-unsafe fn mut_slice_at<T: ?Copyable>(data: UnsafeMutablePointer<T>, len: Int) -> MutSlice<T> {
+pub(pkg) unsafe fn mut_slice_at<T: ?Copyable>(data: UnsafeMutablePointer<T>, len: Int) -> MutSlice<
+    T,
+> {
     // The compiler writes this body.
     sys.contract_violated()
 }
@@ -535,6 +544,20 @@ fn destroy_of<T: ?Copyable>() -> USize {
     sys.contract_violated()
 }
 
+/// Drops the value at `at`, which nothing reads afterwards.
+fn drop_value<T: ?Copyable>(at: USize) {
+    // SAFETY: the caller states a value that is owned here.
+    unsafe {
+        drop(load<T>(at as UnsafeRawPointer))
+    }
+}
+
+/// The address of `drop_value` for a `T`.
+pub(pkg) fn drop_value_of<T: ?Copyable>() -> USize {
+    // The compiler writes this body.
+    sys.contract_violated()
+}
+
 /// Whether dropping a `T` runs code of the program.
 pub(pkg) fn observable<T: ?Copyable>() -> Bool {
     // The compiler writes this body.
@@ -644,6 +667,332 @@ extend<T: ?Copyable> Box<T> {
         // SAFETY: the reference is kept for ever.
         unsafe {
             box_value<T>(transmute<Box<T>, UnsafeMutableRawPointer>(self))
+        }
+    }
+}
+
+/// Where the fields of a class object are, after its header.
+fn payload_start<C: ?Copyable>() -> USize {
+    let align = payload_alignment<C>()
+    if align > MIN_ALIGN {
+        align
+    } else {
+        MIN_ALIGN
+    }
+}
+
+/// The size of the fields of a `C` in bytes.
+fn payload_size<C: ?Copyable>() -> USize {
+    // The compiler writes this body.
+    sys.contract_violated()
+}
+
+/// The alignment of the fields of a `C` in bytes.
+fn payload_alignment<C: ?Copyable>() -> USize {
+    // The compiler writes this body.
+    sys.contract_violated()
+}
+
+/// A new object for a `C` with one reference; its fields are not written.
+pub(pkg) unsafe fn class_new<C: ?Copyable>() -> USize {
+    let start = payload_start<C>()
+    // SAFETY: the block has room for the header.
+    unsafe {
+        let block = obtain(start + payload_size<C>(), start)
+        if block == 0 {
+            out_of_memory()
+        }
+        object.init(block)
+        object.hold_first_weak(block)
+        block
+    }
+}
+
+/// The object that the reference `c` names.
+fn class_object<C: ?Copyable>(var c: C) -> USize {
+    let at = place<C>(var c)
+    // SAFETY: a class value is one address.
+    unsafe {
+        load<USize>(at as UnsafeRawPointer)
+    }
+}
+
+/// Adds a reference to the object of `c`.
+pub(pkg) fn class_retain<C: ?Copyable>(var c: C) {
+    // SAFETY: a class value refers to a live object.
+    unsafe {
+        object.retain(class_object<C>(var c))
+    }
+}
+
+/// Drops the reference of `c`, and the object with the last one.
+pub(pkg) fn class_release<C: ?Copyable>(var c: C) {
+    let at = class_object<C>(var c)
+    // SAFETY: a class value refers to a live object.
+    unsafe {
+        if object.release(at) {
+            object.dispose(at, class_destroy_of<C>(), observable<C>())
+        }
+    }
+}
+
+/// Runs the `drop` of the object and drops its fields.
+fn class_drop<C: ?Copyable>(at: USize) {
+    // The compiler writes this body.
+    sys.contract_violated()
+}
+
+/// Drops the object and gives its memory back once no weak reference names it.
+fn class_destroy<C: ?Copyable>(at: USize) {
+    // SAFETY: the last reference is gone, so the fields are owned here.
+    unsafe {
+        object.begin_drop(at)
+        class_drop<C>(at)
+        object.end_drop(at)
+        if object.release_weak(at) {
+            class_free<C>(at)
+        }
+    }
+}
+
+/// Gives back the memory of a dead object.
+unsafe fn class_free<C: ?Copyable>(at: USize) {
+    // SAFETY: the caller states the block of an object of `C`.
+    unsafe {
+        hand_back(at, payload_start<C>() + payload_size<C>(), payload_start<C>())
+    }
+}
+
+/// Registers a new object; the compiler calls it where one is made.
+fn note_object<C: ?Copyable>(object: USize, name: StrSlice, site: StrSlice) {
+    let bytes = payload_start<C>() + payload_size<C>()
+    leaks.register(object, name, site, bytes, trace_of<C>())
+}
+
+/// The address of `class_trace` for a `C`.
+fn trace_of<C: ?Copyable>() -> USize {
+    // The compiler writes this body.
+    sys.contract_violated()
+}
+
+/// States the references the object of a `C` holds.
+fn class_trace<C: ?Copyable>(at: USize) {
+    // The compiler writes this body.
+    sys.contract_violated()
+}
+
+/// States the references the `T` at `at` holds.
+pub(pkg) fn trace_value<T: ?Copyable>(at: USize) {
+    // The compiler writes this body.
+    sys.contract_violated()
+}
+
+/// States the references the value in a box holds.
+pub(pkg) fn box_trace<T: ?Copyable>(object: USize) {
+    // SAFETY: a traced box is alive.
+    unsafe {
+        trace_value<T>(box_value<T>(object as UnsafeMutableRawPointer).address())
+    }
+}
+
+/// The address of `class_destroy` for a `C`.
+fn class_destroy_of<C: ?Copyable>() -> USize {
+    // The compiler writes this body.
+    sys.contract_violated()
+}
+
+/// A reference to an object that does not keep it alive. `null` names none.
+pub struct Weak<T: ?Copyable> {
+    object: USize
+}
+
+extend<T> Weak<T> {
+    /// A weak reference to the object of `target`.
+    pub fn new(target: T) -> Weak<T> {
+        weak_of<T>(target)
+    }
+
+    /// The object, or `null` when there is none.
+    pub fn upgrade(self) -> T? {
+        weak_get<T>(self)
+    }
+
+    /// Whether there is an object and it is alive.
+    pub fn is_alive(self) -> Bool {
+        // SAFETY: a weak reference keeps the header of its object.
+        unsafe {
+            self.object != 0 && object.alive(self.object)
+        }
+    }
+}
+
+/// A weak reference to the object of `target`.
+pub(pkg) fn weak_of<C>(target: C) -> Weak<C> {
+    var held = target
+    let at = class_object<C>(var held)
+    // SAFETY: a class value refers to a live object.
+    unsafe {
+        object.retain_weak(at)
+    }
+    Weak<C> { object: at }
+}
+
+/// A weak reference to the object of `target`, or to none.
+pub(pkg) fn weak_from<C>(target: C?) -> Weak<C> {
+    if let Some(found) = target {
+        weak_of<C>(found)
+    } else {
+        weak_empty<C>()
+    }
+}
+
+/// A weak reference to no object.
+pub(pkg) fn weak_empty<C>() -> Weak<C> {
+    Weak<C> { object: 0 }
+}
+
+/// The object of `weak`, or `null` when there is none.
+pub(pkg) fn weak_get<C>(weak: Weak<C>) -> C? {
+    var at = weak.object
+    // SAFETY: a weak reference keeps the header, and `upgrade` counts the
+    // reference that is loaded.
+    unsafe {
+        if at == 0 || !object.upgrade(at) {
+            return null
+        }
+        load<C>(place<USize>(var at) as UnsafeRawPointer)
+    }
+}
+
+/// Adds a weak reference for a copy of `weak`.
+pub(pkg) fn weak_retain<C: ?Copyable>(var weak: Weak<C>) {
+    // SAFETY: a weak reference keeps the header of its object.
+    unsafe {
+        if weak.object != 0 {
+            object.retain_weak(weak.object)
+        }
+    }
+}
+
+/// Drops the weak reference `weak`, and the memory with the last one.
+pub(pkg) fn weak_release<C: ?Copyable>(var weak: Weak<C>) {
+    // SAFETY: a weak reference keeps the header of its object.
+    unsafe {
+        if weak.object != 0 && object.release_weak(weak.object) {
+            class_free<C>(weak.object)
+        }
+    }
+}
+
+/// A reference to an object held as a bare address, for code that keeps a
+/// pointer. It is not counted: `retain` adds a reference, and `release` or
+/// `take_retained` gives it up.
+pub struct Unmanaged<T> {
+    object: USize
+}
+
+extend<T> Unmanaged<T> {
+    /// Adds a reference to the object of `target`, held until `release`.
+    pub fn retain(target: T) -> Unmanaged<T> {
+        var held = target
+        let at = class_object<T>(var held)
+        // SAFETY: a class value refers to a live object.
+        unsafe {
+            object.retain(at)
+        }
+        Unmanaged<T> { object: at }
+    }
+
+    /// The reference that `to_raw` gave.
+    ///
+    /// # Safety
+    /// The pointer came from `to_raw` of an `Unmanaged<T>` whose reference is
+    /// still held.
+    pub unsafe fn from_raw(p: UnsafeMutableRawPointer) -> Unmanaged<T> {
+        Unmanaged<T> { object: p as USize }
+    }
+
+    /// The address of the object.
+    pub fn to_raw(self) -> UnsafeMutableRawPointer {
+        // SAFETY: a pointer is only made; using it is unsafe.
+        unsafe {
+            self.object as UnsafeMutableRawPointer
+        }
+    }
+
+    /// The object, with a reference of its own; the held one stays.
+    ///
+    /// # Safety
+    /// The reference is still held.
+    pub unsafe fn peek(self) -> T {
+        // SAFETY: the caller states a live object.
+        unsafe {
+            object.retain(self.object)
+            self.take_retained()
+        }
+    }
+
+    /// Gives up the held reference.
+    ///
+    /// # Safety
+    /// The reference is still held, and is not used again.
+    pub unsafe fn release(self) {
+        // SAFETY: the caller states the held reference, dropped here.
+        unsafe {
+            let _ = self.take_retained()
+        }
+    }
+
+    /// The object, which takes over the held reference.
+    ///
+    /// # Safety
+    /// The reference is still held, and is not used again.
+    pub unsafe fn take_retained(self) -> T {
+        var at = self.object
+        // SAFETY: a class value is one address, and the caller states that
+        // it owns a reference.
+        unsafe {
+            load<T>(place<USize>(var at) as UnsafeRawPointer)
+        }
+    }
+}
+
+/// The address of the object that a class or a buffer value refers to.
+fn object_address<T: ?Copyable>(value: T) -> USize {
+    // The compiler writes this body.
+    sys.contract_violated()
+}
+
+/// Whether two class or buffer values refer to one object.
+pub fn same<T: ?Copyable>(a: T, b: T) -> Bool {
+    object_address<T>(a) == object_address<T>(b)
+}
+
+/// The references to the object of `x`; 0 for one that is never freed.
+pub fn strong_count<T: ?Copyable>(x: T) -> Int {
+    let at = object_address<T>(x)
+    if at == 0 {
+        return 0
+    }
+    // SAFETY: a class or buffer value refers to a live object.
+    unsafe {
+        object.count(at) as Int
+    }
+}
+
+/// The weak references to the object of `x`.
+pub fn weak_count<T: ?Copyable>(x: T) -> Int {
+    let at = object_address<T>(x)
+    if at == 0 {
+        return 0
+    }
+    // SAFETY: a class or buffer value refers to a live object.
+    unsafe {
+        let found = object.weak_count(at) as Int
+        if found == 0 {
+            0
+        } else {
+            found - 1
         }
     }
 }

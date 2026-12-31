@@ -3,7 +3,7 @@
 use mote_codegen_cranelift::Opt;
 use mote_types::config::Profile;
 
-use crate::args::CompileFlags;
+use crate::args::{CompileFlags, Format};
 use crate::cache::Cache;
 use crate::output::Output;
 use crate::pipeline::{Analysis, Settings, analyze, check_main, ir_text};
@@ -36,6 +36,9 @@ pub(crate) fn settings<'c>(
             Opt::Size => Profile::Size,
         },
         check_unsafe: flags.check_unsafe,
+        detect_leaks: flags.detect_leaks,
+        deny_leaks: flags.deny_leaks,
+        leak_json: out.global.format == Format::Json,
         std_internals: flags.std_internals,
         levels: flags.levels.clone(),
         deny_warnings: flags.deny_warnings,

@@ -177,6 +177,22 @@ const FLAGS: &[Flag] = &[
         "check unsafe code as the debug profile does",
     ),
     flag(
+        "detect-leaks",
+        None,
+        None,
+        false,
+        Scope::Code,
+        "report leaked objects and arenas in a release build too",
+    ),
+    flag(
+        "deny-leaks",
+        None,
+        None,
+        false,
+        Scope::Code,
+        "end with the status 101 when something leaked",
+    ),
+    flag(
         "emit",
         None,
         Some("ir[=l0|l1|l2]"),
@@ -441,6 +457,9 @@ pub struct CompileFlags {
     pub opt: Option<Opt>,
     /// Whether unsafe code is checked at every level.
     pub check_unsafe: bool,
+    /// Whether leaks are found in a release profile too.
+    pub detect_leaks: bool,
+    pub deny_leaks: bool,
     /// Set by the tests of `std`; no flag does.
     pub std_internals: bool,
     pub emit_ir: Option<IrLevel>,
@@ -1024,6 +1043,8 @@ pub fn parse(args: &[String]) -> Result<Invocation, UsageError> {
         db_cache: !has("no-db-cache"),
         object_cache: !has("no-object-cache"),
         check_unsafe: has("check-unsafe"),
+        detect_leaks: has("detect-leaks"),
+        deny_leaks: has("deny-leaks"),
         std_internals: false,
         output: value_of("output")
             .and_then(|g| g.value.clone())

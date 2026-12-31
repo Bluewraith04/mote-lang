@@ -526,8 +526,11 @@ pub fn has_indirections(cx: &Cx<'_>, ty: Ty) -> bool {
                     .is_none_or(|&e| has_indirections(cx, e));
             }
             if map.std_item("list", "List") == Some(def)
+                || map.is_class(def)
+                || crate::copy::refers_to_class(&map, def).is_some()
                 || crate::copy::is_box(&map, def)
                 || crate::copy::declared_borrow(cx, def)
+                || crate::copy::owns_arena(&map, def)
             {
                 return true;
             }

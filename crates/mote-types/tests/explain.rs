@@ -30,7 +30,7 @@ fn sample(page: &str, header: &str) -> Vec<(String, String)> {
     files
 }
 
-const LOWERED: [&str; 3] = ["E3021", "E4206", "E4207"];
+const LOWERED: [&str; 4] = ["E3021", "E4015", "E4206", "E4207"];
 
 fn codes(files: &[(String, String)]) -> Vec<String> {
     let found = support::check(files);

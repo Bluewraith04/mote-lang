@@ -239,7 +239,9 @@ fn an_adapter_over_a_generic_closure_calls_it_directly() {
     );
     assert_eq!(ran.status, Some(0), "{}", ran.stderr);
     assert!(ran.stdout.contains("call @pkg.main.cl0("), "{}", ran.stdout);
-    assert!(!ran.stdout.contains("call_indirect"), "{}", ran.stdout);
+    // The program's own functions come before those of `std`.
+    let own = ran.stdout.split("func @std.").next().unwrap_or_default();
+    assert!(!own.contains("call_indirect"), "{}", ran.stdout);
 }
 
 #[test]

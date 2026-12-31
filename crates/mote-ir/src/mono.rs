@@ -8,11 +8,15 @@ use mote_db::{Cx, query};
 use mote_types::body::{Callee, ExprKind, Literal, TypedBody};
 use mote_types::callable;
 use mote_types::comptime::compile_op;
-use mote_types::copy::is_list;
+use mote_types::config::build_config;
+use mote_types::copy::{is_box, is_list};
 use mote_types::entry::{MainForm, leak_report, main_form, main_function};
 use mote_types::sig::declaration_site;
 use mote_types::ty::DefKind;
-use mote_types::{DefId, DefMap, Ty, TyList, def_map, generics_of, instance_body, type_name};
+use mote_types::{
+    DefId, DefMap, Ty, TyList, adt_instance, def_map, generics_of, instance_body,
+    normalize_concrete, type_name,
+};
 
 use crate::lower::instance_name;
 
@@ -138,8 +142,169 @@ query! {
                 Some(((def, TyList::new(&[])), e.span))
             })
         });
-        let calls = calls.chain(drops).chain(faults);
+        // The compiler writes `drop_value_of`, which names `drop_value`.
+        let glue = map
+            .std_item("mem", "drop_value_of")
+            .filter(|&of| of == key.0)
+            .and_then(|_| map.std_item("mem", "drop_value"))
+            .map(|def| ((def, key.1), at));
+        let traced = if build_config(cx).tracks_leaks() {
+            tracing_callees(cx, &map, key, &body.typed, at)
+        } else {
+            Vec::new()
+        };
+        let calls = calls.chain(drops).chain(faults).chain(glue).chain(traced);
         Arc::new(Callees(calls.filter(|&(callee, _)| seen.insert(callee)).collect()))
+    }
+}
+
+/// What the code the compiler writes to register and trace objects calls.
+fn tracing_callees(
+    cx: &Cx<'_>,
+    map: &DefMap,
+    key: Instance,
+    body: &TypedBody,
+    at: Span,
+) -> Vec<(Instance, Span)> {
+    let none = TyList::EMPTY;
+    let one = |ty| TyList::new(&[ty]);
+    let of = |module, name, args| map.std_item(module, name).map(|def| ((def, args), at));
+    let is = |name| map.std_item("mem", name) == Some(key.0);
+    let mut out = Vec::new();
+    for expr in &body.exprs {
+        let class = matches!(expr.ty, Ty::Adt(def, _) if map.is_class(def));
+        if class && matches!(expr.kind, ExprKind::Construct { .. }) {
+            out.extend(of("mem", "note_object", one(expr.ty)));
+        }
+    }
+    if is("class_drop") {
+        out.extend(of("rt.leaks", "forget", none));
+    }
+    if map.std_item("rt.leaks", "reporter") == Some(key.0) {
+        out.extend(of("rt.leaks", "report_glue", none));
+    }
+    if is("trace_of") {
+        out.extend(of("mem", "class_trace", key.1));
+    }
+    let traced = key.1.as_slice().first().copied();
+    let mut held = Vec::new();
+    if let Some(ty) = traced {
+        if is("class_trace") {
+            out.extend(of("rt.leaks", "label", none));
+            if let Ty::Adt(def, args) = ty
+                && let Some(sig) = adt_instance(cx, (def, args))
+            {
+                let fields = sig.variants.iter().flat_map(|v| &v.fields);
+                held.extend(fields.map(|f| normalize_concrete(cx, f.ty)));
+            }
+        } else if is("trace_value") {
+            held.push(ty);
+        }
+    }
+    let mut seen = FxHashSet::default();
+    while let Some(ty) = held.pop() {
+        if !seen.insert(ty) {
+            continue;
+        }
+        let Ty::Adt(def, args) = ty else {
+            continue;
+        };
+        let element = args.as_slice().first().copied();
+        if map.is_class(def) {
+            out.extend(of("rt.leaks", "edge", none));
+        } else if is_box(map, def) {
+            out.extend(element.and_then(|e| of("mem", "box_trace", one(e))));
+        } else if is_list(map, def) {
+            out.extend(element.and_then(|e| of("list", "list_trace", one(e))));
+        } else {
+            // The elements of an array and the fields of a value.
+            held.extend(map.array_def().filter(|&d| d == def).and(element));
+            if let Some(sig) = adt_instance(cx, (def, args)) {
+                let fields = sig.variants.iter().flat_map(|v| &v.fields);
+                held.extend(fields.map(|f| normalize_concrete(cx, f.ty)));
+            }
+        }
+    }
+    out
+}
+
+query! {
+    /// Whether an instance reaches no code that the program can put in: no
+    /// call of a function value, and no `drop` of its own.
+    pub struct ClosedInstance as fn closed_instance(cx, key: (DefId, TyList)) -> bool {
+        let map = def_map(cx, ());
+        let mut seen: FxHashSet<Instance> = [key].into_iter().collect();
+        let mut waiting = vec![key];
+        while let Some(at) = waiting.pop() {
+            cx.check_cancelled();
+            if opens(cx, &map, at) {
+                return false;
+            }
+            for &(callee, _) in &instance_callees(cx, at).0 {
+                if seen.insert(callee) {
+                    waiting.push(callee);
+                }
+            }
+            // What is too large to search is not taken to be closed.
+            if seen.len() > MAX_SEARCH {
+                return false;
+            }
+        }
+        true
+    }
+}
+
+/// Whether the body of an instance itself runs code that was put in.
+fn opens(cx: &Cx<'_>, map: &DefMap, instance: Instance) -> bool {
+    let Some(data) = map.def(instance.0) else {
+        return false;
+    };
+    let own = !map.is_std(data.module);
+    if own && data.name.as_str() == "drop" {
+        return true;
+    }
+    // The walks of the runtime call what the compiler wrote.
+    let runtime = [("rt.object", "dispose"), ("rt.alloc", "obtain")]
+        .iter()
+        .filter_map(|&(module, name)| map.def(map.std_item(module, name)?))
+        .any(|known| known.module == data.module);
+    if runtime {
+        return false;
+    }
+    let typed = &instance_body(cx, instance).typed;
+    if !typed
+        .exprs
+        .iter()
+        .any(|e| matches!(e.kind, ExprKind::CallValue { .. }))
+    {
+        return false;
+    }
+    // `std` calls what it made itself unless the program handed it a function.
+    own || typed
+        .params
+        .iter()
+        .map(|&p| typed.local(p).ty)
+        .chain(instance.1.as_slice().iter().copied())
+        .any(|ty| hands_over(map, ty))
+}
+
+/// Whether a value of `ty` can be a function of the program.
+fn hands_over(map: &DefMap, ty: Ty) -> bool {
+    match ty {
+        Ty::Fn(..) => true,
+        Ty::Closure(def, args) => {
+            map.def(def).is_some_and(|d| !map.is_std(d.module))
+                // Its signature is one of its arguments.
+                || args
+                    .as_slice()
+                    .iter()
+                    .any(|&a| !matches!(a, Ty::Fn(..)) && hands_over(map, a))
+        }
+        Ty::Adt(_, args) => args
+            .as_slice()
+            .iter()
+            .any(|&a| mote_base::stack_guard(|| hands_over(map, a))),
+        _ => false,
     }
 }
 

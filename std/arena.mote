@@ -1,0 +1,704 @@
+//! Arenas: many values allocated one after another and given back together.
+//!
+//! An arena keeps its chunks, its cursor and the values it has to drop in a
+//! block of the heap, so that it allocates through a read of itself. A chunk
+//! begins with the chunk before it and its size.
+
+import pkg.clone.Clone
+import pkg.fmt.Debug
+import pkg.fmt.Display
+import pkg.fmt.FmtError
+import pkg.fmt.Formatter
+import pkg.list.Referring
+import pkg.list.Settable
+import pkg.list.list_in
+import pkg.mem.InitBuf
+import pkg.mem.MaybeUninit
+import pkg.mem.UnsafeMutablePointer
+import pkg.mem.UnsafeMutableRawPointer
+import pkg.mem.UnsafePointer
+import pkg.mem.UnsafeRawPointer
+import pkg.mem.alignment
+import pkg.mem.drop_value_of
+import pkg.mem.mut_slice_at
+import pkg.mem.out_of_memory
+import pkg.mem.size
+import pkg.mem.slice_at
+import pkg.mem.store
+import pkg.mem.text_data
+import pkg.mem.transmute
+import pkg.ops.Close
+import pkg.ops.Drop
+import pkg.rt.alloc.SPARE_SCRATCH
+import pkg.rt.alloc.hand_back
+import pkg.rt.alloc.kept
+import pkg.rt.alloc.obtain
+import pkg.rt.leaks
+import pkg.rt.leaks.ARENA_RECORD
+import pkg.rt.object
+import pkg.sys
+
+// The words of the state of an arena.
+const CHUNK: USize = 0
+const CURSOR: USize = 1
+const END: USize = 2
+const THUNKS: USize = 3
+const BYTES: USize = 4
+const FIRST: USize = 5
+const SPARE: USize = 6
+const CHUNKS: USize = 7
+const PEAK: USize = 8
+const PENDING: USize = 9
+const WORDS: USize = 10
+
+/// The size of the first chunk of an arena made without a capacity.
+const SMALL: USize = 4096
+
+/// The bytes of a chunk before the values.
+const PREFIX: USize = 16
+
+unsafe fn get(at: USize) -> USize {
+    // SAFETY: the caller states the word.
+    unsafe {
+        (at as UnsafePointer<USize>).read()
+    }
+}
+
+unsafe fn put(at: USize, value: USize) {
+    // SAFETY: the caller states the word.
+    unsafe {
+        (at as UnsafeMutablePointer<USize>).initialize(value)
+    }
+}
+
+fn round_up(value: USize, unit: USize) -> USize {
+    let past = value % unit
+    if past == 0 {
+        value
+    } else {
+        value + (unit - past)
+    }
+}
+
+fn field(state: USize, index: USize) -> USize {
+    state + index * size<USize>()
+}
+
+fn block(bytes: USize, align: USize) -> USize {
+    // SAFETY: the block is given back with the same size and alignment.
+    let found = unsafe {
+        obtain(bytes, align)
+    }
+    if found == 0 {
+        out_of_memory()
+    }
+    found
+}
+
+/// A new state without chunks.
+fn new_state(first: USize) -> USize {
+    let state = block(WORDS * size<USize>(), size<USize>())
+    var at: USize = 0
+    while at < WORDS {
+        // SAFETY: the words are inside the new block.
+        unsafe {
+            put(field(state, at), 0)
+        }
+        at += 1
+    }
+    // SAFETY: the word is inside the new block.
+    unsafe {
+        put(field(state, FIRST), first)
+    }
+    if leaks.tracking() {
+        leaks.register(state, "Arena", "", 0, ARENA_RECORD)
+    }
+    state
+}
+
+/// The address of `bytes` new bytes of the alignment `align`.
+pub(pkg) fn bump(state: USize, bytes: USize, align: USize) -> USize {
+    // SAFETY: the state is that of a live arena, and its chunk holds the
+    // words and values written.
+    unsafe {
+        let cursor = get(field(state, CURSOR))
+        var at = round_up(cursor, align)
+        if cursor == 0 || at + bytes > get(field(state, END)) {
+            grow(state, bytes, align)
+            at = round_up(get(field(state, CURSOR)), align)
+        }
+        put(field(state, CURSOR), at + bytes)
+        put(field(state, BYTES), get(field(state, BYTES)) + bytes)
+        if leaks.tracking() && get(field(state, BYTES)) > get(field(state, PEAK)) {
+            put(field(state, PEAK), get(field(state, BYTES)))
+        }
+        at
+    }
+}
+
+/// Takes `extra` bytes right after `end`, if nothing was taken since.
+pub(pkg) fn extend_latest(state: USize, end: USize, extra: USize) -> Bool {
+    // SAFETY: the state is that of a live arena.
+    unsafe {
+        if get(field(state, CURSOR)) != end || end + extra > get(field(state, END)) {
+            return false
+        }
+        put(field(state, CURSOR), end + extra)
+        put(field(state, BYTES), get(field(state, BYTES)) + extra)
+        true
+    }
+}
+
+/// Starts a chunk with room for `bytes` of the alignment `align`.
+unsafe fn grow(state: USize, bytes: USize, align: USize) {
+    // SAFETY: the caller states a live arena.
+    unsafe {
+        let last = get(field(state, CHUNK))
+        var wanted = get(field(state, FIRST))
+        if last != 0 {
+            wanted = get(last + size<USize>()) * 2
+        }
+        let least = PREFIX + bytes + align
+        if wanted < least {
+            wanted = least
+        }
+        let chunk = block(wanted, PREFIX)
+        put(chunk, last)
+        put(chunk + size<USize>(), wanted)
+        if leaks.tracking() {
+            put(field(state, CHUNKS), get(field(state, CHUNKS)) + 1)
+        }
+        put(field(state, CHUNK), chunk)
+        put(field(state, CURSOR), chunk + PREFIX)
+        put(field(state, END), chunk + wanted)
+    }
+}
+
+/// Drops the values that asked for it, the newest first.
+unsafe fn drop_values(state: USize) {
+    // SAFETY: the caller states a live arena whose values nothing borrows.
+    unsafe {
+        var node = get(field(state, THUNKS))
+        put(field(state, THUNKS), 0)
+        if leaks.tracking() {
+            put(field(state, PENDING), 0)
+        }
+        while node != 0 {
+            let next = get(node)
+            let glue = get(node + size<USize>())
+            let value = get(node + 2 * size<USize>())
+            object.run_glue(glue, value)
+            node = next
+        }
+    }
+}
+
+/// Gives back the chunks, keeping the oldest one when `keep`.
+unsafe fn free_chunks(state: USize, keep: Bool) {
+    // SAFETY: the caller states a live arena whose values nothing borrows.
+    unsafe {
+        var chunk = get(field(state, CHUNK))
+        while chunk != 0 {
+            let before = get(chunk)
+            let bytes = get(chunk + size<USize>())
+            if before == 0 && keep {
+                if leaks.tracking() {
+                    put(field(state, CHUNKS), 1)
+                }
+                put(field(state, CHUNK), chunk)
+                put(field(state, CURSOR), chunk + PREFIX)
+                put(field(state, END), chunk + bytes)
+                put(field(state, BYTES), 0)
+                return
+            }
+            hand_back(chunk, bytes, PREFIX)
+            chunk = before
+        }
+        if leaks.tracking() {
+            put(field(state, CHUNKS), 0)
+        }
+        put(field(state, CHUNK), 0)
+        put(field(state, CURSOR), 0)
+        put(field(state, END), 0)
+        put(field(state, BYTES), 0)
+    }
+}
+
+/// The chunks, the peak of the bytes asked for and the drops under way of the
+/// arena of `state`.
+pub(pkg) fn stats(state: USize) -> (USize, USize, USize) {
+    // SAFETY: the state is that of an arena the registry holds.
+    unsafe {
+        (get(field(state, CHUNKS)), get(field(state, PEAK)), get(field(state, PENDING)))
+    }
+}
+
+/// Drops the values and gives back every chunk and the state.
+unsafe fn end_state(state: USize) {
+    // SAFETY: the caller states a live arena whose values nothing borrows.
+    unsafe {
+        if leaks.tracking() {
+            leaks.forget(state)
+        }
+        drop_values(state)
+        free_chunks(state, false)
+        hand_back(state, WORDS * size<USize>(), size<USize>())
+    }
+}
+
+/// A place in an arena. It is read and written like a class field, and a copy
+/// names the same place.
+@borrow
+pub struct ArenaRef<T: ?Copyable> {
+    handle: USize
+}
+
+extend<T> ArenaRef<T>: Referring {
+    type Item = T
+}
+
+extend<T: ?Copyable> ArenaRef<T>: Settable<T> {}
+
+/// The `ArenaRef` of the value at `at`.
+fn arena_ref<T: ?Copyable>(at: USize) -> ArenaRef<T> {
+    // The compiler writes this body.
+    sys.contract_violated()
+}
+
+/// Puts `value` at a new place of the arena.
+fn place_in<T: ?Copyable>(state: USize, move value: T) -> ArenaRef<T> {
+    let at = bump(state, size<T>(), alignment<T>())
+    // SAFETY: the bytes are new and aligned for a `T`.
+    unsafe {
+        store<T>(at as UnsafeMutableRawPointer, move value)
+    }
+    arena_ref<T>(at)
+}
+
+/// As [`place_in`], and drops the value when the arena is reset.
+fn place_dropping<T: ?Copyable>(state: USize, move value: T) -> ArenaRef<T> {
+    let at = bump(state, size<T>(), alignment<T>())
+    let node = bump(state, 3 * size<USize>(), size<USize>())
+    // SAFETY: the bytes are new and aligned for a `T` and for the node.
+    unsafe {
+        store<T>(at as UnsafeMutableRawPointer, move value)
+        put(node, get(field(state, THUNKS)))
+        put(node + size<USize>(), drop_value_of<T>())
+        put(node + 2 * size<USize>(), at)
+        put(field(state, THUNKS), node)
+        if leaks.tracking() {
+            put(field(state, PENDING), get(field(state, PENDING)) + 1)
+        }
+    }
+    arena_ref<T>(at)
+}
+
+fn slots<T: ?Copyable>(state: USize, count: Int) -> MutSlice<T> {
+    let wanted = count as USize
+    let bytes = match size<T>().checked_mul(wanted) {
+        Some(found) => found,
+        None => out_of_memory(),
+    }
+    let at = bump(state, bytes, alignment<T>())
+    // SAFETY: the bytes are new, aligned and as many as the elements.
+    unsafe {
+        mut_slice_at<T>(at as UnsafeMutablePointer<T>, count)
+    }
+}
+
+fn filled<T>(state: USize, count: Int, fill: T) -> MutSlice<T> {
+    if count < 0 {
+        sys.contract_violated()
+    }
+    let bytes = match size<T>().checked_mul(count as USize) {
+        Some(found) => found,
+        None => out_of_memory(),
+    }
+    let at = bump(state, bytes, alignment<T>())
+    var index = 0
+    while index < count {
+        // SAFETY: the element is inside the new bytes.
+        unsafe {
+            store<T>((at + index as USize * size<T>()) as UnsafeMutableRawPointer, fill)
+        }
+        index += 1
+    }
+    // SAFETY: the elements are written.
+    unsafe {
+        mut_slice_at<T>(at as UnsafeMutablePointer<T>, count)
+    }
+}
+
+fn text_in(state: USize, text: StrSlice) -> StrSlice {
+    let count = text.len()
+    let at = bump(state, count as USize, 1)
+    let from = text_data(text)
+    var index = 0
+    while index < count {
+        // SAFETY: both sides are inside their bytes.
+        unsafe {
+            let byte = (from.address() + index as USize) as UnsafePointer<UInt8>
+            put_byte(at + index as USize, byte.read())
+        }
+        index += 1
+    }
+    // SAFETY: the bytes are a copy of those of a string.
+    unsafe {
+        let bytes = slice_at<UInt8>(at as UnsafePointer<UInt8>, count)
+        StrSlice.from_utf8_unchecked(bytes)
+    }
+}
+
+unsafe fn put_byte(at: USize, value: UInt8) {
+    // SAFETY: the caller states the byte.
+    unsafe {
+        (at as UnsafeMutablePointer<UInt8>).initialize(value)
+    }
+}
+
+/// A list whose elements are in an arena. It has the methods of `List`.
+@borrow
+@move_only
+pub struct ArenaList<T: ?Copyable> {
+    items: List<T>
+}
+
+extend<T: Clone> ArenaList<T> {
+    /// A list of its own, outside the arena.
+    pub fn clone(self) -> List<T> {
+        var out = List<T>.new()
+        var at = 0
+        while at < self.items.len() {
+            out.push(self.items[at].clone())
+            at += 1
+        }
+        out
+    }
+}
+
+extend<T: Debug> ArenaList<T>: Debug {
+    fn fmt(self, var f: Formatter) -> Result<Null, FmtError> {
+        self.items.fmt(var f)
+    }
+}
+
+/// A string whose bytes are in an arena. It has the methods of `String`.
+@borrow
+@move_only
+pub struct ArenaString {
+    items: String
+}
+
+extend ArenaString {
+    /// A string of its own, outside the arena.
+    pub fn clone(self) -> String {
+        var out = String.new()
+        out.push_str(self.items)
+        out
+    }
+}
+
+extend ArenaString: Display {
+    fn fmt(self, var f: Formatter) -> Result<Null, FmtError> {
+        f.write(self.items)
+    }
+}
+
+/// Memory that values are put into one after another and given back together.
+@move_only
+pub struct Arena {
+    state: USize
+}
+
+extend Arena {
+    pub fn new() -> Arena {
+        Arena { state: new_state(SMALL) }
+    }
+
+    /// An arena whose first chunk holds at least `bytes`.
+    pub fn with_capacity(bytes: Int) -> Arena {
+        if bytes < 0 {
+            sys.contract_violated()
+        }
+        Arena { state: new_state(bytes as USize + PREFIX) }
+    }
+
+    /// Moves `value` into the arena. A `T` that runs code when dropped goes in
+    /// by `alloc_dropping`.
+    pub fn alloc<T: ?Copyable>(self, move value: T) -> ArenaRef<T> {
+        place_in<T>(self.state, move value)
+    }
+
+    /// Puts what `make` returns into the arena.
+    pub fn alloc_with<T: ?Copyable, F: var fn() -> T>(self, var make: F) -> ArenaRef<T> {
+        place_in<T>(self.state, make())
+    }
+
+    /// Moves `value` into the arena, to be dropped by `reset` or `release`.
+    pub fn alloc_dropping<T: ?Copyable>(self, move value: T) -> ArenaRef<T> {
+        place_dropping<T>(self.state, move value)
+    }
+
+    /// `count` copies of `fill`, one after another.
+    pub fn alloc_slice<T>(self, count: Int, fill: T) -> MutSlice<T> {
+        filled<T>(self.state, count, fill)
+    }
+
+    /// Room for `count` values, none written.
+    pub fn alloc_uninit_slice<T: ?Copyable>(self, count: Int) -> InitBuf<T> {
+        if count < 0 {
+            sys.contract_violated()
+        }
+        var room = slots<MaybeUninit<T>>(self.state, count)
+        InitBuf.from_uninit(var room)
+    }
+
+    /// A copy of `text` in the arena.
+    pub fn alloc_str(self, text: StrSlice) -> StrSlice {
+        text_in(self.state, text)
+    }
+
+    /// An empty list in the arena.
+    pub fn list<T: ?Copyable>(self) -> ArenaList<T> {
+        ArenaList<T> { items: list_in<T>(self.state) }
+    }
+
+    /// An empty string in the arena.
+    pub fn string(self) -> ArenaString {
+        let bytes = list_in<UInt8>(self.state)
+        // SAFETY: a list without bytes is a string without text.
+        unsafe {
+            ArenaString { items: transmute<List<UInt8>, String>(bytes) }
+        }
+    }
+
+    /// The bytes asked for since the arena was made or reset.
+    pub fn allocated_bytes(self) -> Int {
+        // SAFETY: the state is that of a live arena.
+        unsafe {
+            get(field(self.state, BYTES)) as Int
+        }
+    }
+
+    /// Gives back everything, keeping the first chunk.
+    pub fn reset(var self) {
+        // SAFETY: a `var` call ends every borrow of the arena.
+        unsafe {
+            drop_values(self.state)
+            free_chunks(self.state, true)
+        }
+    }
+
+    /// Gives back everything, the chunks too.
+    pub fn release(var self) {
+        // SAFETY: a `var` call ends every borrow of the arena.
+        unsafe {
+            drop_values(self.state)
+            free_chunks(self.state, false)
+        }
+    }
+}
+
+extend Arena: Drop {
+    fn drop(var self) {
+        // SAFETY: a dropped arena has no borrows.
+        unsafe {
+            end_state(self.state)
+        }
+    }
+}
+
+/// An arena kept for short work: closing it resets it for the next user.
+@move_only
+pub struct Scratch {
+    state: USize
+}
+
+extend Scratch {
+    pub fn get() -> Scratch {
+        // SAFETY: the word holds the newest spare state, or 0, and each spare
+        // state the one before it.
+        unsafe {
+            let spare = get(kept(SPARE_SCRATCH))
+            if spare == 0 {
+                return Scratch { state: new_state(SMALL) }
+            }
+            put(kept(SPARE_SCRATCH), get(field(spare, SPARE)))
+            Scratch { state: spare }
+        }
+    }
+
+    pub fn alloc<T: ?Copyable>(self, move value: T) -> ArenaRef<T> {
+        place_in<T>(self.state, move value)
+    }
+
+    pub fn alloc_dropping<T: ?Copyable>(self, move value: T) -> ArenaRef<T> {
+        place_dropping<T>(self.state, move value)
+    }
+
+    pub fn alloc_slice<T>(self, count: Int, fill: T) -> MutSlice<T> {
+        filled<T>(self.state, count, fill)
+    }
+
+    pub fn alloc_str(self, text: StrSlice) -> StrSlice {
+        text_in(self.state, text)
+    }
+
+    pub fn list<T: ?Copyable>(self) -> ArenaList<T> {
+        ArenaList<T> { items: list_in<T>(self.state) }
+    }
+
+    pub fn string(self) -> ArenaString {
+        let bytes = list_in<UInt8>(self.state)
+        // SAFETY: a list without bytes is a string without text.
+        unsafe {
+            ArenaString { items: transmute<List<UInt8>, String>(bytes) }
+        }
+    }
+
+    pub fn allocated_bytes(self) -> Int {
+        // SAFETY: the state is that of a live arena.
+        unsafe {
+            get(field(self.state, BYTES)) as Int
+        }
+    }
+}
+
+extend Scratch: Close {
+    fn close(var self) {
+        // SAFETY: closing ends every borrow, and the state goes to the spares.
+        unsafe {
+            drop_values(self.state)
+            free_chunks(self.state, true)
+            put(field(self.state, SPARE), get(kept(SPARE_SCRATCH)))
+            put(kept(SPARE_SCRATCH), self.state)
+        }
+    }
+}
+
+/// Gives back the arenas that no `Scratch` holds, as the program ends.
+pub(pkg) fn release_spare_scratch() {
+    // SAFETY: a spare state has no borrows and leaves the list here.
+    unsafe {
+        var spare = get(kept(SPARE_SCRATCH))
+        put(kept(SPARE_SCRATCH), 0)
+        while spare != 0 {
+            let next = get(field(spare, SPARE))
+            end_state(spare)
+            spare = next
+        }
+    }
+}
+
+/// An arena over bytes the caller owns, which never takes more. The first
+/// word of the bytes counts those used.
+@borrow
+@move_only
+pub struct FixedArena {
+    start: USize
+    end: USize
+}
+
+extend FixedArena {
+    pub fn from_bytes(var bytes: MutSlice<UInt8>) -> FixedArena {
+        let first = bytes.as_ptr().address()
+        let end = first + bytes.len() as USize
+        let start = round_up(first, size<USize>())
+        if start + size<USize>() > end {
+            return FixedArena { start: 0, end: 0 }
+        }
+        // SAFETY: the word is inside the bytes and aligned.
+        unsafe {
+            put(start, 0)
+        }
+        FixedArena { start: start, end: end }
+    }
+
+    /// Takes `count` bytes of the alignment `align`, or 0.
+    fn take(self, count: USize, align: USize) -> USize {
+        if self.start == 0 {
+            return 0
+        }
+        let values = self.start + size<USize>()
+        // SAFETY: the word is inside the bytes.
+        unsafe {
+            let at = round_up(values + get(self.start), align)
+            if at > self.end || count > self.end - at {
+                return 0
+            }
+            put(self.start, at + count - values)
+            at
+        }
+    }
+
+    pub fn try_alloc<T: ?Copyable>(self, move value: T) -> ArenaRef<T>? {
+        let at = self.take(size<T>(), alignment<T>())
+        if at == 0 {
+            return null
+        }
+        // SAFETY: the bytes are free and aligned for a `T`.
+        unsafe {
+            store<T>(at as UnsafeMutableRawPointer, move value)
+        }
+        arena_ref<T>(at)
+    }
+
+    pub fn try_alloc_slice<T>(self, count: Int, fill: T) -> MutSlice<T>? {
+        if count < 0 {
+            return null
+        }
+        let bytes = size<T>().checked_mul(count as USize)?
+        let at = self.take(bytes, alignment<T>())
+        if at == 0 {
+            return null
+        }
+        var index = 0
+        while index < count {
+            // SAFETY: the element is inside the bytes taken.
+            unsafe {
+                store<T>((at + index as USize * size<T>()) as UnsafeMutableRawPointer, fill)
+            }
+            index += 1
+        }
+        // SAFETY: the elements are written.
+        unsafe {
+            mut_slice_at<T>(at as UnsafeMutablePointer<T>, count)
+        }
+    }
+
+    pub fn try_alloc_uninit<T: ?Copyable>(self, count: Int) -> InitBuf<T>? {
+        if count < 0 {
+            return null
+        }
+        let bytes = size<T>().checked_mul(count as USize)?
+        let at = self.take(bytes, alignment<T>())
+        if at == 0 {
+            return null
+        }
+        // SAFETY: the bytes are free and aligned.
+        var raw = unsafe {
+            mut_slice_at<MaybeUninit<T>>(at as UnsafeMutablePointer<MaybeUninit<T>>, count)
+        }
+        InitBuf.from_uninit(var raw)
+    }
+
+    /// The bytes that are free.
+    pub fn remaining(self) -> Int {
+        if self.start == 0 {
+            return 0
+        }
+        // SAFETY: the word is inside the bytes.
+        unsafe {
+            (self.end - self.start - size<USize>() - get(self.start)) as Int
+        }
+    }
+
+    pub fn reset(var self) {
+        if self.start != 0 {
+            // SAFETY: the word is inside the bytes.
+            unsafe {
+                put(self.start, 0)
+            }
+        }
+    }
+}

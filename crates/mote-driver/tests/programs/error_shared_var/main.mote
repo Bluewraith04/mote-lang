@@ -1,0 +1,17 @@
+struct Item {
+    name: String
+}
+
+class Holder {
+    var item: Item
+}
+
+fn extend_name(var name: String, then: fn()) {
+    then()
+    name.push('x')
+}
+
+fn main() {
+    let holder = Holder { item: Item { name: "n" } }
+    extend_name(var holder.item.name, || {})
+}

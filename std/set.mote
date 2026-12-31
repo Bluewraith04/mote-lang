@@ -17,14 +17,15 @@ import pkg.iter.IntoIter
 import pkg.iter.Iter
 import pkg.list.Ref
 import pkg.map.Map
+import pkg.map.MapDrain
 import pkg.map.MapKeys
 
 /// Values each held once. Copies share them until one writes.
-pub struct Set<T: Eq + Hash, S: BuildHasher = BuildDefaultHasher> {
+pub struct Set<T: Eq + Hash + ?Copyable, S: BuildHasher = BuildDefaultHasher> {
     map: Map<T, Null, S>
 }
 
-extend<T: Eq + Hash> Set<T> {
+extend<T: Eq + Hash + ?Copyable> Set<T> {
     pub fn new() -> Set<T> {
         Set { map: Map.new() }
     }
@@ -35,7 +36,7 @@ extend<T: Eq + Hash> Set<T> {
     }
 }
 
-extend<T: Eq + Hash, S: BuildHasher> Set<T, S> {
+extend<T: Eq + Hash + ?Copyable, S: BuildHasher> Set<T, S> {
     pub fn with_hasher(move hasher: S) -> Set<T, S> {
         Set { map: Map.with_hasher(hasher) }
     }
@@ -50,6 +51,11 @@ extend<T: Eq + Hash, S: BuildHasher> Set<T, S> {
 
     pub fn is_empty(self) -> Bool {
         self.map.is_empty()
+    }
+
+    /// The hasher of the keys. The compiler writes this body.
+    pub fn hasher(self) -> Ref<S> {
+        loop {}
     }
 
     pub fn capacity(self) -> Int {
@@ -74,6 +80,11 @@ extend<T: Eq + Hash, S: BuildHasher> Set<T, S> {
         self.map.remove_entry(value).is_some()
     }
 
+    /// Takes every value out, and walks them in order.
+    pub fn drain(var self) -> SetDrain<T> {
+        SetDrain { entries: self.map.drain() }
+    }
+
     pub fn clear(var self) {
         self.map.clear()
     }
@@ -90,15 +101,6 @@ extend<T: Eq + Hash, S: BuildHasher> Set<T, S> {
         self.map.shrink_to_fit()
     }
 
-    /// Takes out the values `keep` does not hold for.
-    pub fn retain<F: var fn(T) -> Bool>(var self, var keep: F) {
-        for value in self.map.keys() {
-            if !keep(value) {
-                let _ = self.map.remove_entry(value)
-            }
-        }
-    }
-
     pub fn first(self) -> Ref<T>? {
         let (value, _) = self.map.first()?
         Some(value)
@@ -113,16 +115,20 @@ extend<T: Eq + Hash, S: BuildHasher> Set<T, S> {
         let (value, _) = self.map.pop_last()?
         Some(value)
     }
+}
+
+extend<T: Eq + Hash, S: BuildHasher> Set<T, S> {
+    /// Takes out the values `keep` does not hold for.
+    pub fn retain<F: var fn(T) -> Bool>(var self, var keep: F) {
+        for value in self.map.keys() {
+            if !keep(value) {
+                let _ = self.map.remove_entry(value)
+            }
+        }
+    }
 
     pub fn iter(self) -> SetIter<T> {
         SetIter { keys: self.map.keys() }
-    }
-
-    /// Takes every value out, and walks them in order.
-    pub fn drain(var self) -> SetDrain<T> {
-        let keys = self.map.keys()
-        self.clear()
-        SetDrain { keys: keys }
     }
 
     /// Puts each of `values` in.
@@ -191,16 +197,30 @@ extend<T: Eq> SetIter<T>: Iter {
     }
 }
 
-/// The values a set had, in order.
-pub struct SetDrain<T: Eq> {
-    keys: MapKeys<T, Null>
+/// The values a set had, in order. `for` walks those that can be copied.
+pub struct SetDrain<T: Eq + ?Copyable> {
+    entries: MapDrain<T, Null>
 }
 
 extend<T: Eq> SetDrain<T>: Iter {
     type Item = T
 
     fn next(var self) -> T? {
-        self.keys.next()
+        self.take_next()
+    }
+}
+
+extend<T: Eq + ?Copyable> SetDrain<T> {
+    /// The next value, which the caller owns.
+    pub fn next(var self) -> T? {
+        self.take_next()
+    }
+
+    fn take_next(var self) -> T? {
+        match self.entries.next() {
+            Some((value, _)) => Some(value),
+            null => null,
+        }
     }
 }
 

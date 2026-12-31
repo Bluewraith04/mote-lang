@@ -1,0 +1,17 @@
+class Node {
+    id: Int
+}
+
+class Keeper {
+    var kept: Node?
+}
+
+extend Node: Drop {
+    fn drop(var self) {
+        let keeper = Keeper { kept: self }
+    }
+}
+
+fn main() {
+    let node = Node { id: 1 }
+}

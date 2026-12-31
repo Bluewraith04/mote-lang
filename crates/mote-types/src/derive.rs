@@ -519,17 +519,34 @@ fn field(
     ])
 }
 
+/// A named field of a struct, a variant or a class.
+trait Declared: HasName + HasAttrs + HasDocComments {
+    fn written_type(&self) -> Option<ast::Type>;
+}
+
+impl Declared for ast::Field {
+    fn written_type(&self) -> Option<ast::Type> {
+        self.ty()
+    }
+}
+
+impl Declared for ast::ClassField {
+    fn written_type(&self) -> Option<ast::Type> {
+        self.ty()
+    }
+}
+
 fn named_fields(
     config: BuildConfig,
     file: FileId,
     params: &Params,
-    fields: impl Iterator<Item = ast::Field>,
+    fields: impl Iterator<Item = impl Declared>,
 ) -> Vec<ConstValue> {
     fields
         .filter(|f| when::exists(config, file, f.syntax()))
         .map(|f| {
             let name = f.name_or_missing();
-            field(params, &name, f.ty(), meta_of(&f), doc_of(&f))
+            field(params, &name, f.written_type(), meta_of(&f), doc_of(&f))
         })
         .collect()
 }
@@ -630,6 +647,25 @@ fn describe(config: BuildConfig, file: FileId, node: &SyntaxNode) -> Option<Cons
             Vec::new(),
             meta,
             doc_of(&s),
+        ));
+    }
+    if let Some(c) = ast::ClassItem::cast(node.clone()) {
+        let (generics, params) = generics(c.generic_params());
+        let mut meta = meta_of(&c);
+        let braced = ConstValue::Variant(0, vec![ConstValue::Bool(true)]);
+        meta.push(ConstValue::Struct(vec![text("@braces"), braced]));
+        let fields = c.fields().map_or_else(Vec::new, |list| {
+            named_fields(config, file, &params, list.fields())
+        });
+        return Some(input(
+            1,
+            c.name_or_missing(),
+            crate::collect::visibility(&c),
+            generics,
+            fields,
+            Vec::new(),
+            meta,
+            doc_of(&c),
         ));
     }
     let e = ast::EnumItem::cast(node.clone())?;
@@ -768,6 +804,12 @@ fn field_spans(cx: &Cx<'_>, map: &DefMap, def: DefId) -> Vec<Span> {
         let fields = s.tuple_fields().into_iter().flat_map(|l| l.fields());
         let kept = fields.filter(|f| exists(f.syntax()));
         return kept.map(|f| span(f.ty(), f.syntax())).collect();
+    }
+    if let Some(c) = ast::ClassItem::cast(node.clone()) {
+        return c.fields().map_or_else(Vec::new, |list| {
+            let kept = list.fields().filter(|f| exists(f.syntax()));
+            kept.map(|f| span(f.ty(), f.syntax())).collect()
+        });
     }
     let Some(e) = ast::EnumItem::cast(node) else {
         return Vec::new();

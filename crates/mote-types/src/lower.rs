@@ -337,7 +337,22 @@ impl TypeScope<'_, '_> {
     /// omitted ones taking their defaults.
     fn instance(&mut self, def: DefId, written: Vec<Ty>, name: Symbol, span: Span) -> Ty {
         match self.arguments_of(def, written, name, span) {
-            Some(args) => Ty::Adt(def, TyList::new(&args)),
+            Some(args) => {
+                if let Some((name, code)) = crate::copy::refers_to_class(self.map, def)
+                    && let Some(&target) = args.first()
+                    && !crate::copy::fits_weak(self.map, target)
+                {
+                    self.diags.push(crate::report::error(
+                        code,
+                        span,
+                        format!("`{name}<T>` needs a class type"),
+                        "It refers to the object of a class.",
+                        "declare the type as a class",
+                    ));
+                    return Ty::Error;
+                }
+                Ty::Adt(def, TyList::new(&args))
+            }
             None => Ty::Error,
         }
     }
@@ -477,7 +492,7 @@ impl TypeScope<'_, '_> {
                 return ty;
             }
             Entity::Def(def) => match self.map.def(def).map(|d| d.kind) {
-                Some(DefKind::Struct | DefKind::Enum) => {
+                Some(DefKind::Struct | DefKind::Class | DefKind::Enum) => {
                     return self.instance(def, written, name, span);
                 }
                 Some(DefKind::Alias) => {
@@ -565,7 +580,7 @@ impl TypeScope<'_, '_> {
             .map(|a| self.argument(&a))
             .collect();
         let (owner, self_ty) = match self.map.def(owner)?.kind {
-            DefKind::Struct | DefKind::Enum => (owner, None),
+            DefKind::Struct | DefKind::Class | DefKind::Enum => (owner, None),
             DefKind::Alias => match alias_type(self.cx, owner).ty {
                 Ty::Adt(of, args) => (of, Some(Ty::Adt(of, args))),
                 _ => return None,

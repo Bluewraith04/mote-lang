@@ -129,11 +129,11 @@ pub(crate) fn check_block(
         return;
     };
     let name = data.name;
-    if declared_move_only(cx, def) || implements_drop(cx, map, self_ty) {
+    if map.is_class(def) || declared_move_only(cx, def) || implements_drop(cx, map, self_ty) {
         diags.push(refused(
             span,
             format!(
-                "`{name}` is `@move_only` or has `Drop`, so it cannot be `{}`",
+                "`{name}` is a class, `@move_only` or has `Drop`, so it cannot be `{}`",
                 marker.name()
             ),
             "give the marker to a type that is copied",

@@ -18,7 +18,16 @@ impl Lowerer<'_, '_> {
     /// Writes the body being lowered, if it is one of the functions of pointers
     /// and raw memory.
     pub(super) fn memory_body(&mut self, declared: &[(Convention, Ty)]) -> bool {
-        const MEM: [&str; 32] = [
+        const MEM: [&str; 41] = [
+            "trace_of",
+            "class_trace",
+            "trace_value",
+            "drop_value_of",
+            "object_address",
+            "payload_size",
+            "payload_alignment",
+            "class_drop",
+            "class_destroy_of",
             "destroy_of",
             "observable",
             "duplicate",
@@ -67,8 +76,12 @@ impl Lowerer<'_, '_> {
         const ALLOC: [&str; 3] = ["state", "interpreted", "checked"];
         const OBJECT: [&str; 1] = ["run_glue"];
         const LIST: [&str; 2] = ["list_destroy_of", "empty_object"];
+        const ARENA: [&str; 1] = ["arena_ref"];
+        const LEAKS: [&str; 4] = ["tracking", "denied", "as_json", "reporter"];
         let written = Some(self.body_instance.0);
         let modules = [
+            ("arena", &ARENA[..]),
+            ("rt.leaks", &LEAKS[..]),
             ("mem", &MEM[..]),
             ("rt.sys", &SYS[..]),
             ("rt.alloc", &ALLOC[..]),
@@ -100,6 +113,42 @@ impl Lowerer<'_, '_> {
                 self.load_at(at, type_argument(0), aligned)
             }
             "destroy_of" => Some(self.destroy_of("mem", "box_destroy", type_argument(0))),
+            "class_destroy_of" => Some(self.destroy_of("mem", "class_destroy", type_argument(0))),
+            // Every such value begins with the address of its object.
+            "object_address" => {
+                let value = self.argument(0);
+                let ty = type_argument(0);
+                let slot = self.new_slot(ty);
+                self.store_to(slot, ty, value);
+                self.load_from(slot, Ty::Int(IntTy::USize))
+            }
+            "drop_value_of" => Some(self.destroy_of("mem", "drop_value", type_argument(0))),
+            "class_drop" => {
+                let object = self.argument(0);
+                if self.tracks_leaks() {
+                    self.call_runtime("rt.leaks", "forget", &[], vec![object]);
+                }
+                self.class_drop(type_argument(0), object);
+                None
+            }
+            "trace_of" => Some(self.destroy_of("mem", "class_trace", type_argument(0))),
+            "class_trace" => {
+                let object = self.argument(0);
+                self.class_trace(type_argument(0), object);
+                None
+            }
+            "trace_value" => {
+                let at = self.argument(0);
+                let address = self.pointer_of(at);
+                self.trace_at(Some(address), type_argument(0));
+                None
+            }
+            "payload_size" | "payload_alignment" => {
+                let (size, align) = self.types.payload_size(type_argument(0));
+                let bytes = if *name == "payload_size" { size } else { align };
+                let ty = self.address_type();
+                Some(self.b.iconst(ty, u128::from(bytes)))
+            }
             "list_destroy_of" => Some(self.destroy_of("list", "list_destroy", type_argument(0))),
             "empty_object" => Some(self.empty_object()),
             "observable" => {
@@ -205,6 +254,22 @@ impl Lowerer<'_, '_> {
                 let comptime = self.refs.is_some();
                 Some(self.b.iconst(Type::I8, u128::from(comptime)))
             }
+            // Only a build that registers objects has code that reports them.
+            "reporter" => Some(if self.tracks_leaks() {
+                self.glue_of("rt.leaks", "report_glue", TyList::EMPTY)
+            } else {
+                let none = self.b.emit1(Op::Null, Type::Ptr, None);
+                self.number_of(none)
+            }),
+            "tracking" | "denied" | "as_json" => {
+                let config = build_config(self.cx);
+                let set = match *name {
+                    "tracking" => self.tracks_leaks(),
+                    "denied" => config.deny_leaks,
+                    _ => config.leak_json,
+                };
+                Some(self.b.iconst(Type::I8, u128::from(set)))
+            }
             "checked" => {
                 // The interpreter checks every access itself.
                 let checked = self.checks_unsafe() && self.refs.is_none();
@@ -215,6 +280,10 @@ impl Lowerer<'_, '_> {
                 let null = self.b.emit1(Op::Null, Type::Ptr, None);
                 let is = self.b.icmp(IntPred::Eq, at, null);
                 Some(self.b.emit1(Op::Cast(CastOp::Zext, is), Type::I8, None))
+            }
+            "arena_ref" => {
+                let at = self.argument(0);
+                Some(self.pointer_of(at))
             }
             "typed" => Some(self.argument(0)),
             "slice_data" | "text_data" => {
@@ -282,10 +351,14 @@ impl Lowerer<'_, '_> {
 
     /// The address of the function `destroy` of `module` for values of `held`.
     fn destroy_of(&mut self, module: &str, destroy: &str, held: Ty) -> ValueId {
+        self.glue_of(module, destroy, TyList::new(&[held]))
+    }
+
+    /// The address of the glue function `destroy` of `module` at `args`.
+    fn glue_of(&mut self, module: &str, destroy: &str, args: TyList) -> ValueId {
         let Some(function) = self.map.std_item(module, destroy) else {
             mote_base::ice!("`std.{module}` has no `{destroy}`");
         };
-        let args = TyList::new(&[held]);
         let map = self.map.clone();
         let name = instance_name(self.cx, &map, function, args);
         self.refer(name.clone(), Ref::Function((function, args)));
@@ -691,7 +764,7 @@ impl Lowerer<'_, '_> {
     }
 
     /// The type of a `USize`.
-    fn address_type(&mut self) -> Type {
+    pub(super) fn address_type(&mut self) -> Type {
         let Some(ty) = self.value_type(Ty::Int(IntTy::USize)) else {
             mote_base::ice!("`USize` has a value");
         };
@@ -728,7 +801,7 @@ impl Lowerer<'_, '_> {
         Some(self.b.emit1(op, value_type, None))
     }
 
-    fn store_at(&mut self, at: ValueId, ty: Ty, value: ValueId, aligned: bool) {
+    pub(super) fn store_at(&mut self, at: ValueId, ty: Ty, value: ValueId, aligned: bool) {
         if aligned {
             self.check_alignment(at, ty);
         }

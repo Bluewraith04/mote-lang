@@ -1,0 +1,16 @@
+enum State {
+    On(String),
+    Off,
+}
+
+class Lamp {
+    var state: State
+}
+
+fn main() {
+    let lamp = Lamp { state: State.On("on") }
+    match var lamp.state {
+        State.On(var n) => n.push('!'),
+        State.Off => {}
+    }
+}

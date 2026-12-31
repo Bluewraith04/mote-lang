@@ -5,11 +5,13 @@
 //! its first span to the header; a huge block has a segment of its own. One
 //! thread uses the heap.
 
+import pkg.arena.release_spare_scratch
 import pkg.fmt.Formatter
 import pkg.fmt.stderr
 import pkg.mem.UnsafeMutablePointer
 import pkg.mem.UnsafeMutableRawPointer
 import pkg.mem.UnsafePointer
+import pkg.rt.leaks
 import pkg.rt.sys.commit
 import pkg.rt.sys.decommit
 import pkg.rt.sys.map
@@ -63,6 +65,9 @@ pub(pkg) const WAITING: USize = 52
 
 /// Whether the deep drop chain has been told of.
 pub(pkg) const WARNED: USize = 54
+
+/// The scratch arenas that are not checked out.
+pub(pkg) const SPARE_SCRATCH: USize = 57
 
 /// Whether the seed of hashing has been read, and the seed.
 pub(pkg) const SEED_SET: USize = 55
@@ -847,6 +852,12 @@ fn write_number(var out: Formatter, number: USize) {
 
 /// Says on standard error what the program ends without freeing.
 pub(pkg) fn report_leaks() {
+    release_spare_scratch()
+    // The report is reached through what registering leaves behind, so that a
+    // program that registers nothing does not carry it.
+    if leaks.report_registered() {
+        return
+    }
     let (blocks, bytes, _) = counts()
     if blocks == 0 {
         return
@@ -857,4 +868,5 @@ pub(pkg) fn report_leaks() {
     let _ = out.write(" raw blocks, ")
     write_number(var out, bytes)
     let _ = out.write(" bytes\n")
+    leaks.fail_if_denied()
 }

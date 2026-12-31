@@ -1,0 +1,37 @@
+TITLE
+    type with drop glue allocated with Arena.alloc
+
+RULE
+    A value that runs code when it is dropped goes into an arena only by
+    `alloc_dropping`.
+
+WHY
+    The arena gives its memory back without looking at what is in it, so the
+    drop code would never run and what the value holds would be lost.
+
+WRONG
+        import std.mem.Arena
+
+        fn main() {
+            let arena = Arena.new()
+            var name = "a"
+            name.push('b')
+            let held = arena.alloc(name)
+        }
+
+RIGHT
+        import std.mem.Arena
+
+        fn main() {
+            let arena = Arena.new()
+            var name = "a"
+            name.push('b')
+            let held = arena.alloc_dropping(name)
+        }
+
+FIXES
+    1. Use `alloc_dropping`.
+    2. Put an id of the value in the arena, and keep the value elsewhere.
+
+SEE ALSO
+    E4003

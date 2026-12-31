@@ -1,6 +1,6 @@
 //! Operators, assignment, places and casts.
 
-use mote_base::{Code, Span};
+use mote_base::{Code, Span, Symbol};
 use mote_syntax::ast::{self, AstNode};
 use mote_syntax::{SyntaxElement, SyntaxNode, SyntaxToken};
 
@@ -54,6 +54,8 @@ pub(super) enum Place {
     /// The root binding cannot change.
     Immutable(crate::body::LocalId),
     Temporary,
+    /// A field of a class that is set only at construction.
+    Fixed(Symbol),
 }
 
 /// The operator token of a node.
@@ -399,18 +401,47 @@ impl Checker<'_, '_> {
         (right, Ty::Error)
     }
 
+    /// The name of a field reached through a class reference, and whether it
+    /// is `var`.
+    fn class_field(&mut self, base: ExprId, field: u32) -> Option<(Symbol, bool)> {
+        let ty = self.ty_of(base);
+        let Ty::Adt(def, _) = self.table.resolve(ty) else {
+            return None;
+        };
+        if !self.map.is_class(def) {
+            return None;
+        }
+        let adt = self.adt(def)?;
+        let field = adt.variants.first()?.fields.get(field as usize)?;
+        Some((field.name, field.mutable))
+    }
+
+    /// Whether a value of `ty` is a reference to a class object.
+    pub(super) fn is_class_ty(&mut self, ty: Ty) -> bool {
+        matches!(self.table.resolve(ty), Ty::Adt(def, _) if self.map.is_class(def))
+    }
+
     /// Where the value `id` is, asked in order to change it.
     pub(super) fn place(&mut self, id: ExprId) -> Place {
         match self.body.expr(id).kind {
             ExprKind::Local(local) => {
                 self.changed.push(local);
+                let name = self.body.local(local).name;
+                // The receiver of a class method is one reference among many.
+                if name.as_str() == "self" && self.is_class_ty(self.body.local(local).ty) {
+                    return Place::Fixed(name);
+                }
                 if self.body.local(local).mutable {
                     Place::Mutable
                 } else {
                     Place::Immutable(local)
                 }
             }
-            ExprKind::Field { base, .. } => self.place(base),
+            ExprKind::Field { base, field } => match self.class_field(base, field) {
+                Some((_, true)) => Place::Mutable,
+                Some((name, false)) => Place::Fixed(name),
+                None => self.place(base),
+            },
             // An element of a `MutSlice` is written whatever holds the slice.
             ExprKind::Index { base, .. } => {
                 if let ExprKind::Index { written, .. } = &mut self.body.exprs[id as usize].kind {
@@ -427,6 +458,10 @@ impl Checker<'_, '_> {
             }
             ExprKind::Deref(reference) if self.is_read_reference(self.ty_of(reference)) => {
                 Place::ReadOnly
+            }
+            // An `ArenaRef` names a shared place, written like a class field.
+            ExprKind::Deref(reference) if self.is_arena_ref(self.ty_of(reference)) => {
+                Place::Mutable
             }
             // A `MutRef` names a place that may change.
             ExprKind::Deref(reference) => {
@@ -445,7 +480,7 @@ impl Checker<'_, '_> {
         else {
             return self.poison(span);
         };
-        let place = self.expr(&target, None);
+        let place = self.place_expr(&target);
         let through = self.writes_through_index(place);
         let held = if through {
             self.place_through_index(place)
@@ -482,6 +517,26 @@ impl Checker<'_, '_> {
                     "an element of a `Slice` cannot be assigned to",
                     "A `Slice` is read only.",
                     "take a `MutSlice`",
+                );
+            }
+            Place::Fixed(name) if name.as_str() == "self" => {
+                let at = self.body.expr(place).span;
+                self.report(
+                    Code::E2041,
+                    at,
+                    "`self` of a class cannot be replaced",
+                    "A method is called on an object through a reference that stays.",
+                    "change the `var` fields of the object",
+                );
+            }
+            Place::Fixed(name) => {
+                let at = self.body.expr(place).span;
+                self.report(
+                    Code::E2041,
+                    at,
+                    format!("the field `{name}` cannot be changed"),
+                    "A class field is assigned after construction only when it is `var`.",
+                    "declare the field with `var`",
                 );
             }
             Place::Temporary => {

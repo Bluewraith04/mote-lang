@@ -60,7 +60,7 @@ fn held_params(cx: &Cx<'_>, map: &DefMap) -> Holds {
     loop {
         let mut changed = false;
         for data in &map.defs {
-            if !matches!(data.kind, DefKind::Struct | DefKind::Enum) {
+            if !matches!(data.kind, DefKind::Struct | DefKind::Class | DefKind::Enum) {
                 continue;
             }
             let (_, params) = held(cx, data.def, &holds);
@@ -93,7 +93,7 @@ fn recursive_types(cx: &Cx<'_>, map: &DefMap) {
             }
             // A cycle through an earlier type was reported there.
             let later = map.index.get(&next).is_some_and(|&i| i as usize > at);
-            if later && seen.insert(next) {
+            if later && !map.is_class(next) && seen.insert(next) {
                 pending.extend(held(cx, next, &holds).0);
             }
         }
@@ -144,7 +144,7 @@ fn overlapping_methods(cx: &Cx<'_>, map: &DefMap) {
 /// E2555: `value.name` must mean one thing.
 fn shared_names(cx: &Cx<'_>, map: &DefMap) {
     for data in &map.defs {
-        if data.kind != DefKind::Struct || data.methods.is_empty() {
+        if !matches!(data.kind, DefKind::Struct | DefKind::Class) || data.methods.is_empty() {
             continue;
         }
         let signature = item_signature(cx, data.def);
@@ -239,7 +239,7 @@ fn unused_imports(cx: &Cx<'_>, map: &DefMap, extends: Vec<u32>) {
         }
         match data.kind {
             DefKind::Alias => used.extend(alias_type(cx, data.def).imports),
-            DefKind::Struct | DefKind::Enum => {
+            DefKind::Struct | DefKind::Class | DefKind::Enum => {
                 used.extend(&item_signature(cx, data.def).imports);
                 used.extend(&field_defaults(cx, data.def).imports);
             }
@@ -256,7 +256,7 @@ fn unused_imports(cx: &Cx<'_>, map: &DefMap, extends: Vec<u32>) {
             }
             DefKind::Module | DefKind::AssocType | DefKind::Closure => {}
         }
-        if matches!(data.kind, DefKind::Struct | DefKind::Enum) {
+        if matches!(data.kind, DefKind::Struct | DefKind::Class | DefKind::Enum) {
             used.extend(&predicates_of(cx, data.def).imports);
         }
     }

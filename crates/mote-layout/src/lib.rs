@@ -180,13 +180,22 @@ fn adt(cx: &Cx<'_>, def: DefId, args: TyList, target: Target) -> Option<Layout> 
     if def_map(cx, ()).array_def() == Some(def) {
         return array(cx, def, args, target);
     }
+    let spec = target.spec();
+    if def_map(cx, ()).is_class(def) {
+        return Some(scalar(pointer(spec)));
+    }
     // A signature that needs its own layout has none, and was reported.
     let adt = adt_instance(cx, (def, args))?;
-    let spec = target.spec();
     if adt.is_c_like() {
         let discriminants: Vec<i128> = adt.variants.iter().map(|v| v.discriminant).collect();
         return Some(aggregate::c_like(&discriminants));
     }
+    of_fields(cx, def, &adt, target)
+}
+
+/// The layout of the fields of a struct, or of the variants of an enum.
+fn of_fields(cx: &Cx<'_>, def: DefId, adt: &AdtSig, target: Target) -> Option<Layout> {
+    let spec = target.spec();
     // Every field is read, so each one that is too large is reported.
     let variants: Vec<Vec<Option<Arc<Layout>>>> = adt
         .variants
@@ -206,7 +215,7 @@ fn adt(cx: &Cx<'_>, def: DefId, args: TyList, target: Target) -> Option<Layout> 
     } else {
         aggregate::structure(&variants.remove(0), max)
     };
-    layout.map_err(|at| too_large(cx, def, &adt, at, spec)).ok()
+    layout.map_err(|at| too_large(cx, def, adt, at, spec)).ok()
 }
 
 /// What two structs of `std.mem` change in the layout of their one field.
@@ -250,4 +259,24 @@ query! {
         };
         layout.map(Arc::new)
     }
+}
+
+query! {
+    /// The layout of the fields of one instance of a class, which follow the
+    /// header of the object. `None` stands for one that is too large.
+    pub struct PayloadLayout as fn payload_layout(cx, key: (DefId, TyList, Target)) -> Option<Arc<Layout>>,
+    recover = payload_of_itself
+    {
+        let (def, args, target) = key;
+        let adt = adt_instance(cx, (def, args))?;
+        of_fields(cx, def, &adt, target).map(Arc::new)
+    }
+}
+
+fn payload_of_itself(
+    _: &Cx<'_>,
+    _: (DefId, TyList, Target),
+    _: &[Participant],
+) -> Option<Arc<Layout>> {
+    None
 }

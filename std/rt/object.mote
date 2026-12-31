@@ -281,7 +281,7 @@ pub(pkg) unsafe fn destroy(object: USize, kind: USize, var drop: fn(USize, USize
 }
 
 /// Calls the function of one object at `glue` with `object`.
-unsafe fn run_glue(glue: USize, object: USize) {
+pub(pkg) unsafe fn run_glue(glue: USize, object: USize) {
     // The compiler writes this body.
     sys.contract_violated()
 }
@@ -325,5 +325,88 @@ pub(pkg) unsafe fn dispose(object: USize, glue: USize, ordered: Bool) {
             waiting.initialize(pending)
         }
         set_entry(kept(DEPTH), depth)
+    }
+}
+
+/// The strong count of an object while its `drop` runs, so that a copy made
+/// meanwhile does not destroy it again.
+const DYING: UInt32 = 1073741824
+
+/// Counts the weak reference that the strong ones of a class object share.
+pub(pkg) unsafe fn hold_first_weak(object: USize) {
+    // SAFETY: the caller states a new object.
+    unsafe {
+        set_word(object + WEAK, 1)
+    }
+}
+
+/// Marks an object whose last reference is gone before its `drop` runs.
+pub(pkg) unsafe fn begin_drop(object: USize) {
+    // SAFETY: the caller states a dead object that is not freed.
+    unsafe {
+        set_word(object + FLAGS, MAIN_OWNER << 2)
+        set_word(object + LOCAL, DYING)
+    }
+}
+
+/// Faults when the `drop` of an object kept a reference to it.
+pub(pkg) unsafe fn end_drop(object: USize) {
+    // SAFETY: the object is not freed yet.
+    unsafe {
+        if word(object + LOCAL) != DYING {
+            heap_fault("fault: a `drop` kept a reference to its object\n")
+        }
+        set_word(object + LOCAL, 0)
+    }
+}
+
+/// Adds a weak reference.
+pub(pkg) unsafe fn retain_weak(object: USize) {
+    // SAFETY: the caller states an object that is not freed.
+    unsafe {
+        let at = (object + WEAK) as UnsafeMutableRawPointer
+        if atomic_add32(at, 1) >= ATOMIC_MAX {
+            heap_fault("fault: refcount overflow\n")
+        }
+    }
+}
+
+/// Drops a weak reference; `true` when the memory is to be freed.
+pub(pkg) unsafe fn release_weak(object: USize) -> Bool {
+    // SAFETY: the caller states an object and a weak reference to it.
+    unsafe {
+        if word(object + WEAK) == 1 {
+            return true
+        }
+        atomic_add32((object + WEAK) as UnsafeMutableRawPointer, UInt32.MAX) == 1
+    }
+}
+
+/// Whether an object that is not freed has a reference and is not in its `drop`.
+pub(pkg) unsafe fn alive(object: USize) -> Bool {
+    // SAFETY: the caller states an object that is not freed.
+    unsafe {
+        let strong = count(object)
+        strong != 0 && strong < DYING || word(object + FLAGS) & IMMORTAL != 0
+    }
+}
+
+/// Adds a strong reference to an object that is alive; `false` for a dead one.
+pub(pkg) unsafe fn upgrade(object: USize) -> Bool {
+    // SAFETY: the caller states an object that is not freed.
+    unsafe {
+        if !alive(object) {
+            return false
+        }
+        retain(object)
+        true
+    }
+}
+
+/// The weak references to an object, the one of the strong ones included.
+pub(pkg) unsafe fn weak_count(object: USize) -> UInt32 {
+    // SAFETY: the caller states an object that is not freed.
+    unsafe {
+        word(object + WEAK)
     }
 }

@@ -192,7 +192,10 @@ impl Checker<'_, '_> {
         match entity {
             Entity::Primitive(ty) => Some(ty),
             Entity::Def(def)
-                if matches!(self.kind_of(def), Some(DefKind::Struct | DefKind::Enum)) =>
+                if matches!(
+                    self.kind_of(def),
+                    Some(DefKind::Struct | DefKind::Class | DefKind::Enum)
+                ) =>
             {
                 let generics = generics_of(self.cx, def);
                 let mut args = self.open_arguments(&generics);
@@ -268,7 +271,7 @@ impl Checker<'_, '_> {
         let member = self.member_of(entity, name, span);
         let of_type = matches!(entity, Entity::Def(def) if matches!(
             self.kind_of(def),
-            Some(DefKind::Struct | DefKind::Enum | DefKind::Trait)
+            Some(DefKind::Struct | DefKind::Class | DefKind::Enum | DefKind::Trait)
         ));
         if of_type {
             written.owner = std::mem::take(&mut written.own);

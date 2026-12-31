@@ -1,0 +1,792 @@
+//! The registry of the class objects and arenas a program holds, and the
+//! report of those it ends with.
+//!
+//! The registry is 64 open addressed tables chosen by address. A table is a
+//! block of records, each of [`RECORD`] words. The word of an empty slot is 0
+//! and of a removed one is 1.
+
+import pkg.arena.stats
+import pkg.fmt.Formatter
+import pkg.fmt.stderr
+import pkg.mem.UnsafeMutablePointer
+import pkg.mem.UnsafePointer
+import pkg.mem.size
+import pkg.mem.slice_at
+import pkg.mem.text_data
+import pkg.rt.alloc.hand_back
+import pkg.rt.alloc.kept
+import pkg.rt.alloc.obtain
+import pkg.rt.object
+import pkg.sys
+
+// The words of a record.
+const OBJECT: USize = 0
+const NAME: USize = 1
+const NAME_LENGTH: USize = 2
+const SITE: USize = 3
+const SITE_LENGTH: USize = 4
+const BYTES: USize = 5
+const TRACE: USize = 6
+const RECORD: USize = 7
+
+const SHARDS: USize = 64
+
+// The words of a table before its records.
+const ROOM: USize = 0
+const USED: USize = 1
+const HEAD: USize = 2
+
+const REMOVED: USize = 1
+
+/// The trace of a record that is of an arena, which holds no references.
+pub(pkg) const ARENA_RECORD: USize = 1
+
+// The words of the heap this module keeps: the tables, and while a report
+// traces, the edges found.
+const TABLES: USize = 58
+
+const EDGES: USize = 59
+
+const REPORTER: USize = 60
+
+/// Whether the build registers its objects.
+pub(pkg) fn tracking() -> Bool {
+    // The compiler writes this body.
+    sys.contract_violated()
+}
+
+/// Whether a leak ends the program with the status 101.
+fn denied() -> Bool {
+    // The compiler writes this body.
+    sys.contract_violated()
+}
+
+/// Whether the report is JSON lines.
+fn as_json() -> Bool {
+    // The compiler writes this body.
+    sys.contract_violated()
+}
+
+unsafe fn get(at: USize) -> USize {
+    // SAFETY: the caller states the word.
+    unsafe {
+        (at as UnsafePointer<USize>).read()
+    }
+}
+
+unsafe fn put(at: USize, value: USize) {
+    // SAFETY: the caller states the word.
+    unsafe {
+        (at as UnsafeMutablePointer<USize>).initialize(value)
+    }
+}
+
+fn word(base: USize, index: USize) -> USize {
+    base + index * size<USize>()
+}
+
+fn words(count: USize) -> USize {
+    let bytes = count * size<USize>()
+    // SAFETY: the block is given back with the same size.
+    let found = unsafe {
+        obtain(bytes, size<USize>())
+    }
+    if found == 0 {
+        sys.contract_violated()
+    }
+    var at: USize = 0
+    while at < count {
+        // SAFETY: the word is inside the new block.
+        unsafe {
+            put(word(found, at), 0)
+        }
+        at += 1
+    }
+    found
+}
+
+unsafe fn give_back(block: USize, count: USize) {
+    // SAFETY: the caller states a block of `count` words.
+    unsafe {
+        hand_back(block, count * size<USize>(), size<USize>())
+    }
+}
+
+fn shard_of(object: USize) -> USize {
+    object / 16 % SHARDS
+}
+
+/// The word that holds the table of `object`.
+fn table_slot(object: USize) -> USize {
+    // SAFETY: the word is of the heap, and the block has a word for each shard.
+    unsafe {
+        if get(kept(TABLES)) == 0 {
+            put(kept(TABLES), words(SHARDS))
+        }
+        word(get(kept(TABLES)), shard_of(object))
+    }
+}
+
+fn record_at(table: USize, index: USize) -> USize {
+    word(table, HEAD + index * RECORD)
+}
+
+/// The record of `object` in `table`, or the slot it would take.
+unsafe fn find(table: USize, object: USize) -> USize {
+    // SAFETY: the caller states a table with an empty slot.
+    unsafe {
+        let room = get(word(table, ROOM))
+        var index = object / 16 / SHARDS % room
+        loop {
+            let record = record_at(table, index)
+            let held = get(record)
+            if held == object || held == 0 {
+                return record
+            }
+            index = (index + 1) % room
+        }
+    }
+}
+
+unsafe fn copy_record(from: USize, to: USize) {
+    // SAFETY: the caller states two records.
+    unsafe {
+        var at: USize = 0
+        while at < RECORD {
+            put(word(to, at), get(word(from, at)))
+            at += 1
+        }
+    }
+}
+
+/// Makes room in the table at `slot` for one more record.
+unsafe fn grow(slot: USize) {
+    // SAFETY: the caller states the word of a table.
+    unsafe {
+        let old = get(slot)
+        var room: USize = 0
+        var used: USize = 0
+        if old != 0 {
+            room = get(word(old, ROOM))
+            used = get(word(old, USED))
+        }
+        if old != 0 && (used + 1) * 4 < room * 3 {
+            return
+        }
+        let wider = if room == 0 { 8 } else { room * 2 }
+        let new = words(HEAD + wider * RECORD)
+        put(word(new, ROOM), wider)
+        var kept_records: USize = 0
+        var index: USize = 0
+        while index < room {
+            let record = record_at(old, index)
+            if get(record) > REMOVED {
+                copy_record(record, find(new, get(record)))
+                kept_records += 1
+            }
+            index += 1
+        }
+        put(word(new, USED), kept_records)
+        put(slot, new)
+        if old != 0 {
+            give_back(old, HEAD + room * RECORD)
+        }
+    }
+}
+
+/// The address of `report_glue`, or 0 in a build that registers nothing.
+fn reporter() -> USize {
+    // The compiler writes this body.
+    sys.contract_violated()
+}
+
+/// Reports the registered objects, if this build registers any. Gives whether
+/// the report named anything.
+pub(pkg) fn report_registered() -> Bool {
+    if !tracking() {
+        return false
+    }
+    // SAFETY: the word is of the heap.
+    unsafe {
+        let glue = get(kept(REPORTER))
+        if glue == 0 {
+            return false
+        }
+        object.run_glue(glue, 0)
+        get(kept(REPORTER)) == 0
+    }
+}
+
+/// Writes the report and, if it names anything, clears the reporter.
+fn report_glue(object: USize) {
+    if report() {
+        fail_if_denied()
+        // SAFETY: the word is of the heap.
+        unsafe {
+            put(kept(REPORTER), 0)
+        }
+    }
+}
+
+/// Registers an object with its type, where it was made and its size.
+pub(pkg) fn register(object: USize, name: StrSlice, site: StrSlice, bytes: USize, trace: USize) {
+    let slot = table_slot(object)
+    // SAFETY: the table has room after `grow`.
+    unsafe {
+        grow(slot)
+        let table = get(slot)
+        let record = find(table, object)
+        if get(record) == 0 {
+            put(word(table, USED), get(word(table, USED)) + 1)
+        }
+        put(word(record, OBJECT), object)
+        put(word(record, NAME), text_data(name).address())
+        put(word(record, NAME_LENGTH), name.len() as USize)
+        put(word(record, SITE), text_data(site).address())
+        put(word(record, SITE_LENGTH), site.len() as USize)
+        put(word(record, BYTES), bytes)
+        put(word(record, TRACE), trace)
+        put(kept(REPORTER), reporter())
+    }
+}
+
+/// Removes an object that was given back.
+pub(pkg) fn forget(object: USize) {
+    let slot = table_slot(object)
+    // SAFETY: a table has an empty slot.
+    unsafe {
+        let table = get(slot)
+        if table == 0 {
+            return
+        }
+        let record = find(table, object)
+        if get(record) == object {
+            put(record, REMOVED)
+        }
+    }
+}
+
+/// The text of static bytes at `data`.
+fn text_at(data: USize, length: USize) -> StrSlice {
+    // SAFETY: the bytes are those of a text of the program, which stay.
+    unsafe {
+        let bytes = slice_at<UInt8>(data as UnsafePointer<UInt8>, length as Int)
+        StrSlice.from_utf8_unchecked(bytes)
+    }
+}
+
+/// A reference found by a trace: the object named and the field that names it.
+struct Edge {
+    to: USize
+    field: USize
+    length: USize
+}
+
+/// What a trace collects. The trace code states the field before the
+/// references it holds.
+struct Found {
+    field: USize
+    length: USize
+    edges: List<Edge>
+}
+
+unsafe fn found() -> UnsafeMutablePointer<Found> {
+    // SAFETY: a report put the address of its collection in the word.
+    unsafe {
+        get(kept(EDGES)) as UnsafeMutablePointer<Found>
+    }
+}
+
+/// States the field that the next references are in.
+pub(pkg) fn label(field: StrSlice) {
+    // SAFETY: a trace runs only while a report collects.
+    unsafe {
+        var now = found().read()
+        now.field = text_data(field).address()
+        now.length = field.len() as USize
+        found().initialize(now)
+    }
+}
+
+/// States a strong reference held by the object being traced.
+pub(pkg) fn edge(to: USize) {
+    // SAFETY: a trace runs only while a report collects.
+    unsafe {
+        var now = found().read()
+        now.edges.push(Edge { to: to, field: now.field, length: now.length })
+        found().initialize(now)
+    }
+}
+
+/// The records of every table.
+fn records() -> List<USize> {
+    var out: List<USize> = List.new()
+    // SAFETY: the words are of the heap and of the tables.
+    unsafe {
+        let tables = get(kept(TABLES))
+        if tables == 0 {
+            return out
+        }
+        var shard: USize = 0
+        while shard < SHARDS {
+            let table = get(word(tables, shard))
+            if table != 0 {
+                var index: USize = 0
+                while index < get(word(table, ROOM)) {
+                    if get(record_at(table, index)) > REMOVED {
+                        out.push(record_at(table, index))
+                    }
+                    index += 1
+                }
+            }
+            shard += 1
+        }
+    }
+    out
+}
+
+/// Gives back the tables.
+fn clear() {
+    // SAFETY: the words are of the heap and of the tables, read no more.
+    unsafe {
+        let tables = get(kept(TABLES))
+        if tables == 0 {
+            return
+        }
+        var shard: USize = 0
+        while shard < SHARDS {
+            let table = get(word(tables, shard))
+            if table != 0 {
+                give_back(table, HEAD + get(word(table, ROOM)) * RECORD)
+            }
+            shard += 1
+        }
+        give_back(tables, SHARDS)
+        put(kept(TABLES), 0)
+    }
+}
+
+fn number(record: USize, at: USize) -> USize {
+    // SAFETY: the caller names a record.
+    unsafe {
+        get(word(record, at))
+    }
+}
+
+fn name_of(record: USize) -> StrSlice {
+    text_at(number(record, NAME), number(record, NAME_LENGTH))
+}
+
+fn site_of(record: USize) -> StrSlice {
+    text_at(number(record, SITE), number(record, SITE_LENGTH))
+}
+
+/// By type and then by where it was made.
+fn by_kind(a: USize, b: USize) -> Ordering {
+    match name_of(a).cmp(name_of(b)) {
+        Ordering.Equal => site_of(a).cmp(site_of(b)),
+        other => other,
+    }
+}
+
+/// The objects and the references between them. The references of node `n` are
+/// those from `start[n]` to `start[n + 1]`.
+struct Graph {
+    nodes: List<USize>
+    start: List<Int>
+    to: List<Int>
+    field: List<Edge>
+}
+
+/// The node of the object at `address`, or -1.
+fn node_at(sorted: List<(USize, Int)>, address: USize) -> Int {
+    var low = 0
+    var high = sorted.len()
+    while low < high {
+        let middle = (low + high) / 2
+        let (held, node) = sorted[middle]
+        if held == address {
+            return node
+        }
+        if held < address {
+            low = middle + 1
+        } else {
+            high = middle
+        }
+    }
+    return -1
+}
+
+fn graph(var nodes: List<USize>) -> Graph {
+    nodes.sort_by(|a, b| by_kind(a, b))
+    var sorted: List<(USize, Int)> = List.new()
+    var at = 0
+    while at < nodes.len() {
+        sorted.push((number(nodes[at], OBJECT), at))
+        at += 1
+    }
+    sorted.sort_by(|a, b| a.0.cmp(b.0))
+    var out = Graph { nodes: nodes, start: List.new(), to: List.new(), field: List.new() }
+    let wide = size<Found>() / size<USize>()
+    let held = words(wide)
+    // SAFETY: the word names the collection while the traces run.
+    unsafe {
+        (held as UnsafeMutablePointer<Found>).initialize(Found {
+            field: 0,
+            length: 0,
+            edges: List.new(),
+        })
+        put(kept(EDGES), held)
+    }
+    at = 0
+    while at < out.nodes.len() {
+        out.start.push(out.to.len())
+        let record = out.nodes[at]
+        let trace = number(record, TRACE)
+        if trace > ARENA_RECORD {
+            // SAFETY: the trace is that of the type of the object.
+            unsafe {
+                object.run_glue(trace, number(record, OBJECT))
+                var now = found().read()
+                var next = 0
+                while next < now.edges.len() {
+                    let reference = now.edges[next]
+                    let target = node_at(sorted, reference.to)
+                    if target >= 0 {
+                        out.to.push(target)
+                        out.field.push(reference)
+                    }
+                    next += 1
+                }
+                now.edges.clear()
+                found().initialize(now)
+            }
+        }
+        at += 1
+    }
+    out.start.push(out.to.len())
+    // SAFETY: the collection is taken out, to be dropped, and its block given back.
+    unsafe {
+        let done = found().read()
+        give_back(held, wide)
+    }
+    out
+}
+
+/// The strongly connected component of each node, numbered from 0, found
+/// without recursion.
+fn components(graph: Graph) -> List<Int> {
+    let count = graph.nodes.len()
+    var index: List<Int> = List.filled(count, -1)
+    var low: List<Int> = List.filled(count, 0)
+    var part: List<Int> = List.filled(count, -1)
+    var next: List<Int> = List.filled(count, 0)
+    var open: List<Int> = List.new()
+    var walk: List<Int> = List.new()
+    var seen = 0
+    var parts = 0
+    var root = 0
+    while root < count {
+        if index[root] < 0 {
+            walk.push(root)
+        }
+        while !walk.is_empty() {
+            let node = walk[walk.len() - 1]
+            if index[node] < 0 {
+                index[node] = seen
+                low[node] = seen
+                next[node] = graph.start[node]
+                seen += 1
+                open.push(node)
+            }
+            if next[node] < graph.start[node + 1] {
+                let target = graph.to[next[node]]
+                next[node] += 1
+                if index[target] < 0 {
+                    walk.push(target)
+                } else if part[target] < 0 && index[target] < low[node] {
+                    low[node] = index[target]
+                }
+                continue
+            }
+            let _ = walk.pop()
+            if !walk.is_empty() {
+                let parent = walk[walk.len() - 1]
+                if low[node] < low[parent] {
+                    low[parent] = low[node]
+                }
+            }
+            if low[node] == index[node] {
+                loop {
+                    let member = open[open.len() - 1]
+                    let _ = open.pop()
+                    part[member] = parts
+                    if member == node {
+                        break
+                    }
+                }
+                parts += 1
+            }
+        }
+        root += 1
+    }
+    part
+}
+
+/// The references of a shortest cycle through `first` inside its component,
+/// each with the node that holds it, or nothing when there is none.
+fn cycle_from(graph: Graph, part: List<Int>, first: Int) -> List<(Int, Int)> {
+    let count = graph.nodes.len()
+    var came: List<Int> = List.filled(count, -1)
+    var from: List<Int> = List.filled(count, -1)
+    var queue: List<Int> = List.new()
+    queue.push(first)
+    var head = 0
+    var out: List<(Int, Int)> = List.new()
+    while head < queue.len() {
+        let node = queue[head]
+        head += 1
+        var at = graph.start[node]
+        while at < graph.start[node + 1] {
+            let target = graph.to[at]
+            if target == first {
+                out.push((node, at))
+                var back = node
+                while back != first {
+                    out.push((from[back], came[back]))
+                    back = from[back]
+                }
+                out.reverse()
+                return out
+            }
+            if part[target] == part[first] && came[target] < 0 {
+                came[target] = at
+                from[target] = node
+                queue.push(target)
+            }
+            at += 1
+        }
+    }
+    out
+}
+
+fn write_number(var out: Formatter, value: USize) {
+    if value >= 10 {
+        write_number(var out, value / 10)
+    }
+    let _ = out.write_char((48 + (value % 10) as UInt8) as Char)
+}
+
+fn write_text(var out: Formatter, text: StrSlice) {
+    let _ = out.write(text)
+}
+
+/// `text` as a JSON string.
+fn write_quoted(var out: Formatter, text: StrSlice) {
+    write_text(var out, "\"")
+    for c in text.chars() {
+        if c == '"' || c == '\\' {
+            write_text(var out, "\\")
+        }
+        let _ = out.write_char(c)
+    }
+    write_text(var out, "\"")
+}
+
+/// A group of objects that leaked together.
+struct Group {
+    types: List<String>
+    sites: List<String>
+    count: USize
+    bytes: USize
+}
+
+fn owned(text: StrSlice) -> String {
+    var out = String.new()
+    out.push_str(text)
+    out
+}
+
+fn add_name(var names: List<String>, name: StrSlice) {
+    if name.len() > 0 && !names.contains(owned(name)) {
+        names.push(owned(name))
+    }
+}
+
+fn write_list(var out: Formatter, items: List<String>, quoted: Bool) {
+    var at = 0
+    while at < items.len() {
+        if at > 0 {
+            write_text(var out, ", ")
+        }
+        if quoted {
+            write_quoted(var out, items[at].as_str())
+        } else {
+            write_text(var out, items[at].as_str())
+        }
+        at += 1
+    }
+}
+
+fn write_json(var out: Formatter, kind: StrSlice, group: Group) {
+    write_text(var out, "{\"schema\": \"mote-leak/1\", \"kind\": \"")
+    write_text(var out, kind)
+    write_text(var out, "\", \"types\": [")
+    write_list(var out, group.types, true)
+    write_text(var out, "], \"sites\": [")
+    write_list(var out, group.sites, true)
+    write_text(var out, "], \"count\": ")
+    write_number(var out, group.count)
+    write_text(var out, ", \"bytes\": ")
+    write_number(var out, group.bytes)
+    write_text(var out, "}\n")
+}
+
+fn write_amount(var out: Formatter, group: Group) {
+    write_number(var out, group.count)
+    write_text(var out, " object")
+    if group.count != 1 {
+        write_text(var out, "s")
+    }
+    write_text(var out, ", ")
+    write_number(var out, group.bytes)
+    write_text(var out, " bytes")
+    if !group.sites.is_empty() {
+        write_text(var out, ", made at ")
+        write_list(var out, group.sites, false)
+    }
+}
+
+/// The cycle of the component of `first`, which has one.
+fn report_cycle(
+    var out: Formatter,
+    graph: Graph,
+    part: List<Int>,
+    first: Int,
+    path: List<(Int, Int)>,
+) {
+    var group = Group { types: List.new(), sites: List.new(), count: 0, bytes: 0 }
+    var at = first
+    while at < graph.nodes.len() {
+        if part[at] == part[first] {
+            let record = graph.nodes[at]
+            add_name(var group.types, name_of(record))
+            add_name(var group.sites, site_of(record))
+            group.count += 1
+            group.bytes += number(record, BYTES)
+        }
+        at += 1
+    }
+    if as_json() {
+        write_json(var out, "cycle", group)
+        return
+    }
+    write_text(var out, "leak cycle: ")
+    for (_, reference) in path {
+        let field = graph.field[reference]
+        write_text(var out, text_at(field.field, field.length))
+        write_text(var out, " -> ")
+    }
+    write_text(var out, name_of(graph.nodes[first]))
+    write_text(var out, " (")
+    write_amount(var out, group)
+    write_text(var out, ")\n")
+}
+
+fn report_group(var out: Formatter, record: USize, group: Group) {
+    if as_json() {
+        write_json(var out, "leak", group)
+        return
+    }
+    write_text(var out, "leak: `")
+    write_text(var out, name_of(record))
+    write_text(var out, "`, ")
+    write_amount(var out, group)
+    write_text(var out, "\n")
+}
+
+fn report_arena(var out: Formatter, state: USize) {
+    let (chunks, peak, pending) = stats(state)
+    if as_json() {
+        var types: List<String> = List.new()
+        types.push(owned("Arena"))
+        let group = Group { types: types, sites: List.new(), count: 1, bytes: peak }
+        write_json(var out, "leak", group)
+        return
+    }
+    write_text(var out, "leak: an arena never released (chunks: ")
+    write_number(var out, chunks)
+    write_text(var out, ", peak bytes: ")
+    write_number(var out, peak)
+    write_text(var out, ", pending drops: ")
+    write_number(var out, pending)
+    write_text(var out, ")\n")
+}
+
+/// Says on standard error what is still registered, a cycle by its path and
+/// the rest by type and place. Whether anything was.
+fn write_report() -> Bool {
+    let nodes = records()
+    if nodes.is_empty() {
+        return false
+    }
+    var held = nodes
+    let graph = graph(var held)
+    let part = components(graph)
+    var out = stderr()
+    var told: List<Bool> = List.filled(graph.nodes.len(), false)
+    var looped: List<Bool> = List.filled(graph.nodes.len(), false)
+    var at = 0
+    while at < graph.nodes.len() {
+        if !told[part[at]] {
+            let path = cycle_from(graph, part, at)
+            if !path.is_empty() {
+                told[part[at]] = true
+                looped[part[at]] = true
+                report_cycle(var out, graph, part, at, path)
+            }
+        }
+        at += 1
+    }
+    at = 0
+    while at < graph.nodes.len() {
+        let record = graph.nodes[at]
+        if looped[part[at]] {
+            at += 1
+            continue
+        }
+        if number(record, TRACE) == ARENA_RECORD {
+            report_arena(var out, number(record, OBJECT))
+            at += 1
+            continue
+        }
+        var group = Group { types: List.new(), sites: List.new(), count: 0, bytes: 0 }
+        add_name(var group.types, name_of(record))
+        add_name(var group.sites, site_of(record))
+        while at < graph.nodes.len() &&
+            !looped[part[at]] &&
+            by_kind(record, graph.nodes[at]) == Ordering.Equal
+        {
+            group.count += 1
+            group.bytes += number(graph.nodes[at], BYTES)
+            at += 1
+        }
+        report_group(var out, record, group)
+    }
+    true
+}
+
+/// Reports the leaked objects and gives back the registry. Whether there were
+/// any.
+pub(pkg) fn report() -> Bool {
+    let leaked = write_report()
+    clear()
+    leaked
+}
+
+/// Ends the program with the status of a leak, where the build asks for it.
+pub(pkg) fn fail_if_denied() {
+    if denied() {
+        sys.exit(101)
+    }
+}

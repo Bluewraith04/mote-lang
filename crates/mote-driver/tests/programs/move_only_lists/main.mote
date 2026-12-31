@@ -1,0 +1,22 @@
+@move_only
+@derive(Eq, Ord, TotalOrd)
+struct Id {
+    n: Int
+}
+
+fn main() {
+    var xs: List<Id> = List.new()
+    xs.push(Id { n: 3 })
+    xs.push(Id { n: 1 })
+    xs.push(Id { n: 2 })
+    xs.push(Id { n: 2 })
+    println(xs.contains(Id { n: 1 }))
+    println(xs.index_of(Id { n: 2 }) ?? -1)
+    xs.sort()
+    println(xs[0].n * 1000 + xs[1].n * 100 + xs[2].n * 10 + xs[3].n)
+    xs.dedup()
+    println(xs.len())
+    println(xs.binary_search(Id { n: 2 }) == Ok(1))
+    xs.sort_unstable()
+    println(xs == xs)
+}

@@ -410,7 +410,9 @@ impl Checker<'_, '_> {
         }
         let entity = entity.map(|entity| self.through_alias(entity, &mut written, span));
         match entity {
-            Some(Entity::Def(def)) if self.kind_of(def) == Some(DefKind::Struct) => {
+            Some(Entity::Def(def))
+                if matches!(self.kind_of(def), Some(DefKind::Struct | DefKind::Class)) =>
+            {
                 Some(Named::Variant(def, 0, written))
             }
             Some(Entity::Def(def)) if self.kind_of(def) == Some(DefKind::Const) => {

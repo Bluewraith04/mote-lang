@@ -1,0 +1,25 @@
+import std.hash.BuildHasher
+import std.hash.DefaultHasher
+
+struct Seeded {
+    seed: UInt64
+}
+
+extend Seeded: BuildHasher {
+    type Hasher = DefaultHasher
+
+    fn build_hasher(self) -> DefaultHasher {
+        DefaultHasher.new()
+    }
+}
+
+fn main() {
+    var m: Map<Int, Int, Seeded> = Map.with_hasher(Seeded { seed: 42 })
+    let _ = m.insert(1, 2)
+    println(m.hasher().seed)
+    var s: Set<Int, Seeded> = Set.with_hasher(Seeded { seed: 7 })
+    println(s.hasher().seed)
+    let plain: Map<Int, Int> = Map.new()
+    let h = plain.hasher()
+    println("ok")
+}

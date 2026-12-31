@@ -1,0 +1,11 @@
+import std.mem.Arena
+import std.mem.ArenaRef
+
+fn escape() -> ArenaRef<Int> {
+    let arena = Arena.new()
+    arena.alloc(1)
+}
+
+fn main() {
+    let held = escape()
+}

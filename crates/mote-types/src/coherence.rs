@@ -53,7 +53,7 @@ fn declarations(cx: &Cx<'_>, map: &DefMap, std: bool, diags: &mut Vec<Diag>) {
             DefKind::Trait => trait_item(cx, map, data, diags),
             DefKind::Extend => members(cx, map, data, diags),
             DefKind::Function => signature(cx, map, data, diags),
-            DefKind::Struct | DefKind::Enum => fields(cx, map, data, diags),
+            DefKind::Struct | DefKind::Class | DefKind::Enum => fields(cx, map, data, diags),
             DefKind::Alias
             | DefKind::Const
             | DefKind::AssocType
@@ -62,7 +62,7 @@ fn declarations(cx: &Cx<'_>, map: &DefMap, std: bool, diags: &mut Vec<Diag>) {
         }
         if matches!(
             data.kind,
-            DefKind::Function | DefKind::Struct | DefKind::Enum | DefKind::Extend
+            DefKind::Function | DefKind::Struct | DefKind::Class | DefKind::Enum | DefKind::Extend
         ) {
             vacuous(cx, map, data, diags);
         }
@@ -320,13 +320,13 @@ fn members(cx: &Cx<'_>, map: &DefMap, block: &DefData, diags: &mut Vec<Diag>) {
     }
 
     if map.lang_of(header.trait_) == Some(Lang::Drop)
-        && !matches!(header.self_ty(), Ty::Adt(def, _) if declared_move_only(cx, def))
+        && !matches!(header.self_ty(), Ty::Adt(def, _) if map.is_class(def) || declared_move_only(cx, def))
     {
         diags.push(error(
             Code::E3082,
             span,
             "`Drop` is on a type that is copied",
-            "Only a `@move_only` struct or enum has `Drop`; a copy would drop twice.",
+            "Only a class or a `@move_only` type has `Drop`; a copy would drop twice.",
             "add `@move_only` to the type",
         ));
     }

@@ -76,13 +76,13 @@ fn places_for(count: Int) -> Int {
     places
 }
 
-fn hash_of<K: Hash, S: BuildHasher>(hasher: S, key: K) -> UInt64 {
+fn hash_of<K: Hash + ?Copyable, S: BuildHasher>(hasher: S, key: K) -> UInt64 {
     var h = hasher.build_hasher()
     key.hash(var h)
     h.finish()
 }
 
-extend<K: Eq, V: ?Copyable> Table<K, V> {
+extend<K: Eq + ?Copyable, V: ?Copyable> Table<K, V> {
     fn empty() -> Table<K, V> {
         Table { slots: List.new(), index: List.new(), width: 1, live: 0 }
     }
@@ -277,7 +277,10 @@ extend<K: Eq, V: ?Copyable> Table<K, V> {
 }
 
 /// The place of the value of the entry at `position`.
-fn value_mut<K: Eq, V: ?Copyable>(slots: MutSlice<Slot<K, V>?>, position: Int) -> MutRef<V> {
+fn value_mut<K: Eq + ?Copyable, V: ?Copyable>(
+    slots: MutSlice<Slot<K, V>?>,
+    position: Int,
+) -> MutRef<V> {
     var open = slots
     match var open[position] {
         Some(var slot) => {
@@ -293,7 +296,7 @@ fn value_mut<K: Eq, V: ?Copyable>(slots: MutSlice<Slot<K, V>?>, position: Int) -
 }
 
 /// The place of the value of the entry at `position`, to be read.
-fn value_at<K: Eq, V: ?Copyable>(slots: Slice<Slot<K, V>?>, position: Int) -> Ref<V> {
+fn value_at<K: Eq + ?Copyable, V: ?Copyable>(slots: Slice<Slot<K, V>?>, position: Int) -> Ref<V> {
     // SAFETY: the place is only read, and the result borrows `slots`.
     unsafe {
         let open = mem.transmute<Slice<Slot<K, V>?>, MutSlice<Slot<K, V>?>>(slots)
@@ -303,7 +306,7 @@ fn value_at<K: Eq, V: ?Copyable>(slots: Slice<Slot<K, V>?>, position: Int) -> Re
 }
 
 /// The place of the key of the entry at `position`, to be read.
-fn key_at<K: Eq, V: ?Copyable>(slots: Slice<Slot<K, V>?>, position: Int) -> Ref<K> {
+fn key_at<K: Eq + ?Copyable, V: ?Copyable>(slots: Slice<Slot<K, V>?>, position: Int) -> Ref<K> {
     // SAFETY: the place is only read, and the result borrows `slots`, which
     // hold the key. `open` is only a name for them.
     unsafe {
@@ -319,14 +322,14 @@ fn key_at<K: Eq, V: ?Copyable>(slots: Slice<Slot<K, V>?>, position: Int) -> Ref<
 }
 
 /// Values found by their keys. Copies share the entries until one writes.
-pub struct Map<K: Eq + Hash, V: ?Copyable, S: BuildHasher = BuildDefaultHasher> {
+pub struct Map<K: Eq + Hash + ?Copyable, V: ?Copyable, S: BuildHasher = BuildDefaultHasher> {
     table: Table<K, V>
-    hasher: S
+    builder: S
 }
 
-extend<K: Eq + Hash, V: ?Copyable> Map<K, V> {
+extend<K: Eq + Hash + ?Copyable, V: ?Copyable> Map<K, V> {
     pub fn new() -> Map<K, V> {
-        Map { table: Table.empty(), hasher: BuildDefaultHasher.new() }
+        Map { table: Table.empty(), builder: BuildDefaultHasher.new() }
     }
 
     /// An empty map with room for `cap` entries.
@@ -346,9 +349,9 @@ extend<K: Eq + Hash, V: ?Copyable> Map<K, V> {
     }
 }
 
-extend<K: Eq + Hash, V: ?Copyable, S: BuildHasher> Map<K, V, S> {
+extend<K: Eq + Hash + ?Copyable, V: ?Copyable, S: BuildHasher> Map<K, V, S> {
     pub fn with_hasher(move hasher: S) -> Map<K, V, S> {
-        Map { table: Table.empty(), hasher: hasher }
+        Map { table: Table.empty(), builder: hasher }
     }
 
     pub fn with_capacity_and_hasher(cap: Int, move hasher: S) -> Map<K, V, S> {
@@ -366,24 +369,29 @@ extend<K: Eq + Hash, V: ?Copyable, S: BuildHasher> Map<K, V, S> {
     }
 
     /// The entries it can hold before it takes more room.
+    /// The hasher of the keys. The compiler writes this body.
+    pub fn hasher(self) -> Ref<S> {
+        loop {}
+    }
+
     pub fn capacity(self) -> Int {
         most(self.table.places())
     }
 
     pub fn contains_key(self, k: K) -> Bool {
-        self.table.position(hash_of(self.hasher, k), k).is_some()
+        self.table.position(hash_of(self.builder, k), k).is_some()
     }
 
     /// The place of the value of `k`, if it is here.
     pub fn get_ref(self, k: K) -> Ref<V>? {
-        match self.table.position(hash_of(self.hasher, k), k) {
+        match self.table.position(hash_of(self.builder, k), k) {
             Some(position) => Some(value_at(self.table.slots.as_slice(), position)),
             null => null,
         }
     }
 
     pub fn get_mut(var self, k: K) -> MutRef<V>? {
-        match self.table.position(hash_of(self.hasher, k), k) {
+        match self.table.position(hash_of(self.builder, k), k) {
             Some(position) => Some(value_mut(self.table.slots.as_mut_slice(), position)),
             null => null,
         }
@@ -391,7 +399,7 @@ extend<K: Eq + Hash, V: ?Copyable, S: BuildHasher> Map<K, V, S> {
 
     /// Puts `v` under `k`, and gives the value that was there.
     pub fn insert(var self, move k: K, move v: V) -> V? {
-        let hash = hash_of(self.hasher, k)
+        let hash = hash_of(self.builder, k)
         match self.table.position(hash, k) {
             Some(position) => match var self.table.slots[position] {
                 Some(var slot) => Some(mem.replace(var slot.value, v)),
@@ -406,7 +414,7 @@ extend<K: Eq + Hash, V: ?Copyable, S: BuildHasher> Map<K, V, S> {
 
     /// Takes the value of `k` out; the others keep their order.
     pub fn remove(var self, k: K) -> V? {
-        match self.table.find(hash_of(self.hasher, k), k) {
+        match self.table.find(hash_of(self.builder, k), k) {
             Some(found) => {
                 let slot = self.table.take(found, self.table.read(found) - 1)
                 Some(slot.value)
@@ -416,7 +424,7 @@ extend<K: Eq + Hash, V: ?Copyable, S: BuildHasher> Map<K, V, S> {
     }
 
     pub fn remove_entry(var self, k: K) -> (K, V)? {
-        match self.table.find(hash_of(self.hasher, k), k) {
+        match self.table.find(hash_of(self.builder, k), k) {
             Some(found) => {
                 let slot = self.table.take(found, self.table.read(found) - 1)
                 Some((slot.key, slot.value))
@@ -506,7 +514,7 @@ extend<K: Eq + Hash, V: ?Copyable, S: BuildHasher> Map<K, V, S> {
 
     /// The position of `k` in the order of the keys.
     pub fn index_of(self, k: K) -> Int? {
-        match self.table.position(hash_of(self.hasher, k), k) {
+        match self.table.position(hash_of(self.builder, k), k) {
             Some(position) => {
                 if self.table.live == self.table.slots.len() {
                     return Some(position)
@@ -540,7 +548,7 @@ extend<K: Eq + Hash, V: ?Copyable, S: BuildHasher> Map<K, V, S> {
 
     /// The entry of `k`, to be read, changed or filled.
     pub fn entry(var self, move k: K) -> Entry<K, V> {
-        let hash = hash_of(self.hasher, k)
+        let hash = hash_of(self.builder, k)
         match self.table.position(hash, k) {
             Some(position) => Entry.Occupied(OccupiedEntry {
                 table: place(var self.table),
@@ -555,10 +563,10 @@ extend<K: Eq + Hash, V: ?Copyable, S: BuildHasher> Map<K, V, S> {
     }
 }
 
-extend<K: Eq + Hash, V, S: BuildHasher> Map<K, V, S> {
+extend<K: Eq + Hash + ?Copyable, V, S: BuildHasher> Map<K, V, S> {
     /// The value of `k`, if it is here.
     pub fn get(self, k: K) -> V? {
-        match self.table.position(hash_of(self.hasher, k), k) {
+        match self.table.position(hash_of(self.builder, k), k) {
             Some(position) => match self.table.slots[position] {
                 Some(slot) => Some(slot.value),
                 null => null,
@@ -566,7 +574,9 @@ extend<K: Eq + Hash, V, S: BuildHasher> Map<K, V, S> {
             null => null,
         }
     }
+}
 
+extend<K: Eq + Hash, V, S: BuildHasher> Map<K, V, S> {
     pub fn keys(self) -> MapKeys<K, V> {
         MapKeys { slots: self.table.slots, at: 0 }
     }
@@ -578,41 +588,47 @@ extend<K: Eq + Hash, V, S: BuildHasher> Map<K, V, S> {
     pub fn iter(self) -> MapIter<K, V> {
         MapIter { slots: self.table.slots, at: 0 }
     }
+}
 
+extend<K: Eq + Hash, V: ?Copyable, S: BuildHasher> Map<K, V, S> {
+    pub fn iter_mut(var self) -> MapIterMut<K, V> {
+        MapIterMut { slots: self.table.slots.as_mut_slice(), at: 0 }
+    }
+}
+
+extend<K: Eq + Hash + ?Copyable, V: ?Copyable, S: BuildHasher> Map<K, V, S> {
     pub fn values_mut(var self) -> MapValuesMut<K, V> {
         MapValuesMut { slots: self.table.slots.as_mut_slice(), at: 0 }
     }
 
-    pub fn iter_mut(var self) -> MapIterMut<K, V> {
-        MapIterMut { slots: self.table.slots.as_mut_slice(), at: 0 }
-    }
-
     /// Takes every entry out, and walks them in order.
     pub fn drain(var self) -> MapDrain<K, V> {
-        let slots = self.table.slots
-        self.clear()
-        MapDrain { slots: slots, at: 0 }
+        var table = mem.replace(var self.table, Table.empty())
+        MapDrain { slots: mem.replace(var table.slots, List.new()), at: 0 }
     }
 }
 
 /// The entry of a key in a map, there or not.
 @borrow
-pub enum Entry<K: Eq, V: ?Copyable> { Occupied(OccupiedEntry<K, V>), Vacant(VacantEntry<K, V>) }
+pub enum Entry<K: Eq + ?Copyable, V: ?Copyable> {
+    Occupied(OccupiedEntry<K, V>),
+    Vacant(VacantEntry<K, V>),
+}
 
 @borrow
-pub struct OccupiedEntry<K: Eq, V: ?Copyable> {
+pub struct OccupiedEntry<K: Eq + ?Copyable, V: ?Copyable> {
     table: MutRef<Table<K, V>>
     position: Int
 }
 
 @borrow
-pub struct VacantEntry<K: Eq, V: ?Copyable> {
+pub struct VacantEntry<K: Eq + ?Copyable, V: ?Copyable> {
     table: MutRef<Table<K, V>>
     hash: UInt64
     sought: K
 }
 
-extend<K: Eq, V: ?Copyable> Entry<K, V> {
+extend<K: Eq + ?Copyable, V: ?Copyable> Entry<K, V> {
     /// The value of the entry, which is `default` if there was none.
     pub fn or_insert(move self, move default: V) -> MutRef<V> {
         match self {
@@ -654,7 +670,7 @@ extend<K: Eq, V: ?Copyable> Entry<K, V> {
     }
 }
 
-extend<K: Eq, V: ?Copyable> OccupiedEntry<K, V> {
+extend<K: Eq + ?Copyable, V: ?Copyable> OccupiedEntry<K, V> {
     pub fn key(self) -> Ref<K> {
         key_at(self.table.slots.as_slice(), self.position)
     }
@@ -703,14 +719,10 @@ extend<K: Eq, V: ?Copyable> OccupiedEntry<K, V> {
     }
 }
 
-extend<K: Eq, V: ?Copyable> VacantEntry<K, V> {
+extend<K: Eq + ?Copyable, V: ?Copyable> VacantEntry<K, V> {
+    /// The key that was looked for. The compiler writes this body.
     pub fn key(self) -> Ref<K> {
-        // SAFETY: the place is only read, and the result borrows `self`.
-        unsafe {
-            var sought = self.sought
-            let at = mem.transmute<MutRef<K>, USize>(place(var sought))
-            mem.transmute<USize, Ref<K>>(at)
-        }
+        loop {}
     }
 
     pub fn into_key(move self) -> K {
@@ -725,12 +737,12 @@ extend<K: Eq, V: ?Copyable> VacantEntry<K, V> {
 }
 
 /// The keys of a map, in order.
-pub struct MapKeys<K: Eq, V> {
+pub struct MapKeys<K: Eq, V: ?Copyable> {
     slots: List<Slot<K, V>?>
     at: Int
 }
 
-extend<K: Eq, V> MapKeys<K, V>: Iter {
+extend<K: Eq, V: ?Copyable> MapKeys<K, V>: Iter {
     type Item = K
 
     fn next(var self) -> K? {
@@ -747,12 +759,12 @@ extend<K: Eq, V> MapKeys<K, V>: Iter {
 }
 
 /// The values of a map, in the order of the keys.
-pub struct MapValues<K: Eq, V> {
+pub struct MapValues<K: Eq + ?Copyable, V> {
     slots: List<Slot<K, V>?>
     at: Int
 }
 
-extend<K: Eq, V> MapValues<K, V>: Iter {
+extend<K: Eq + ?Copyable, V> MapValues<K, V>: Iter {
     type Item = V
 
     fn next(var self) -> V? {
@@ -792,12 +804,12 @@ extend<K: Eq, V> MapIter<K, V>: Iter {
 
 /// The places of the values of a map, to be changed.
 @borrow
-pub struct MapValuesMut<K: Eq, V> {
+pub struct MapValuesMut<K: Eq + ?Copyable, V: ?Copyable> {
     slots: MutSlice<Slot<K, V>?>
     at: Int
 }
 
-extend<K: Eq, V> MapValuesMut<K, V>: Iter {
+extend<K: Eq + ?Copyable, V: ?Copyable> MapValuesMut<K, V>: Iter {
     type Item = MutRef<V>
 
     fn next(var self) -> MutRef<V>? {
@@ -818,12 +830,12 @@ extend<K: Eq, V> MapValuesMut<K, V>: Iter {
 
 /// The keys of a map with the places of their values.
 @borrow
-pub struct MapIterMut<K: Eq, V> {
+pub struct MapIterMut<K: Eq, V: ?Copyable> {
     slots: MutSlice<Slot<K, V>?>
     at: Int
 }
 
-extend<K: Eq, V> MapIterMut<K, V>: Iter {
+extend<K: Eq, V: ?Copyable> MapIterMut<K, V>: Iter {
     type Item = (K, MutRef<V>)
 
     fn next(var self) -> (K, MutRef<V>)? {
@@ -845,8 +857,8 @@ extend<K: Eq, V> MapIterMut<K, V>: Iter {
     }
 }
 
-/// The entries a map had, in order.
-pub struct MapDrain<K: Eq, V> {
+/// The entries a map had, in order. `for` walks those that can be copied.
+pub struct MapDrain<K: Eq + ?Copyable, V: ?Copyable> {
     slots: List<Slot<K, V>?>
     at: Int
 }
@@ -855,10 +867,21 @@ extend<K: Eq, V> MapDrain<K, V>: Iter {
     type Item = (K, V)
 
     fn next(var self) -> (K, V)? {
+        self.take_next()
+    }
+}
+
+extend<K: Eq + ?Copyable, V: ?Copyable> MapDrain<K, V> {
+    /// The next entry, which the caller owns.
+    pub fn next(var self) -> (K, V)? {
+        self.take_next()
+    }
+
+    fn take_next(var self) -> (K, V)? {
         while self.at < self.slots.len() {
             let at = self.at
             self.at += 1
-            match self.slots[at] {
+            match mem.replace(var self.slots[at], null) {
                 Some(slot) => return Some((slot.key, slot.value)),
                 null => {}
             }
@@ -882,7 +905,7 @@ fn key_fault() {
     let _ = out.write("fault: index out of bounds: key not found\n")
 }
 
-extend<K: Eq + Hash, V, S: BuildHasher> Map<K, V, S>: Index<K> {
+extend<K: Eq + Hash + ?Copyable, V, S: BuildHasher> Map<K, V, S>: Index<K> {
     type Output = V
 
     fn index(self, i: K) -> V {
@@ -902,7 +925,7 @@ extend<K: Eq + Hash, V, S: BuildHasher> Map<K, V, S>: Clone {
     }
 }
 
-extend<K: Eq + Hash, V> Map<K, V>: Default {
+extend<K: Eq + Hash + ?Copyable, V> Map<K, V>: Default {
     fn default() -> Self {
         Map.new()
     }

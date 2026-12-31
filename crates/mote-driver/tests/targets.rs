@@ -10,8 +10,17 @@ use support::{
 };
 
 /// Programs that start and end.
-const PROGRAMS: [&str; 48] = [
+const PROGRAMS: [&str; 57] = [
     "branch_values",
+    "class_traits",
+    "classes",
+    "weak_references",
+    "unmanaged_references",
+    "arenas",
+    "arena_lists",
+    "move_only_lists",
+    "move_only_maps",
+    "map_hasher",
     "wide_return",
     "wide",
     "wide_call",

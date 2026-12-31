@@ -1,6 +1,8 @@
 //! Growable lists, and views of
 //! values that stand one after another.
 
+import pkg.arena.bump
+import pkg.arena.extend_latest
 import pkg.clone.Clone
 import pkg.clone.Default
 import pkg.cmp.Eq
@@ -27,6 +29,7 @@ import pkg.mem.load
 import pkg.mem.observable
 import pkg.mem.out_of_memory
 import pkg.mem.size
+import pkg.mem.trace_value
 import pkg.mem.typed
 import pkg.ops.Index
 import pkg.ops.IndexMut
@@ -133,8 +136,56 @@ unsafe fn list_object<T: ?Copyable>(capacity: USize) -> USize {
     }
 }
 
+/// The word of a header, unused by a list, that says an arena holds the object.
+const MARK_AT: USize = 12
+
+const IN_ARENA: UInt32 = 0x41524E41
+
+/// The state of the arena that holds `object`, or 0. An object in an arena has
+/// the state just before it.
+fn arena_of(object: USize) -> USize {
+    // SAFETY: the object is that of a list.
+    unsafe {
+        if ((object + MARK_AT) as UnsafePointer<UInt32>).read() != IN_ARENA {
+            return 0
+        }
+        word_at(object - 8)
+    }
+}
+
+/// As [`list_object`], in the arena of `state`.
+unsafe fn arena_object<T: ?Copyable>(state: USize, capacity: USize) -> USize {
+    // SAFETY: the bytes have room for the state, the header and both words.
+    unsafe {
+        if !countable<T>(capacity) {
+            return 0
+        }
+        let align = block_align<T>()
+        let bytes = align + first_at<T>() + capacity * size<T>()
+        let block = bump(state, bytes, align) + align
+        set_word_at(block - 8, state)
+        object.init(block)
+        ((block + MARK_AT) as UnsafeMutablePointer<UInt32>).initialize(IN_ARENA)
+        set_word_at(block + LENGTH_AT, 0)
+        set_word_at(block + CAPACITY_AT, capacity)
+        block
+    }
+}
+
+/// A list without elements whose objects are taken from the arena of `state`.
+pub(pkg) fn list_in<T: ?Copyable>(state: USize) -> List<T> {
+    // SAFETY: the state is that of a live arena.
+    unsafe {
+        let block = arena_object<T>(state, 0)
+        List { object: block as UnsafeMutableRawPointer }
+    }
+}
+
 /// Gives back the object of a list, dropping nothing.
 pub(pkg) unsafe fn list_free<T: ?Copyable>(object: USize) {
+    if arena_of(object) != 0 {
+        return
+    }
     // SAFETY: the caller states the object of a list of `T` that nothing uses.
     unsafe {
         let capacity = word_at(object + CAPACITY_AT)
@@ -157,6 +208,20 @@ pub(pkg) fn list_isolate<T: ?Copyable>(var list: List<T>) {
         let length = word_at(list.object.address() + LENGTH_AT)
         if length != 0 {
             list.writable(length)
+        }
+    }
+}
+
+/// States the references the elements of the list whose object is `object`
+/// hold.
+pub(pkg) fn list_trace<T: ?Copyable>(object: USize) {
+    // SAFETY: a traced list is alive, and its elements are there.
+    unsafe {
+        let length = word_at(object + LENGTH_AT)
+        var at: USize = 0
+        while at < length {
+            trace_value<T>(element_at<T>(object, at).address())
+            at += 1
         }
     }
 }
@@ -248,7 +313,20 @@ extend<T: ?Copyable> List<T> {
             let old = self.object.address()
             let unique = object.unique(old)
             let length = word_at(old + LENGTH_AT)
-            let new = list_object<T>(room)
+            let state = arena_of(old)
+            if state != 0 && unique {
+                let capacity = word_at(old + CAPACITY_AT)
+                if room <= capacity {
+                    return true
+                }
+                // The latest allocation of an arena grows where it is.
+                let end = old + first_at<T>() + capacity * size<T>()
+                if countable<T>(room) && extend_latest(state, end, (room - capacity) * size<T>()) {
+                    set_word_at(old + CAPACITY_AT, room)
+                    return true
+                }
+            }
+            let new = if state != 0 { arena_object<T>(state, room) } else { list_object<T>(room) }
             if new == 0 {
                 return false
             }
@@ -1118,7 +1196,7 @@ fn require_size(size: Int) {
     }
 }
 
-extend<T: TotalOrd> List<T> {
+extend<T: TotalOrd + ?Copyable> List<T> {
     /// Sorts in order, keeping the order of equal elements.
     pub fn sort(var self) {
         self.sort_by(|a, b| a.cmp(b))
@@ -1142,7 +1220,7 @@ extend<T: ?Copyable> List<T> {
     }
 }
 
-extend<T: Eq> List<T> {
+extend<T: Eq + ?Copyable> List<T> {
     /// The index of the first element equal to `x`.
     pub fn index_of(self, x: T) -> Int? {
         var at = 0
@@ -1523,7 +1601,7 @@ pub struct Ref<T: ?Copyable> {
     handle: USize
 }
 
-/// A `Ref` or a `MutRef`: a place that is read.
+/// A `Ref`, a `MutRef`, an `ArenaRef` or a `Box`: a place that is read.
 pub trait Referring {
     type Item
 }
@@ -1536,7 +1614,7 @@ extend<T> MutRef<T>: Referring {
     type Item = T
 }
 
-/// A `MutRef` or a `Box`: a place that is written.
+/// A `MutRef`, an `ArenaRef` or a `Box`: a place that is written.
 pub trait Settable<T: ?Copyable> {}
 
 extend<T: ?Copyable> MutRef<T>: Settable<T> {}
@@ -1656,7 +1734,7 @@ pub fn collect<I: IntoIter>(source: I) -> List<I.Item> {
     items
 }
 
-extend<T: Eq> List<T>: Eq {
+extend<T: Eq + ?Copyable> List<T>: Eq {
     fn eq(self, other: Self) -> Bool {
         if self.len() != other.len() {
             return false
@@ -1672,7 +1750,7 @@ extend<T: Eq> List<T>: Eq {
     }
 }
 
-extend<T: Ord> List<T>: Ord {
+extend<T: Ord + ?Copyable> List<T>: Ord {
     /// The order of the first elements that are not equal, then of the lengths.
     fn compare(self, other: Self) -> Ordering? {
         var at = 0
@@ -1687,7 +1765,7 @@ extend<T: Ord> List<T>: Ord {
     }
 }
 
-extend<T: TotalOrd> List<T>: TotalOrd {
+extend<T: TotalOrd + ?Copyable> List<T>: TotalOrd {
     fn cmp(self, other: Self) -> Ordering {
         var at = 0
         while at < self.len() && at < other.len() {

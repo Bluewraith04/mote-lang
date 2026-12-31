@@ -1,0 +1,9 @@
+class Node {
+    value: Int = 0
+}
+
+fn main() {
+    let node = Node {}
+    let seen: Weak<Node> = node
+    println(seen.is_alive())
+}

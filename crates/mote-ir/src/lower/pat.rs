@@ -136,7 +136,7 @@ impl Lowerer<'_, '_> {
                 for (index, &field) in fields.iter().enumerate() {
                     let index = index as u32;
                     let field_ty = typed.typed.pat(field).ty;
-                    let inner = self.field_of(val, *variant, index, field_ty);
+                    let inner = self.part_of(p.ty, val, *variant, index, field_ty);
                     let address = at.and_then(|at| self.field_address(p.ty, at, *variant, index));
                     mote_base::stack_guard(|| self.test_at(field, inner, address, fail));
                 }
@@ -202,6 +202,11 @@ impl Lowerer<'_, '_> {
         variant: u32,
         field: u32,
     ) -> Option<ValueId> {
+        // The value at `at` is a reference; the field is in its object.
+        if self.is_class(ty) {
+            let object = self.load_from(at, ty)?;
+            return self.class_field(ty, object, field);
+        }
         let agg = self.types.agg(&mut self.b.f, ty)?;
         let kind = self.b.f.agg(agg).variants[variant as usize].fields[field as usize].kind;
         if kind == FieldKind::Zst {
@@ -214,6 +219,20 @@ impl Lowerer<'_, '_> {
             field,
         };
         Some(self.b.emit1(op, Type::Ptr, None))
+    }
+
+    pub(super) fn is_class(&self, ty: Ty) -> bool {
+        matches!(ty, Ty::Adt(def, _) if self.map.is_class(def))
+    }
+
+    /// The field at `index` of the value `val` of `owner`, which may be a
+    /// reference to a class object.
+    pub(crate) fn part_of(&mut self, owner: Ty, val: Val, variant: u32, index: u32, ty: Ty) -> Val {
+        if !self.is_class(owner) {
+            return self.field_of(val, variant, index, ty);
+        }
+        let at = self.class_field(owner, val?, index)?;
+        self.load_from(at, ty)
     }
 
     /// Compares the length of a string and then each of its bytes.

@@ -1,0 +1,33 @@
+TITLE
+    Weak<T> requires a class type
+
+RULE
+    The `T` of `Weak<T>` is a class.
+
+WHY
+    Only the object of a class has a count that tells whether it is alive.
+
+WRONG
+        struct Point {
+            x: Int
+        }
+
+        fn look(seen: Weak<Point>) {}
+
+        fn main() {}
+
+RIGHT
+        class Point {
+            x: Int
+        }
+
+        fn look(seen: Weak<Point>) {}
+
+        fn main() {}
+
+FIXES
+    1. Declare the type as a class.
+    2. Hold the value itself, or a `T?`.
+
+SEE ALSO
+    W2005

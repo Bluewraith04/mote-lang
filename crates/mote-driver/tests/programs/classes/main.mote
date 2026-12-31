@@ -1,0 +1,54 @@
+import std.mem
+
+class Doc {
+    var items: List<Int>
+}
+
+class Node {
+    var value: Int
+    name: String
+    var next: Node?
+}
+
+class Loud {
+    id: Int
+}
+
+extend Loud: Drop {
+    fn drop(var self) {
+        println(self.id)
+    }
+}
+
+extend Node {
+    fn bump(self) {
+        self.value += 1
+    }
+}
+
+fn main() {
+    let a = Node { value: 1, name: "a", next: null }
+    let b = a
+    b.value = 5
+    a.bump()
+    println(a.value)
+    let c = Node { value: 2, name: "c", next: a }
+    if let Some(n) = c.next {
+        println(n.value)
+        println(n.name)
+    }
+    let first = Loud { id: 7 }
+    let second = first
+    println(second.id)
+    let doc = Doc { items: List.new() }
+    doc.items.push(1)
+    let held = doc.items
+    doc.items.push(2)
+    println(held.len() * 10 + doc.items.len())
+    var taken = mem.replace(var doc.items, List.new())
+    taken.push(3)
+    println(doc.items.len())
+    doc.items = taken
+    println(doc.items.len())
+    println(1)
+}

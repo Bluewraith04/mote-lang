@@ -1,0 +1,9 @@
+class Log {
+    var lines: [Int; 4]
+}
+
+fn main() {
+    let log = Log { lines: [1, 2, 3, 4] }
+    let some = log.lines[0..2] //~ E4016
+    println(some.len())
+}

@@ -22,7 +22,7 @@ extend Ordering: Eq {
 }
 
 /// `==` and `!=`.
-pub trait Eq<Rhs = Self> {
+pub trait Eq<Rhs: ?Copyable = Self> {
     fn eq(self, other: Rhs) -> Bool
 
     fn ne(self, other: Rhs) -> Bool {
@@ -31,7 +31,7 @@ pub trait Eq<Rhs = Self> {
 }
 
 /// `<`, `<=`, `>` and `>=`.
-pub trait Ord<Rhs = Self>: Eq<Rhs> {
+pub trait Ord<Rhs: ?Copyable = Self>: Eq<Rhs> {
     /// The order of the two values, `None` when they have none.
     fn compare(self, other: Rhs) -> Option<Ordering>
 

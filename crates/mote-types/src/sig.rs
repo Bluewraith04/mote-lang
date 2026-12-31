@@ -74,6 +74,8 @@ pub struct FieldSig {
     pub ty: Ty,
     pub vis: Vis,
     pub has_default: bool,
+    /// A `var` field of a class.
+    pub mutable: bool,
 }
 
 /// A struct, or one variant of an enum.
@@ -91,6 +93,8 @@ pub struct VariantSig {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct AdtSig {
     pub is_enum: bool,
+    /// Whether a value is a reference to a heap object.
+    pub is_class: bool,
     pub variants: Vec<VariantSig>,
 }
 
@@ -152,6 +156,7 @@ impl StableHash for Signature {
 impl StableHash for AdtSig {
     fn stable_hash(&self, hasher: &mut StableHasher) {
         self.is_enum.stable_hash(hasher);
+        self.is_class.stable_hash(hasher);
         hasher.write_u64(self.variants.len() as u64);
         for v in &self.variants {
             v.name.stable_hash(hasher);
@@ -164,6 +169,7 @@ impl StableHash for AdtSig {
                 f.ty.stable_hash(hasher);
                 hasher.write_u8(f.vis as u8);
                 f.has_default.stable_hash(hasher);
+                f.mutable.stable_hash(hasher);
             }
         }
     }
@@ -383,6 +389,7 @@ fn lower_item(
     match item {
         ast::Item::FnItem(f) => SigKind::Fn(function(&mut scope, data, &f)),
         ast::Item::StructItem(s) => SigKind::Adt(structure(&mut scope, data, &s)),
+        ast::Item::ClassItem(c) => SigKind::Adt(class(&mut scope, data, &c)),
         ast::Item::EnumItem(e) => SigKind::Adt(enumeration(&mut scope, data, &e)),
         ast::Item::ConstItem(c) => constant_signature(&mut scope, data, c.ty()),
         ast::Item::StaticItem(s) => constant_signature(&mut scope, data, s.ty()),
@@ -590,7 +597,7 @@ fn admits(scope: &mut TypeScope<'_, '_>, node: &SyntaxNode) -> bool {
 
 fn named_fields(
     scope: &mut TypeScope<'_, '_>,
-    fields: impl Iterator<Item = ast::Field>,
+    fields: impl Iterator<Item = impl DeclaredField>,
     outer: Vis,
     inherit: bool,
     removed: &mut Vec<Symbol>,
@@ -612,9 +619,10 @@ fn named_fields(
         let vis = if inherit { outer } else { visibility(&field) };
         out.push(FieldSig {
             name,
-            ty: stored(scope, field.ty(), vis.min(outer)),
+            ty: stored(scope, field.written(), vis.min(outer)),
             vis,
-            has_default: field.default().is_some(),
+            has_default: field.defaulted(),
+            mutable: field.mutable(),
         });
     }
     out
@@ -639,6 +647,7 @@ fn structure(scope: &mut TypeScope<'_, '_>, data: &DefData, s: &ast::StructItem)
                 ty: stored(scope, field.ty(), vis.min(data.vis)),
                 vis,
                 has_default: false,
+                mutable: false,
             }
         });
         (Shape::Tuple, fields.collect())
@@ -647,9 +656,58 @@ fn structure(scope: &mut TypeScope<'_, '_>, data: &DefData, s: &ast::StructItem)
     };
     AdtSig {
         is_enum: false,
+        is_class: false,
         variants: vec![VariantSig {
             name: data.name,
             shape,
+            fields,
+            discriminant: 0,
+            removed,
+        }],
+    }
+}
+
+/// A field as written in a struct, a variant or a class.
+trait DeclaredField: HasName + HasVisibility + HasAttrs + AstNode {
+    fn written(&self) -> Option<ast::Type>;
+    fn defaulted(&self) -> bool;
+    fn mutable(&self) -> bool;
+}
+
+impl DeclaredField for ast::Field {
+    fn written(&self) -> Option<ast::Type> {
+        self.ty()
+    }
+    fn defaulted(&self) -> bool {
+        self.default().is_some()
+    }
+    fn mutable(&self) -> bool {
+        false
+    }
+}
+
+impl DeclaredField for ast::ClassField {
+    fn written(&self) -> Option<ast::Type> {
+        self.ty()
+    }
+    fn defaulted(&self) -> bool {
+        self.default().is_some()
+    }
+    fn mutable(&self) -> bool {
+        self.var_token().is_some()
+    }
+}
+
+fn class(scope: &mut TypeScope<'_, '_>, data: &DefData, c: &ast::ClassItem) -> AdtSig {
+    let mut removed = Vec::new();
+    let fields = c.fields().into_iter().flat_map(|list| list.fields());
+    let fields = named_fields(scope, fields, data.vis, false, &mut removed);
+    AdtSig {
+        is_enum: false,
+        is_class: true,
+        variants: vec![VariantSig {
+            name: data.name,
+            shape: Shape::Named,
             fields,
             discriminant: 0,
             removed,
@@ -681,6 +739,7 @@ fn enumeration(scope: &mut TypeScope<'_, '_>, data: &DefData, e: &ast::EnumItem)
                     ty: stored(scope, Some(ty), data.vis),
                     vis: data.vis,
                     has_default: false,
+                    mutable: false,
                 });
                 (Shape::Tuple, fields.collect())
             }
@@ -752,6 +811,7 @@ fn enumeration(scope: &mut TypeScope<'_, '_>, data: &DefData, e: &ast::EnumItem)
     }
     AdtSig {
         is_enum: true,
+        is_class: false,
         variants,
     }
 }

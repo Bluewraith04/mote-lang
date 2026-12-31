@@ -1,16 +1,19 @@
 //! Calls: arguments in the order of the parameters, defaults and built-ins.
 
-use mote_base::Span;
+use mote_base::{Code, Diag, Span};
 use mote_types::Ty;
-use mote_types::body::{Callee, ExprId};
+use mote_types::body::{Callee, ExprId, ExprKind};
 use mote_types::comptime::compile_op;
+use mote_types::copy::is_move_only;
 use mote_types::defs::Builtin;
 use mote_types::sig::{Convention, SigKind};
-use mote_types::ty::{DefKind, IntTy};
-use mote_types::{defaults_of, instance_body, item_signature};
+use mote_types::ty::{DefId, DefKind, IntTy};
+use mote_types::{adt_instance, defaults_of, instance_body, item_signature, normalize_concrete};
 
+use super::expr::Place;
 use super::{Diverged, Lowered, Lowerer, Ref, instance_name};
 use crate::ir::{Callee as IrCallee, CalleeRef, FaultKind, Intrinsic, Op, Type, ValueId};
+use crate::mono::{Instance, closed_instance};
 
 impl Lowerer<'_, '_> {
     pub(crate) fn lower_call(
@@ -42,6 +45,11 @@ impl Lowerer<'_, '_> {
                 let SigKind::Fn(sig) = &signature.kind else {
                     mote_base::ice!("a call of something that is not a function");
                 };
+                if let Some(receiver) = receiver
+                    && let Some(path) = self.lent_field(def, receiver)
+                {
+                    return self.lend_field(receiver, path);
+                }
                 let sig = &super::concrete(self.cx, sig.substitute(type_args.as_slice()));
                 let ir_sig = self.ir_signature(sig);
                 let count = sig.params.len();
@@ -89,6 +97,16 @@ impl Lowerer<'_, '_> {
                         values[first + p] = Some(value);
                     }
                 }
+                if let Some(receiver) = receiver
+                    && let Some((convention, _)) = sig.receiver
+                    && !self.is_class(self.ty_of(receiver))
+                {
+                    self.lends_shared(receiver, Some((def, type_args)), convention);
+                }
+                for &(param, arg) in args {
+                    let at = param as usize + usize::from(receiver.is_some());
+                    self.lends_shared(arg, Some((def, type_args)), declared[at].0);
+                }
                 // The callee owns what is moved to it.
                 if let (Some(receiver), Some((Convention::Move, _))) = (receiver, &sig.receiver) {
                     self.take(receiver);
@@ -134,6 +152,120 @@ impl Lowerer<'_, '_> {
                 Ok(results.first().copied())
             }
         }
+    }
+
+    /// Whether `id` is a place inside a class object, which other references
+    /// reach too.
+    pub(super) fn is_shared(&self, id: ExprId) -> bool {
+        let body = self.typed();
+        match body.typed.expr(id).kind {
+            ExprKind::Field { base, .. } => {
+                self.is_class(body.typed.expr(base).ty) || self.is_shared(base)
+            }
+            ExprKind::Index { base, .. } => self.is_shared(base),
+            ExprKind::Deref(reference) => {
+                let def = self.map.std_item("arena", "ArenaRef");
+                matches!(body.typed.expr(reference).ty, Ty::Adt(found, _) if Some(found) == def)
+                    || self.is_shared(reference)
+            }
+            _ => false,
+        }
+    }
+
+    /// The fields to go through for `def`, a method of `std` that lends a
+    /// field of its `receiver`: the compiler writes it where it is called.
+    fn lent_field(&self, def: DefId, receiver: ExprId) -> Option<&'static [u32]> {
+        // `Map` is `{table, hasher}`, `Set` is `{map}` and `VacantEntry` is
+        // `{table, hash, sought}`.
+        const LENT: [(&str, &str, &str, &[u32]); 3] = [
+            ("map", "Map", "hasher", &[1]),
+            ("set", "Set", "hasher", &[0, 1]),
+            ("map", "VacantEntry", "key", &[2]),
+        ];
+        let Ty::Adt(of, _) = self.typed().typed.expr(receiver).ty else {
+            return None;
+        };
+        let name = self.map.def(def)?.name;
+        let found = LENT.iter().find(|&&(module, owner, method, _)| {
+            name.as_str() == method && self.map.std_item(module, owner) == Some(of)
+        });
+        found.map(|&(_, _, _, path)| path)
+    }
+
+    /// The address of the field at `path` of `receiver`, as a `Ref`.
+    fn lend_field(&mut self, receiver: ExprId, path: &[u32]) -> Lowered {
+        let mut ty = self.typed().typed.expr(receiver).ty;
+        let place = if self.is_place(receiver) {
+            self.lower_place(receiver)?
+        } else {
+            self.spill(receiver)?
+        };
+        let place = match place {
+            Place::Var { .. } => self.spill(receiver)?,
+            other => other,
+        };
+        let Some(mut address) = self.place_address(&place) else {
+            return Ok(Some(self.b.emit1(Op::Null, Type::Ptr, None)));
+        };
+        for &field in path {
+            // A field without bytes has no address of its own.
+            address = self.field_address(ty, address, 0, field).unwrap_or(address);
+            let Ty::Adt(def, args) = ty else {
+                break;
+            };
+            let sig = adt_instance(self.cx, (def, args));
+            let inner = sig.and_then(|s| Some(s.variants.first()?.fields.get(field as usize)?.ty));
+            let Some(inner) = inner else {
+                break;
+            };
+            ty = normalize_concrete(self.cx, inner);
+        }
+        Ok(Some(address))
+    }
+
+    /// Reports a `match var` of a shared place, whose bindings would name
+    /// parts that another reference can replace.
+    pub(super) fn binds_shared(&mut self, scrutinee: ExprId) {
+        if !self.is_shared(scrutinee) {
+            return;
+        }
+        let span = self.typed().typed.expr(scrutinee).span;
+        let at = Span::new(span.file, span.lo() + self.offset, span.hi() + self.offset);
+        let diag = Diag::error(Code::E4016, "cannot borrow from a field of a class")
+            .primary(at, "other references to the object may replace this value")
+            .rule("A shared place is never borrowed from.")
+            .help("copy it to a `var` local, match that, and assign it back");
+        self.diags.push(diag);
+    }
+
+    /// Reports a shared place that is lent to code that may reach the object
+    /// again, which a `var` parameter is, and a `read` one of a move-only
+    /// value; `to` is the instance called, if it is known.
+    pub(super) fn lends_shared(
+        &mut self,
+        arg: ExprId,
+        to: Option<Instance>,
+        convention: Convention,
+    ) {
+        if !self.is_shared(arg) || to.is_some_and(|to| closed_instance(self.cx, to)) {
+            return;
+        }
+        let params = &mote_types::generics_of(self.cx, self.body_instance.0).params;
+        let ty = self.ty_of(arg);
+        let message = match convention {
+            Convention::Var => "a shared field cannot be `var` for code that may reach it",
+            Convention::Read if is_move_only(self.cx, &self.map, params, ty) => {
+                "a move-only field cannot be lent to code that may reach it"
+            }
+            _ => return,
+        };
+        let span = self.typed().typed.expr(arg).span;
+        let at = Span::new(span.file, span.lo() + self.offset, span.hi() + self.offset);
+        let diag = Diag::error(Code::E4015, message)
+            .primary(at, "other references to the object see this field")
+            .rule("A shared place is lent only to a function that runs no code put into it.")
+            .help("take the value out with `mem.replace`, use it, and assign it back");
+        self.diags.push(diag);
     }
 
     /// The operand for an argument: the value, or the address for a `var`

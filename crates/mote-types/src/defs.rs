@@ -135,7 +135,6 @@ const UNSUPPORTED_PRELUDE: &[&str] = &[
     "List",
     "Slice",
     "MutSlice",
-    "Weak",
     "Range",
     "RangeInclusive",
     "AnyError",
@@ -358,6 +357,11 @@ impl DefMap {
         (self.std_root..self.generated_from).contains(&module)
     }
 
+    /// Whether `def` is a class, whose values are references to heap objects.
+    pub fn is_class(&self, def: DefId) -> bool {
+        self.def(def).is_some_and(|d| d.kind == DefKind::Class)
+    }
+
     /// The struct of `std` that is a fixed array.
     pub fn array_def(&self) -> Option<DefId> {
         self.std_item("array", "Array")
@@ -386,6 +390,7 @@ impl DefMap {
             Ty::StrSlice
         } else if def == self.std_item("list", "MutRef")
             || def == self.std_item("list", "Ref")
+            || def == self.std_item("arena", "ArenaRef")
             || def.and_then(|d| self.pointer(d)).is_some()
         {
             Ty::String

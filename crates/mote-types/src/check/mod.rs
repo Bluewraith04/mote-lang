@@ -6,6 +6,7 @@ mod call;
 mod closure;
 mod comptime;
 mod control;
+mod dropped;
 mod expr;
 mod generic;
 mod index;
@@ -18,6 +19,7 @@ mod pat;
 mod reflect;
 mod slice;
 pub(crate) mod unsafety;
+mod weak;
 
 use std::sync::Arc;
 
@@ -181,6 +183,8 @@ pub(crate) struct Checker<'a, 'db> {
     depth: u32,
     /// Whether the nesting limit was reported.
     too_deep: bool,
+    /// Whether the next expression names a place, so that it is not read.
+    raw: bool,
     /// Integer literals under a minus sign.
     negated: FxHashSet<ExprId>,
     /// The bounds in scope, with their supertraits.
@@ -252,6 +256,9 @@ pub(crate) fn check_function(
     checker.finish()
 }
 
+/// The node of a field, its name and its default.
+type DeclaredDefault = (SyntaxNode, Option<(Symbol, Span)>, Option<ast::Expr>);
+
 /// Checks the field defaults of a struct. Each is an expression of its own that
 /// sees the names of the module; [`TypedBody::defaults`] has it at the position
 /// of its field.
@@ -274,18 +281,34 @@ pub(crate) fn check_field_defaults(
     );
     checker.env = elaborate(cx, &predicates.list);
     let declared = signature.as_adt().and_then(|adt| adt.variants.first());
-    let list = ast::StructItem::cast(root).and_then(|item| item.fields());
-    let (Some(declared), Some(list)) = (declared, list) else {
+    let Some(declared) = declared else {
         return checker.finish();
     };
-    for field in list.fields() {
-        let Some(value) = field.default() else {
+    let file = checker.file;
+    let fields: Vec<DeclaredDefault> = match ast::ClassItem::cast(root.clone()) {
+        Some(class) => class.fields().map_or_else(Vec::new, |list| {
+            let fields = list.fields();
+            fields
+                .map(|f| (f.syntax().clone(), name_of(file, &f), f.default()))
+                .collect()
+        }),
+        None => ast::StructItem::cast(root)
+            .and_then(|item| item.fields())
+            .map_or_else(Vec::new, |list| {
+                let fields = list.fields();
+                fields
+                    .map(|f| (f.syntax().clone(), name_of(file, &f), f.default()))
+                    .collect()
+            }),
+    };
+    for (field, name, value) in fields {
+        let Some(value) = value else {
             continue;
         };
-        if !checker.admits(field.syntax()) {
+        if !checker.admits(&field) {
             continue;
         }
-        let Some((name, _)) = name_of(checker.file, &field) else {
+        let Some((name, _)) = name else {
             continue;
         };
         let Some(at) = declared.fields.iter().position(|f| f.name == name) else {
@@ -357,6 +380,7 @@ impl<'a, 'db> Checker<'a, 'db> {
             next_loop: 0,
             depth: 0,
             too_deep: false,
+            raw: false,
             negated: FxHashSet::default(),
             env: Vec::new(),
             pending: Vec::new(),
@@ -702,6 +726,9 @@ impl Checker<'_, '_> {
         if found == Ty::Never {
             return id;
         }
+        if let Some(converted) = self.weak_coercion(id, expected) {
+            return converted;
+        }
         if let Some(view) = self.coerce_borrow(id, expected, site) {
             return view;
         }
@@ -794,6 +821,9 @@ impl Checker<'_, '_> {
     fn finish(mut self) -> Checked {
         self.settle_obligations();
         self.write_back();
+        self.check_weak();
+        self.check_identity();
+        self.check_arena_values();
         self.check_literals();
         let mut body = std::mem::take(&mut self.body);
         let clean = !self
@@ -805,7 +835,8 @@ impl Checker<'_, '_> {
             flow::check(&body, &mut self.diags);
             escape::check(self.cx, self.map, &self.lent, &body, &mut self.diags);
             let params = &self.generics.params;
-            borrow::check(self.cx, self.map, self.def, params, &body, &mut self.diags);
+            let owned = borrow::check(self.cx, self.map, self.def, params, &body, &mut self.diags);
+            self.check_kept_self(&body, &owned);
         }
         body.params.shrink_to_fit();
         self.used.sort_unstable();
