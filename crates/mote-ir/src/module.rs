@@ -2,7 +2,7 @@
 
 use std::collections::BTreeMap;
 
-use crate::ir::{Callee, Function, Op, Signature, Type};
+use crate::ir::{Address, Callee, Function, Op, Signature, Type};
 use crate::verify::{Rule, VerifyError, verify};
 
 /// Functions by name.
@@ -41,15 +41,20 @@ impl Module {
         let mut errors = Vec::new();
         for function in self.functions.values() {
             errors.extend(verify(function));
-            for inst in &function.insts {
-                let (Op::Call {
+            let called = function.insts.iter().filter_map(|inst| match &inst.op {
+                Op::Call {
                     callee: Callee::Direct(target),
                     ..
                 }
-                | Op::FuncAddr(target)) = &inst.op
-                else {
-                    continue;
-                };
+                | Op::FuncAddr(target) => Some(target),
+                _ => None,
+            });
+            let relocs = function.globals.iter().flat_map(|g| &g.relocs);
+            let addressed = relocs.filter_map(|reloc| match &reloc.target {
+                Address::Function(target) => Some(target),
+                Address::Global(_) => None,
+            });
+            for target in called.chain(addressed) {
                 match self.functions.get(&target.name) {
                     Some(callee) if !same_signature(callee, &callee.sig, function, &target.sig) => {
                         errors.push(VerifyError {

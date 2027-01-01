@@ -8,9 +8,9 @@ use super::names::{
     scalar_from_name, vector_from_name,
 };
 use crate::ir::{
-    AggClass, AggField, AggId, AggLayout, AggVariant, Block, BlockId, Callee, CalleeRef, Edge,
-    FieldKind, Function, Global, GlobalId, GlobalKind, Inst, Level, Loc, LocId, Op, Signature,
-    Slot, SlotId, Tag, Type, ValueId,
+    Address, AggClass, AggField, AggId, AggLayout, AggVariant, Block, BlockId, Callee, CalleeRef,
+    Edge, FieldKind, Function, Global, GlobalId, GlobalKind, Inst, Level, Loc, LocId, Op, Reloc,
+    Signature, Slot, SlotId, Tag, Type, ValueId,
 };
 use crate::module::Module;
 
@@ -374,7 +374,7 @@ fn parse_header(toks: &[Tok]) -> Res<Function> {
 fn is_table(toks: &[Tok]) -> bool {
     matches!(
         toks.first(),
-        Some(Tok::Word(w)) if matches!(w.as_str(), "agg" | "global" | "slot" | "loc")
+        Some(Tok::Word(w)) if matches!(w.as_str(), "agg" | "global" | "reloc" | "slot" | "loc")
     )
 }
 
@@ -517,7 +517,11 @@ impl Parser {
                     return Err("globals are numbered in order".to_string());
                 }
                 let symbol = c.string()?;
-                c.expect_word("string")?;
+                let kind = match c.word()?.as_str() {
+                    "string" => GlobalKind::StringLiteral,
+                    "table" => GlobalKind::Vtable,
+                    other => return Err(format!("`{other}` is not a kind of global")),
+                };
                 let align = c.keyed("align")? as u64;
                 c.expect_word("bytes")?;
                 c.expect_p('=')?;
@@ -529,10 +533,27 @@ impl Parser {
                 }
                 self.f.globals.push(Global {
                     symbol,
-                    kind: GlobalKind::StringLiteral,
+                    kind,
                     align,
                     bytes,
+                    relocs: Vec::new(),
                 });
+            }
+            "reloc" => {
+                let id = c.indexed('g')? as usize;
+                let offset = c.keyed("offset")? as u64;
+                let target = match c.word()?.as_str() {
+                    "func_addr" => match self.func_addr(c)? {
+                        Op::FuncAddr(target) => Address::Function(target),
+                        _ => return Err("a function expected".to_string()),
+                    },
+                    "global_named" => Address::Global(c.string()?),
+                    other => return Err(format!("`{other}` is not an address")),
+                };
+                let Some(global) = self.f.globals.get_mut(id) else {
+                    return Err("an address in a global that does not exist".to_string());
+                };
+                global.relocs.push(Reloc { offset, target });
             }
             "slot" => {
                 let id = c.indexed('s')?;

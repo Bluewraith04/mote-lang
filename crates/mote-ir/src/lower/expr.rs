@@ -317,6 +317,7 @@ impl Lowerer<'_, '_> {
             kind: GlobalKind::StringLiteral,
             align: 16,
             bytes,
+            relocs: Vec::new(),
         });
         let at = self.b.f.globals.len() as u32 - 1;
         self.strings.insert(Arc::clone(text), at);
@@ -335,6 +336,7 @@ impl Lowerer<'_, '_> {
                 kind: GlobalKind::StringLiteral,
                 align: 16,
                 bytes,
+                relocs: Vec::new(),
             });
             self.b.f.globals.len() - 1
         });

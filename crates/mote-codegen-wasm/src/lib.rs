@@ -15,7 +15,7 @@ mod wide;
 use std::collections::BTreeMap;
 
 use mote_ir::fault::{FaultSite, fault_record};
-use mote_ir::{Callee, Level, Loc, Module, Op, Type};
+use mote_ir::{Address, Callee, Level, Loc, Module, Op, Type};
 use wasm_encoder::{
     CodeSection, ConstExpr, DataSection, ElementSection, Elements, ExportKind, ExportSection,
     FunctionSection, GlobalSection, GlobalType, ImportSection, MemorySection, MemoryType,
@@ -181,32 +181,25 @@ pub fn compile(
     let mut data = Vec::new();
     let mut at = HEAP_STATE + HEAP_STATE_SIZE;
     let mut globals: BTreeMap<String, u32> = BTreeMap::new();
-    let mut seen: BTreeMap<&str, &[u8]> = BTreeMap::new();
+    let mut symbols = BTreeMap::new();
     for function in &functions {
         for global in &function.globals {
-            match seen.get(global.symbol.as_str()) {
-                Some(bytes) if *bytes != global.bytes.as_slice() => {
-                    return Err(vec![WasmError::GlobalClash {
-                        symbol: global.symbol.clone(),
-                    }]);
-                }
-                Some(_) => continue,
-                None => {}
+            let known = symbols.insert(global.symbol.as_str(), global);
+            if known.is_some_and(|known| known != global) {
+                return Err(vec![WasmError::GlobalClash {
+                    symbol: global.symbol.clone(),
+                }]);
             }
-            seen.insert(&global.symbol, &global.bytes);
         }
     }
-    let mut symbols: BTreeMap<&str, (u64, &[u8])> = BTreeMap::new();
-    for function in &functions {
-        for global in &function.globals {
-            symbols.insert(&global.symbol, (global.align, &global.bytes));
-        }
-    }
-    for (symbol, (align, bytes)) in symbols {
-        at = align_up(at, align as u32);
+    // The words to fill once every global and function has its number.
+    let mut relocs = Vec::new();
+    for (symbol, global) in symbols {
+        at = align_up(at, global.align as u32);
         globals.insert(symbol.to_string(), at);
-        data.push((at, bytes.to_vec()));
-        at += bytes.len() as u32;
+        relocs.extend(global.relocs.iter().map(|r| (data.len(), r)));
+        data.push((at, global.bytes.clone()));
+        at += global.bytes.len() as u32;
     }
     let mut faults: BTreeMap<(String, u32), u32> = BTreeMap::new();
     let mut records: BTreeMap<Vec<u8>, u32> = BTreeMap::new();
@@ -264,6 +257,17 @@ pub fn compile(
                 _ => {}
             }
         }
+    }
+    for (place, reloc) in relocs {
+        let value = match &reloc.target {
+            Address::Function(target) => {
+                let next = table.len() as u32 + 1;
+                *table.entry(target.name.clone()).or_insert(next)
+            }
+            Address::Global(symbol) => globals[symbol],
+        };
+        let offset = reloc.offset as usize;
+        data[place].1[offset..offset + 4].copy_from_slice(&value.to_le_bytes());
     }
     // The functions of 128 bit integers follow `_start`.
     let start_index = runtime.first_user() + functions.len() as u32;

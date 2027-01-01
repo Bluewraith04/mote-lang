@@ -17,8 +17,8 @@ use super::value::{Heap, STRING_BYTES, string_object};
 use crate::fault::fault_message;
 use crate::ir::Intrinsic;
 use crate::ir::{
-    AggId, BinOp, BlockId, CastOp, Edge, FieldKind, FloatPred, Function, IntPred, Op, OvfOp, Tag,
-    Type, UnOp, ValueId,
+    Address, AggId, BinOp, BlockId, CastOp, Edge, FieldKind, FloatPred, Function, Global, IntPred,
+    Op, OvfOp, Tag, Type, UnOp, ValueId,
 };
 use crate::mono::Instance;
 
@@ -293,6 +293,45 @@ impl Heap for Memory {
         };
         self.read_array(elements, stride, length)
     }
+}
+
+/// Where the static data of `global` is, with the addresses it holds.
+fn static_data(
+    memory: &mut Memory,
+    known: &mut FxHashMap<String, Ptr>,
+    function: &Function,
+    global: &Global,
+) -> Result<Ptr, Stop> {
+    if let Some(&ptr) = known.get(&global.symbol) {
+        return Ok(ptr);
+    }
+    memory
+        .charge(global.bytes.len() as u64)
+        .ok_or(Stop::Memory)?;
+    let mut blob = Blob::zeroed(0);
+    blob.bytes.clone_from(&global.bytes);
+    let width = u64::from(function.pointer_bits / 8);
+    for reloc in &global.relocs {
+        match &reloc.target {
+            Address::Function(target) => {
+                let address = memory.address_of(&target.name).to_le_bytes();
+                let at = reloc.offset as usize;
+                let word = blob.bytes.get_mut(at..at + width as usize);
+                word.ok_or(Stop::Address)?
+                    .copy_from_slice(&address[..width as usize]);
+            }
+            Address::Global(symbol) => {
+                let named = function.globals.iter().find(|g| g.symbol == *symbol);
+                let named = named.ok_or(Stop::Address)?;
+                let ptr = mote_base::stack_guard(|| static_data(memory, known, function, named))?;
+                blob.ptrs.insert(reloc.offset, ptr);
+                blob.width = width;
+            }
+        }
+    }
+    let ptr = memory.add(blob, true);
+    known.insert(global.symbol.clone(), ptr);
+    Ok(ptr)
 }
 
 struct Frame {
@@ -650,24 +689,13 @@ impl Machine<'_, '_> {
             Op::FuncAddr(target) => Some(V::Int(self.memory.address_of(&target.name).into())),
             Op::GlobalAddr(id) => {
                 let global = &function.globals[id.index()];
-                let ptr = match self.globals.get(&global.symbol) {
-                    Some(&known) => known,
-                    None => {
-                        self.memory
-                            .charge(global.bytes.len() as u64)
-                            .ok_or(Stop::Memory)?;
-                        let blob = Blob {
-                            bytes: global.bytes.clone(),
-                            ptrs: Default::default(),
-                            width: 0,
-                            holes: Default::default(),
-                        };
-                        let ptr = self.memory.add(blob, true);
-                        self.globals.insert(global.symbol.clone(), ptr);
-                        ptr
-                    }
-                };
-                Some(V::Ptr(ptr))
+                let memory = &mut self.memory;
+                Some(V::Ptr(static_data(
+                    memory,
+                    &mut self.globals,
+                    function,
+                    global,
+                )?))
             }
             Op::Unary(op, a) => {
                 let bits = frame.int(*a)?;

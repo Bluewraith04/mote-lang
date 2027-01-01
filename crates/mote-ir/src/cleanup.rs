@@ -1,7 +1,7 @@
 //! Renumbering: drops blocks nothing enters and gives ids in program order.
 
 use crate::analysis::reverse_postorder;
-use crate::ir::{BlockId, Function, GlobalId, Inst, InstId, LocId, Op, SlotId, ValueId};
+use crate::ir::{Address, BlockId, Function, GlobalId, Inst, InstId, LocId, Op, SlotId, ValueId};
 
 /// Removes the blocks that cannot be reached and renumbers blocks,
 /// instructions and values in program order, so that equal functions have
@@ -114,6 +114,26 @@ fn renumber_tables(f: &mut Function) {
             });
             *loc = LocId(new);
         }
+    }
+    // A global keeps those its words address.
+    let mut at = 0;
+    while at < new_globals.len() {
+        let targets = new_globals[at].relocs.iter();
+        let named: Vec<String> = targets
+            .filter_map(|reloc| match &reloc.target {
+                Address::Global(symbol) => Some(symbol.clone()),
+                Address::Function(_) => None,
+            })
+            .collect();
+        for symbol in named {
+            if new_globals.iter().any(|g| g.symbol == symbol) {
+                continue;
+            }
+            if let Some(global) = f.globals.iter().find(|g| g.symbol == symbol) {
+                new_globals.push(global.clone());
+            }
+        }
+        at += 1;
     }
     f.slots = new_slots;
     f.globals = new_globals;
