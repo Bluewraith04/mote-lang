@@ -331,6 +331,9 @@ pub(crate) fn new_module(opt: Opt) -> Result<JITModule, CodegenError> {
     set("opt_level", opt.level())?;
     set("regalloc_algorithm", opt.allocator())?;
     set("preserve_frame_pointers", "true")?;
+    // A frame larger than a page touches each page, so the guard page is met.
+    set("enable_probestack", "true")?;
+    set("probestack_strategy", "inline")?;
     set(
         "enable_verifier",
         if cfg!(debug_assertions) {

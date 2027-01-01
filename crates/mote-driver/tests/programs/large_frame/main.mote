@@ -1,0 +1,15 @@
+//! A function whose frame is larger than a page of the stack.
+
+fn sum() -> Int {
+    var block: [Int; 4096] = [1; 4096]
+    block[0] = 2
+    var total = 0
+    for at in 0..4096 {
+        total += block[at]
+    }
+    total
+}
+
+fn main() {
+    println(sum())
+}

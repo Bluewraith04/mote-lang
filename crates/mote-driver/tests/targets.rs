@@ -333,6 +333,14 @@ fn dyn_downcasts_give_the_same_on_the_jit_the_executable_and_wasm() {
 }
 
 #[test]
+fn a_frame_larger_than_a_page_runs_on_the_three_back_ends() {
+    let (jit, native, wasm) = on_all("large_frame");
+    assert_eq!(jit.stdout, "4097\n", "{}", jit.stderr);
+    assert_eq!(jit, native);
+    assert_eq!(jit, wasm);
+}
+
+#[test]
 fn a_failed_assertion_faults_where_it_is_written() {
     let (jit, native, wasm) = on_all("asserts");
     assert_eq!(jit.stdout, "passed\n", "{}", jit.stderr);
