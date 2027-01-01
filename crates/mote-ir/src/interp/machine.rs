@@ -305,12 +305,34 @@ fn static_data(
     if let Some(&ptr) = known.get(&global.symbol) {
         return Ok(ptr);
     }
+    let named = match global.relocs.is_empty() {
+        true => FxHashMap::default(),
+        false => function
+            .globals
+            .iter()
+            .map(|g| (g.symbol.as_str(), g))
+            .collect(),
+    };
+    lay_static(memory, known, &named, function.pointer_bits, global)
+}
+
+/// Lays `global` and those it addresses, found by symbol in `named`.
+fn lay_static(
+    memory: &mut Memory,
+    known: &mut FxHashMap<String, Ptr>,
+    named: &FxHashMap<&str, &Global>,
+    pointer_bits: u8,
+    global: &Global,
+) -> Result<Ptr, Stop> {
+    if let Some(&ptr) = known.get(&global.symbol) {
+        return Ok(ptr);
+    }
     memory
         .charge(global.bytes.len() as u64)
         .ok_or(Stop::Memory)?;
     let mut blob = Blob::zeroed(0);
     blob.bytes.clone_from(&global.bytes);
-    let width = u64::from(function.pointer_bits / 8);
+    let width = u64::from(pointer_bits / 8);
     for reloc in &global.relocs {
         match &reloc.target {
             Address::Function(target) => {
@@ -321,9 +343,10 @@ fn static_data(
                     .copy_from_slice(&address[..width as usize]);
             }
             Address::Global(symbol) => {
-                let named = function.globals.iter().find(|g| g.symbol == *symbol);
-                let named = named.ok_or(Stop::Address)?;
-                let ptr = mote_base::stack_guard(|| static_data(memory, known, function, named))?;
+                let target = named.get(symbol.as_str()).ok_or(Stop::Address)?;
+                let ptr = mote_base::stack_guard(|| {
+                    lay_static(memory, known, named, pointer_bits, target)
+                })?;
                 blob.ptrs.insert(reloc.offset, ptr);
                 blob.width = width;
             }

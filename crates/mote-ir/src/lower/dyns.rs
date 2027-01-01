@@ -302,8 +302,8 @@ impl Lowerer<'_, '_> {
         let named = super::argument_names(&map, TyList::new(&[held, own]));
         hasher.write_bytes(named.as_bytes());
         let symbol = format!(".vtable{:016x}", hasher.finish().low64());
-        if let Some(at) = self.b.f.globals.iter().position(|g| g.symbol == symbol) {
-            return GlobalId(at as u32);
+        if let Some(&known) = self.vtables.get(&symbol) {
+            return known;
         }
         let table = vtable(self.cx, &map, held, own);
         let width = self.word_bytes();
@@ -349,6 +349,8 @@ impl Lowerer<'_, '_> {
             offset += width;
         }
         bytes.resize(offset as usize, 0);
+        let id = GlobalId(self.b.f.globals.len() as u32);
+        self.vtables.insert(symbol.clone(), id);
         self.b.f.globals.push(Global {
             symbol,
             kind: GlobalKind::Vtable,
@@ -356,7 +358,7 @@ impl Lowerer<'_, '_> {
             bytes,
             relocs,
         });
-        GlobalId(self.b.f.globals.len() as u32 - 1)
+        id
     }
 
     /// What a slot of a `dyn` function is called as: the data word, then the

@@ -2,6 +2,8 @@
 
 use std::fmt;
 
+use mote_base::FxHashSet;
+
 use crate::analysis::{Dominators, irreducible_edge};
 use crate::ir::{
     Address, AggClass, AggId, BinOp, BlockId, CastOp, FieldKind, Function, InstId, Level, Op, Tag,
@@ -236,6 +238,7 @@ impl Verifier<'_> {
                 );
             }
         }
+        let symbols: FxHashSet<&str> = f.globals.iter().map(|g| g.symbol.as_str()).collect();
         for global in &f.globals {
             if !global.align.is_power_of_two() {
                 self.fail(
@@ -249,7 +252,7 @@ impl Verifier<'_> {
                 let end = reloc.offset.saturating_add(width);
                 let unknown = matches!(
                     &reloc.target,
-                    Address::Global(symbol) if !f.globals.iter().any(|g| g.symbol == *symbol)
+                    Address::Global(symbol) if !symbols.contains(symbol.as_str())
                 );
                 if reloc.offset % width != 0 || end > global.bytes.len() as u64 || unknown {
                     self.fail(

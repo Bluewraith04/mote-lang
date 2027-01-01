@@ -314,9 +314,15 @@ fn lowered_key(inputs: &[(String, Vec<u8>)], s: &Settings<'_>) -> mote_base::Fin
             (s.detect_leaks, s.deny_leaks, s.leak_json)
         ))
         .text(&format!("{}", s.std_internals))
-        .text(&format!("{:?}", s.tests))
         .text(&format!("{}", s.deny_warnings))
         .text(&format!("{:?}", s.comptime_steps));
+    if let Some(filter) = &s.tests {
+        key = key.text("tests").bytes(&[u8::from(filter.exact)]);
+        key = key.bytes(&(filter.names.len() as u64).to_le_bytes());
+        for name in &filter.names {
+            key = key.text(name);
+        }
+    }
     for (name, level) in &s.levels {
         key = key.text(name).text(&format!("{level:?}"));
     }

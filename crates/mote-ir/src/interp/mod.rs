@@ -6,7 +6,7 @@ mod value;
 
 use std::sync::Arc;
 
-use mote_base::{Code, Diag, Span, StableHash, StableHasher, Target};
+use mote_base::{Code, Diag, FxHashSet, Span, StableHash, StableHasher, Target};
 use mote_db::{Cx, Participant, query};
 use mote_types::Ty;
 use mote_types::comptime::{ConstValue, Outcome, Request, const_value, one};
@@ -134,9 +134,13 @@ impl Loader for Functions<'_, '_> {
             target: self.target,
         };
         let blob = codec.encode(value, ty, memory)?;
-        for (name, instance) in memory.given.drain(..) {
-            if !self.refs.iter().any(|(known, _)| *known == name) {
-                self.refs.push((name, Ref::Function(instance)));
+        if !memory.given.is_empty() {
+            let mut known: FxHashSet<String> =
+                self.refs.iter().map(|(name, _)| name.clone()).collect();
+            for (name, instance) in memory.given.drain(..) {
+                if known.insert(name.clone()) {
+                    self.refs.push((name, Ref::Function(instance)));
+                }
             }
         }
         Some(

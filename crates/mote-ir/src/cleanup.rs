@@ -1,5 +1,7 @@
 //! Renumbering: drops blocks nothing enters and gives ids in program order.
 
+use mote_base::{FxHashMap, FxHashSet};
+
 use crate::analysis::reverse_postorder;
 use crate::ir::{Address, BlockId, Function, GlobalId, Inst, InstId, LocId, Op, SlotId, ValueId};
 
@@ -116,6 +118,13 @@ fn renumber_tables(f: &mut Function) {
         }
     }
     // A global keeps those its words address.
+    let by_symbol: FxHashMap<&str, usize> = f
+        .globals
+        .iter()
+        .enumerate()
+        .map(|(at, global)| (global.symbol.as_str(), at))
+        .collect();
+    let mut kept: FxHashSet<String> = new_globals.iter().map(|g| g.symbol.clone()).collect();
     let mut at = 0;
     while at < new_globals.len() {
         let targets = new_globals[at].relocs.iter();
@@ -126,11 +135,10 @@ fn renumber_tables(f: &mut Function) {
             })
             .collect();
         for symbol in named {
-            if new_globals.iter().any(|g| g.symbol == symbol) {
-                continue;
-            }
-            if let Some(global) = f.globals.iter().find(|g| g.symbol == symbol) {
-                new_globals.push(global.clone());
+            if let Some(&found) = by_symbol.get(symbol.as_str())
+                && kept.insert(symbol)
+            {
+                new_globals.push(f.globals[found].clone());
             }
         }
         at += 1;

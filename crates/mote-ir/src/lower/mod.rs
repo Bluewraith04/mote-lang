@@ -38,7 +38,9 @@ use mote_types::{
 };
 
 use crate::builder::{Builder, Variable};
-use crate::ir::{BlockId, FaultKind, Function, Level, LocId, Op, Signature, Type, ValueId};
+use crate::ir::{
+    BlockId, FaultKind, Function, GlobalId, Level, LocId, Op, Signature, Type, ValueId,
+};
 use crate::layouts::Types;
 use crate::mono::Instance;
 
@@ -92,6 +94,8 @@ pub(crate) struct Lowerer<'a, 'cx> {
     loops: Vec<LoopCtx>,
     faults: FxHashMap<(FaultKind, LocId), BlockId>,
     strings: FxHashMap<Arc<str>, u32>,
+    /// The vtables of the function, by symbol.
+    vtables: FxHashMap<String, GlobalId>,
     /// What the body drops, if it drops anything.
     drops: Option<Box<drop::Drops>>,
     /// Whether the glue being written adds references and drops nothing.
@@ -161,6 +165,7 @@ impl<'a, 'cx> Lowerer<'a, 'cx> {
             loops: Vec::new(),
             faults: FxHashMap::default(),
             strings: FxHashMap::default(),
+            vtables: FxHashMap::default(),
             drops: None,
             retaining: false,
             tracing: false,
