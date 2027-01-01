@@ -144,6 +144,9 @@ impl Lowerer<'_, '_> {
                     );
                 }
                 let map = self.map.clone();
+                if let Some(check) = super::assert::check_of(&map, def) {
+                    return self.assertion(def, (check, type_args), operands, args, span);
+                }
                 let name = instance_name(self.cx, &map, def, type_args);
                 let to = match compile_op(&map, def) {
                     Some(op) => {
@@ -167,7 +170,7 @@ impl Lowerer<'_, '_> {
     }
 
     /// A call of `target`, and what it gives.
-    fn emit_call(
+    pub(super) fn emit_call(
         &mut self,
         target: IrCallee,
         args: Vec<ValueId>,

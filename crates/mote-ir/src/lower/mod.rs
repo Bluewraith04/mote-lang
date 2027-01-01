@@ -1,6 +1,7 @@
 //! Lowering of a checked function body to a function at level L0.
 
 mod array;
+pub(crate) mod assert;
 mod call;
 mod closure;
 mod constant;

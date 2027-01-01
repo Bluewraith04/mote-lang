@@ -1,0 +1,13 @@
+fn same<T: Eq + Debug>(a: T, b: T) {
+    assert_eq(a, b)
+}
+
+fn main() {
+    let x = 2
+    assert(x == 2)
+    assert_eq(x + 1, 3)
+    assert_ne(x, 3, "differ")
+    same(String.from("a"), String.from("a"))
+    println("passed")
+    assert(x + 1 == 4, "the sum")
+}

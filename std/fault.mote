@@ -1,0 +1,78 @@
+//! Assertions. A direct call faults at the caller's place: the compiler calls
+//! the check and faults when it does not hold.
+
+import pkg.cmp.Eq
+import pkg.fmt.Debug
+import pkg.fmt.Formatter
+import pkg.fmt.stderr
+import pkg.sys
+
+/// Faults unless `cond` holds.
+pub fn assert(cond: Bool, msg: StrSlice = "") {
+    if !assert_held(cond, msg, "") {
+        sys.reported_fault()
+    }
+}
+
+/// Faults unless `a == b`.
+pub fn assert_eq<T: Eq + Debug>(a: T, b: T, msg: StrSlice = "") {
+    if !equal_held(a, b, msg) {
+        sys.reported_fault()
+    }
+}
+
+/// Faults unless `a != b`.
+pub fn assert_ne<T: Eq + Debug>(a: T, b: T, msg: StrSlice = "") {
+    if !unequal_held(a, b, msg) {
+        sys.reported_fault()
+    }
+}
+
+fn end_report(var out: Formatter, msg: StrSlice) {
+    if msg != "" {
+        let _ = out.write(": ")
+        let _ = out.write(msg)
+    }
+    let _ = out.write("\n")
+}
+
+fn report_values<T: Debug>(a: T, between: StrSlice, b: T, msg: StrSlice) {
+    var out = stderr()
+    let _ = out.write("fault: assertion failed: ")
+    let _ = Debug.fmt(a, var out)
+    let _ = out.write(between)
+    let _ = Debug.fmt(b, var out)
+    end_report(var out, msg)
+}
+
+/// `cond`, reporting the condition as `written` when it is false.
+pub(pkg) fn assert_held(cond: Bool, msg: StrSlice, written: StrSlice) -> Bool {
+    if !cond {
+        var out = stderr()
+        let _ = out.write("fault: assertion failed")
+        if written != "" {
+            let _ = out.write(": ")
+            let _ = out.write(written)
+        }
+        end_report(var out, msg)
+    }
+    cond
+}
+
+/// Whether `a == b`, reporting both when not.
+pub(pkg) fn equal_held<T: Eq + Debug>(a: T, b: T, msg: StrSlice) -> Bool {
+    let held = a == b
+    if !held {
+        report_values(a, " == ", b, msg)
+    }
+    held
+}
+
+/// Whether `a != b`, reporting both when not.
+pub(pkg) fn unequal_held<T: Eq + Debug>(a: T, b: T, msg: StrSlice) -> Bool {
+    let held = a != b
+    if !held {
+        report_values(a, " != ", b, msg)
+    }
+    held
+}

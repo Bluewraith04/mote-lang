@@ -207,7 +207,7 @@ impl Lowerer<'_, '_> {
         self.b.emit(op, &rets, Some(loc)).first().copied()
     }
 
-    fn string_value(&mut self, text: &Arc<str>, ty: Ty) -> Val {
+    pub(super) fn string_value(&mut self, text: &Arc<str>, ty: Ty) -> Val {
         let global = self.string_global(text);
         let base = self.b.emit1(Op::GlobalAddr(global), Type::Ptr, None);
         if ty != Ty::StrSlice {

@@ -160,9 +160,6 @@ const UNSUPPORTED_PRELUDE: &[&str] = &[
     "eprint",
     "eprintln",
     "fault",
-    "assert",
-    "assert_eq",
-    "assert_ne",
     "debug_assert",
     "unreachable",
     "todo",
@@ -176,8 +173,26 @@ const UNSUPPORTED_PRELUDE: &[&str] = &[
 
 /// The names of the prelude that `std` declares, and the variants among them.
 const DECLARED_PRELUDE: &[&str] = &[
-    "Box", "Bytes", "Clone", "Default", "Eq", "FromStr", "Map", "Set", "Ord", "Ordering",
-    "TotalOrd", "Option", "Some", "None", "Result", "Ok", "Err",
+    "Box",
+    "Bytes",
+    "Clone",
+    "Default",
+    "Eq",
+    "FromStr",
+    "Map",
+    "Set",
+    "Ord",
+    "Ordering",
+    "TotalOrd",
+    "Option",
+    "Some",
+    "None",
+    "Result",
+    "Ok",
+    "Err",
+    "assert",
+    "assert_eq",
+    "assert_ne",
 ];
 
 /// Whether `name` is a name of the prelude.

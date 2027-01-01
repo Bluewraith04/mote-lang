@@ -130,6 +130,8 @@ query! {
                 && compile_op(&map, def).is_none()
                 && !is_virtual(cx, &map, def, args) =>
             {
+                // A direct call of an assertion calls its check.
+                let def = crate::lower::assert::check_of(&map, def).unwrap_or(def);
                 Some(((def, args), expr.span))
             }
             ExprKind::Closure { index } => {
