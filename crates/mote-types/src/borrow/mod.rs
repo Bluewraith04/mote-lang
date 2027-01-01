@@ -42,6 +42,8 @@ struct Place {
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 enum Step {
     Field(u32),
+    /// A field of a variant. Variants share storage, so all of them meet.
+    Payload(u32),
     /// An element, at a constant index where one is written.
     Index(Option<u128>),
     /// The value a `MutRef` names.
@@ -52,6 +54,7 @@ impl Step {
     fn meets(self, other: Step) -> bool {
         match (self, other) {
             (Step::Index(a), Step::Index(b)) => a.is_none() || b.is_none() || a == b,
+            (Step::Payload(_), Step::Payload(_)) => true,
             _ => self == other,
         }
     }

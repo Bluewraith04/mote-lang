@@ -3,6 +3,7 @@
 use std::sync::Arc;
 
 use mote_base::{Arch, Code, Span, intern};
+use mote_syntax::SyntaxKind;
 use mote_syntax::ast::{self, AstNode};
 
 use super::{Checker, Site, comptime::has_param};
@@ -35,13 +36,32 @@ impl Checker<'_, '_> {
             .generic_args()
             .map(|list| list.args().collect())
             .unwrap_or_default();
+        if name == "construct" {
+            let bound: Vec<ast::NamedArg> = call
+                .args()
+                .map(|list| list.named().collect())
+                .unwrap_or_default();
+            let arrow = |a: &ast::NamedArg| {
+                let mut tokens = a.syntax().children_with_tokens();
+                tokens.any(|e| e.kind() == SyntaxKind::FAT_ARROW)
+            };
+            let [binding] = bound.as_slice() else {
+                self.construct_arguments("`@construct` takes one `name => value`", span);
+                return self.poison(span);
+            };
+            if types.len() != 1 || args.len() > 1 || !arrow(binding) {
+                self.construct_arguments("wrong arguments to `@construct`", span);
+                return self.poison(span);
+            }
+            return self.construct_each(&types[0], args.first(), binding, span, expected);
+        }
         let (type_count, value_count) = match name {
             "size_of" | "align_of" | "has_padding" | "has_indirections" | "type_name" => (1, 0),
             "type_info" | "fields" | "variants" => (1, 0),
             "field" => (0, 2),
             "variant_payload" => (0, 2),
             "variant_index" => (0, 1),
-            "new_variant" => (1, args.len().max(1)),
+            "variant_field" => (0, 3),
             "offset_of" => (1, 1),
             "implements" => (2, 0),
             "compile_error" | "compile_warn" | "feature" | "embed_file" | "embed_str" => (0, 1),
@@ -87,7 +107,7 @@ impl Checker<'_, '_> {
             "field" => self.field_named(&args[0], &args[1], span),
             "variant_payload" => self.variant_payload(&args[0], &args[1], span),
             "variant_index" => self.variant_index(&args[0], span),
-            "new_variant" => self.new_variant(&types[0], &args, span, expected),
+            "variant_field" => self.variant_field(&args[0], &args[1], &args[2], span),
             "implements" => self.implements_query(&types, span),
             "compile_error" => {
                 if let Some(message) = self.comptime_string(&args[0]) {

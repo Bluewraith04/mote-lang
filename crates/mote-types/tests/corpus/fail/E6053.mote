@@ -3,5 +3,5 @@ enum Shape {
 }
 
 fn main() {
-    let shape = @new_variant<Shape>("Circle", 1, 2) //~ E6053
+    let shape = @construct<Shape>(f => 1) //~ E6053
 }

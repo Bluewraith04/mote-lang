@@ -10,7 +10,7 @@ use support::{
 };
 
 /// Programs that start and end.
-const PROGRAMS: [&str; 64] = [
+const PROGRAMS: [&str; 66] = [
     "branch_values",
     "class_traits",
     "classes",
@@ -34,6 +34,8 @@ const PROGRAMS: [&str; 64] = [
     "derive",
     "derive_shapes",
     "reflect",
+    "construct",
+    "variant_field",
     "hello",
     "structs",
     "enums",
@@ -917,6 +919,24 @@ fn reflection_gives_the_same_on_the_jit_the_executable_and_wasm() {
         Empty\n0\nCircle\n1\nRect\n2\n\
         0\nempty\n1\n2\n2\n7\ntrue\nfalse\n";
     assert_eq!(jit.stdout, expected, "{}", jit.stderr);
+    assert_eq!(jit, native);
+    assert_eq!(jit, wasm);
+}
+
+#[test]
+fn construction_by_field_gives_the_same_on_all_back_ends() {
+    let (jit, native, wasm) = on_all("construct");
+    let expected = "6\n2\ntrue\nab\n30\n12\n0\n5\nc\ntrue\n";
+    assert_eq!(jit.stdout, expected, "{}", jit.stderr);
+    assert_eq!(jit, native);
+    assert_eq!(jit, wasm);
+}
+
+#[test]
+fn a_variant_field_is_read_in_place_and_faults_on_another_variant() {
+    let (jit, native, wasm) = on_all("variant_field");
+    assert_eq!(jit.stdout, "true\nfalse\n7\n0\na\na\n", "{}", jit.stderr);
+    assert!(jit.stderr.contains("contract violated"), "{}", jit.stderr);
     assert_eq!(jit, native);
     assert_eq!(jit, wasm);
 }

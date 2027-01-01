@@ -6,12 +6,13 @@ use mote_syntax::ast::{self, AstNode};
 
 use super::{Checker, Entry, Site, comptime::has_param};
 use crate::body::{Arm, ExprId, ExprKind, Intrinsic, PatKind};
+use crate::collect::name_ref;
 use crate::comptime::ConstValue;
 use crate::generics::adt_instance;
 use crate::sig::{AdtSig, VariantSig};
 use crate::ty::{DefId, Ty, TyList};
 
-/// An enum the built-ins were given.
+/// A type a built-in was given.
 struct Reflected {
     ty: Ty,
     def: DefId,
@@ -296,15 +297,78 @@ impl Checker<'_, '_> {
         self.matched_arms(scrutinee, arms, result, span)
     }
 
-    /// `@new_variant<T>(variant, payload..)`.
-    pub(super) fn new_variant(
+    /// Whether `id` is a variable or a part of one.
+    fn is_held(&self, id: ExprId) -> bool {
+        match self.body.exprs[id as usize].kind {
+            ExprKind::Local(_) | ExprKind::Deref(_) => true,
+            ExprKind::Field { base, .. }
+            | ExprKind::Payload { base, .. }
+            | ExprKind::Index { base, .. } => self.is_held(base),
+            _ => false,
+        }
+    }
+
+    /// `@variant_field(value, variant, index)`: a place in the payload.
+    pub(super) fn variant_field(
+        &mut self,
+        value: &ast::Expr,
+        variant: &ast::Expr,
+        index: &ast::Expr,
+        span: Span,
+    ) -> ExprId {
+        let Some((base, ty)) = self.reflected_value(value) else {
+            return self.poison(span);
+        };
+        let Some(of) = self.reflected_enum("variant_field", ty, span) else {
+            return self.poison(span);
+        };
+        if !self.is_held(base) {
+            let at = self.span(value.syntax());
+            self.report(
+                Code::E6051,
+                at,
+                "`@variant_field` needs a value that a variable holds",
+                "The field is a place in that value, which a temporary does not keep.",
+                "bind the value to a `let` first",
+            );
+            return self.poison(span);
+        }
+        let Some(at) = self.variant_argument(variant, &of) else {
+            return self.poison(span);
+        };
+        let written = self.span(index.syntax());
+        let (value, outer) = self.computed_argument(index, Ty::INT);
+        let value = self.coerce(value, Ty::INT, Site::Plain);
+        let Some(ConstValue::Int(position)) = self.evaluate_now(value, outer, written) else {
+            return self.poison(span);
+        };
+        let fields = &of.adt.variants[at as usize].fields;
+        let found = usize::try_from(position).ok().filter(|&p| p < fields.len());
+        let Some(field) = found else {
+            self.unknown_member(of.ty, "payload field", &position.to_string(), written);
+            return self.poison(span);
+        };
+        let result = fields[field].ty;
+        let kind = ExprKind::Payload {
+            base,
+            variant: at,
+            field: field as u32,
+        };
+        self.push(result, span, kind)
+    }
+
+    /// `@construct<T>(f => expr)` and `@construct<T>(variant, f => expr)`: a
+    /// literal with `expr` checked once for each field.
+    pub(super) fn construct_each(
         &mut self,
         written: &ast::GenericArg,
-        args: &[ast::Expr],
+        variant: Option<&ast::Expr>,
+        binding: &ast::NamedArg,
         span: Span,
         expected: Option<Ty>,
     ) -> ExprId {
         let ty = self.queried(written, span);
+        let ty = self.replaced(ty);
         if ty == Ty::Error {
             return self.poison(span);
         }
@@ -313,34 +377,86 @@ impl Checker<'_, '_> {
             return self.poison(span);
         }
         self.hint(ty, expected);
-        let Some(of) = self.reflected_enum("new_variant", ty, span) else {
+        let found = match ty {
+            Ty::Adt(def, args) => adt_instance(self.cx, (def, args)).map(|adt| (def, adt)),
+            _ => None,
+        };
+        let Some((def, adt)) = found else {
+            self.wrong_kind("construct", ty, "a struct, class, tuple or enum", span);
             return self.poison(span);
         };
-        let Some(at) = args.first().and_then(|a| self.variant_argument(a, &of)) else {
+        let at = match (adt.is_enum, variant) {
+            (false, None) => 0,
+            (true, Some(variant)) => {
+                let of = Reflected { ty, def, adt };
+                let Some(at) = self.variant_argument(variant, &of) else {
+                    return self.poison(span);
+                };
+                return self.constructed(of, at, binding, span);
+            }
+            (is_enum, _) => {
+                let message = if is_enum {
+                    "`@construct` of an enum names a variant"
+                } else {
+                    "`@construct` of a struct takes no variant"
+                };
+                self.construct_arguments(message, span);
+                return self.poison(span);
+            }
+        };
+        self.constructed(Reflected { ty, def, adt }, at, binding, span)
+    }
+
+    /// E6053.
+    pub(super) fn construct_arguments(&mut self, message: &str, span: Span) {
+        self.report(
+            Code::E6053,
+            span,
+            message.to_string(),
+            "`@construct` takes a variant, for an enum, and then `name => value`.",
+            "write `@construct<T>(f => value)` or `@construct<T>(variant, f => value)`",
+        );
+    }
+
+    /// The literal of the variant `at`, with one copy of the bound value for
+    /// each field.
+    fn constructed(
+        &mut self,
+        of: Reflected,
+        at: u32,
+        binding: &ast::NamedArg,
+        span: Span,
+    ) -> ExprId {
+        let declared = of.adt.variants[at as usize].clone();
+        self.check_literal_visibility(of.def, &declared, span);
+        let name = binding.name().and_then(|n| name_ref(self.file, &n));
+        let (Some((name, _)), Some(written)) = (name, binding.value()) else {
             return self.poison(span);
         };
-        let types: Vec<Ty> = of.adt.variants[at as usize]
-            .fields
-            .iter()
-            .map(|f| f.ty)
-            .collect();
-        let written: Vec<String> = types.iter().map(|&t| self.name_of_ty(t)).collect();
-        let message = format!("the payload of this variant is `({})`", written.join(", "));
-        if args.len() - 1 != types.len() {
-            self.report(
-                Code::E6053,
-                span,
-                message,
-                "`@new_variant` takes the payload in the order of the fields.",
-                "give one value for each field",
-            );
+        let Some(infos) = self.field_infos(&of, at, span) else {
+            return self.poison(span);
+        };
+        // A hidden field has no `FieldInfo`, and was reported above.
+        if infos.len() != declared.fields.len() {
             return self.poison(span);
         }
+        let info = self.std_type("reflect", "FieldInfo");
+        let scope = self.scope.len();
         let mut fields = Vec::new();
-        for (position, (arg, &ty)) in args[1..].iter().zip(&types).enumerate() {
-            let value = self.expr(arg, Some(ty));
-            let value = self.coerce_as(value, ty, Site::Plain, Code::E6053, &message);
+        for (position, (value, field)) in infos.into_iter().zip(&declared.fields).enumerate() {
+            self.cx.check_cancelled();
+            self.constants.push((value, info));
+            self.scope
+                .push((name, Entry::Constant(self.constants.len() - 1)));
+            let reported = self.diags.len();
+            let value = self.expr(&written, Some(field.ty));
+            let value = self.coerce(value, field.ty, Site::Plain);
+            self.scope.truncate(scope);
             fields.push((position as u32, value));
+            // The other copies would report the same errors.
+            if self.diags.len() > reported {
+                break;
+            }
         }
         let kind = ExprKind::Construct {
             adt: of.def,
@@ -349,6 +465,36 @@ impl Checker<'_, '_> {
             base: None,
         };
         self.push(of.ty, span, kind)
+    }
+
+    /// The `FieldInfo` of each visible field of a variant.
+    fn field_infos(&mut self, of: &Reflected, at: u32, span: Span) -> Option<Vec<ConstValue>> {
+        let (which, element) = if of.adt.is_enum {
+            (Intrinsic::Variants, "VariantInfo")
+        } else {
+            (Intrinsic::Fields, "FieldInfo")
+        };
+        let outer = self.body.locals.len() as u32;
+        let first = self.body.exprs.len() as ExprId;
+        let result = self.listed_of(element);
+        let list = self.intrinsic(which, vec![of.ty], result, span);
+        self.body
+            .staged
+            .push((first, self.body.exprs.len() as ExprId));
+        let ConstValue::List(mut found) = self.evaluate_now(list, outer, span)? else {
+            return None;
+        };
+        if !of.adt.is_enum {
+            return Some(found);
+        }
+        // `VariantInfo.fields` is its fourth field.
+        match found.swap_remove(at as usize) {
+            ConstValue::Struct(mut parts) => match parts.swap_remove(3) {
+                ConstValue::List(fields) => Some(fields),
+                _ => None,
+            },
+            _ => None,
+        }
     }
 
     /// The type a `{ .. }` argument holds as a `Type` value; `None` for a const

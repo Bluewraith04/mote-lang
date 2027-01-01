@@ -10,7 +10,7 @@ use mote_syntax::ast::{self, AstNode, HasAttrs};
 use crate::comptime::{ConstValue, has_indirections};
 use crate::config::build_config;
 use crate::defs::{DefMap, Vis};
-use crate::derive::{doc_of, meta_of};
+use crate::derive::{display_of, doc_of, meta_of};
 use crate::generics::{adt_instance, type_name};
 use crate::sig::{AdtSig, Shape, VariantSig};
 use crate::ty::{DefId, FloatTy, IntTy, Ty, TyList};
@@ -136,6 +136,9 @@ struct Written {
 struct Noted {
     meta: Vec<ConstValue>,
     doc: String,
+    /// `@default` and `@display`, which only a variant has.
+    is_default: bool,
+    display: Option<ConstValue>,
 }
 
 impl Noted {
@@ -143,6 +146,8 @@ impl Noted {
         Noted {
             meta: meta_of(node),
             doc: doc_of(node),
+            is_default: node.attrs().any(|a| when::attr_name(&a) == "default"),
+            display: display_of(node),
         }
     }
 }
@@ -299,6 +304,8 @@ impl Reflect<'_, '_> {
                     ConstValue::List(self.field_values(def, variant, fields, offsets, true)),
                     ConstValue::List(noted.map(|n| n.0.meta.clone()).unwrap_or_default()),
                     text(noted.map_or("", |n| n.0.doc.as_str())),
+                    ConstValue::Bool(noted.is_some_and(|n| n.0.is_default)),
+                    optional(noted.and_then(|n| n.0.display.clone())),
                 ])
             })
             .collect()

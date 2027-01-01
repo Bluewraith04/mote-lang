@@ -430,7 +430,7 @@ impl Parser<'_> {
                 self.name_ref();
                 self.expr_generics();
                 if self.at(L_PAREN) && !self.newline() {
-                    self.arg_list();
+                    self.arguments(true);
                 }
                 self.done(m, BUILTIN_CALL)
             }
@@ -523,11 +523,16 @@ impl Parser<'_> {
     }
 
     pub(crate) fn arg_list(&mut self) {
+        self.arguments(false);
+    }
+
+    /// An argument list; a built-in may also bind a name, `name => value`.
+    fn arguments(&mut self, binds: bool) {
         let m = self.start();
         let outer = std::mem::take(&mut self.no_struct);
         let mut named = false;
         self.separated(R_PAREN, |p| {
-            if p.current().is_word() && p.nth(1) == COLON {
+            if p.current().is_word() && (p.nth(1) == COLON || binds && p.nth(1) == FAT_ARROW) {
                 named = true;
                 let arg = p.start();
                 p.name_ref();

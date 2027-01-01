@@ -192,6 +192,7 @@ impl Builder<'_, '_> {
         match self.body.expr(id).kind {
             ExprKind::Local(local) => Some((Place::local(local), Vec::new())),
             ExprKind::Field { base, field } => self.part(base, Step::Field(field)),
+            ExprKind::Payload { base, field, .. } => self.part(base, Step::Payload(field)),
             ExprKind::Index { base, index, .. } => {
                 let constant = match self.body.expr(index).kind {
                     ExprKind::Literal(Literal::Int(value)) => Some(value),
@@ -216,7 +217,7 @@ impl Builder<'_, '_> {
             ExprKind::Field { base, .. } => {
                 self.is_reference(self.body.expr(base).ty) || self.is_shared(base)
             }
-            ExprKind::Index { base, .. } => self.is_shared(base),
+            ExprKind::Payload { base, .. } | ExprKind::Index { base, .. } => self.is_shared(base),
             ExprKind::Deref(reference) => {
                 let def = self.map.std_item("arena", "ArenaRef");
                 matches!(self.body.expr(reference).ty, Ty::Adt(found, _) if Some(found) == def)
@@ -224,6 +225,31 @@ impl Builder<'_, '_> {
             }
             _ => false,
         }
+    }
+
+    /// Whether `id` is stored in a field read by `@variant_field`. A class
+    /// object that such a field refers to is not.
+    fn through_payload(&self, id: ExprId) -> bool {
+        match self.body.expr(id).kind {
+            ExprKind::Payload { .. } => true,
+            ExprKind::Field { base, .. } => {
+                !self.is_reference(self.body.expr(base).ty) && self.through_payload(base)
+            }
+            ExprKind::Index { base, .. } => self.through_payload(base),
+            _ => false,
+        }
+    }
+
+    /// E4011 for a move or a write of such a field.
+    fn payload_stays(&mut self, at: Span) {
+        let diag = error(
+            Code::E4011,
+            at,
+            "cannot move or change a field read by `@variant_field`",
+            "The field is only read or borrowed.",
+            "`match` the value to take or change it",
+        );
+        self.report(diag, Code::E4011, at);
     }
 
     /// E4011 for a move out of a shared place.
@@ -305,7 +331,7 @@ impl Builder<'_, '_> {
             .any(|(step, &base)| match step {
                 Step::Deref => true,
                 Step::Index(_) => self.is_view(base),
-                Step::Field(_) => false,
+                Step::Field(_) | Step::Payload(_) => false,
             })
     }
 
@@ -487,7 +513,9 @@ impl Builder<'_, '_> {
     /// Walks the indices written in a place.
     fn indices(&mut self, id: ExprId) {
         match self.body.expr(id).kind {
-            ExprKind::Field { base, .. } | ExprKind::Deref(base) => self.indices(base),
+            ExprKind::Field { base, .. }
+            | ExprKind::Payload { base, .. }
+            | ExprKind::Deref(base) => self.indices(base),
             ExprKind::Index { base, index, .. } => {
                 self.indices(base);
                 self.expr(index, Mode::Value);
@@ -585,6 +613,10 @@ impl Builder<'_, '_> {
 
     fn access(&mut self, place: Place, within: &[Ty], mut how: How, expr: ExprId) {
         let at = self.body.expr(expr).span;
+        if how != How::Read && self.through_payload(expr) {
+            self.payload_stays(at);
+            how = How::Read;
+        }
         self.against_claims(&place, how, at);
         if how == How::Move {
             // What stays is not reported again as moved.
@@ -781,7 +813,10 @@ impl Builder<'_, '_> {
             let root = place.root;
             let owned = self.bindings[root as usize] == Binding::Owned
                 && self.body.local(root).mutable
-                && !place.path.iter().any(|s| matches!(s, Step::Index(_)));
+                && !place
+                    .path
+                    .iter()
+                    .any(|s| matches!(s, Step::Index(_) | Step::Payload(_)));
             if in_place {
                 binding = Binding::Matched;
             } else if takes && owned && rest.is_empty() {
@@ -1420,6 +1455,12 @@ impl Builder<'_, '_> {
     fn expr_inner(&mut self, id: ExprId, mode: Mode) -> Sources {
         let body = self.body;
         let expr = body.expr(id);
+        let changes = mode == Mode::Var
+            || mode == Mode::Value && (body.forced.contains(&id) || self.moved_type(expr.ty));
+        if changes && self.through_payload(id) {
+            self.payload_stays(expr.span);
+            return Vec::new();
+        }
         if let Some((place, within)) = self.place_of(id) {
             self.indices(id);
             let how = match mode {
@@ -1459,7 +1500,9 @@ impl Builder<'_, '_> {
             ExprKind::Construct { fields, base, .. } => {
                 self.values(fields.iter().map(|&(_, value)| value).chain(*base))
             }
-            ExprKind::Field { base, .. } | ExprKind::Deref(base) => {
+            ExprKind::Field { base, .. }
+            | ExprKind::Payload { base, .. }
+            | ExprKind::Deref(base) => {
                 self.copied(id, mode);
                 if mode == Mode::Value && self.is_shared(id) && self.moved_type(expr.ty) {
                     self.leaves_shared(expr.span);
@@ -1809,6 +1852,11 @@ impl Builder<'_, '_> {
     fn assign(&mut self, compound: bool, place: ExprId, value: ExprId) {
         let mode = if compound { Mode::Read } else { Mode::Value };
         let sources = self.expr(value, mode);
+        if self.through_payload(place) {
+            let at = self.body.expr(place).span;
+            self.payload_stays(at);
+            return;
+        }
         let Some((target, within)) = self.place_of(place) else {
             self.expr(place, Mode::Var);
             return;

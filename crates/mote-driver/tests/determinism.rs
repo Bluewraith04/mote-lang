@@ -15,7 +15,7 @@ const THREADS: [&str; 3] = ["1", "2", "8"];
 
 /// Programs with several modules, generics, traits, closures, compile time
 /// evaluation, derives and reflection.
-const PROGRAMS: [&str; 7] = [
+const PROGRAMS: [&str; 8] = [
     "traits",
     "generics",
     "closure_methods",
@@ -23,6 +23,7 @@ const PROGRAMS: [&str; 7] = [
     "derive",
     "derive_shapes",
     "reflect",
+    "construct",
 ];
 
 /// A package with several errors and warnings in two files.

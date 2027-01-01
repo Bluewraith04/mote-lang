@@ -1,17 +1,13 @@
 import std.reflect.TypeKind
 
 struct Config {
-    pub name: String,
-    pub retries: Int,
+    pub name: String
+    pub retries: Int
     @meta(skip)
-    secret: Int,
+    secret: Int
 }
 
-enum Shape {
-    Empty,
-    Circle(Int),
-    Rect(Int, Int),
-}
+enum Shape { Empty, Circle(Int), Rect(Int, Int) }
 
 fn show<T>(value: T) {
     comptime for f in @fields<T>() {
@@ -61,8 +57,8 @@ fn main() {
     println(total<Config>() > 0)
     names<Shape>()
     describe(.Empty)
-    describe(@new_variant<Shape>("Circle", 2))
-    describe(@new_variant<Shape>(2, 3, 4))
+    describe(@construct<Shape>("Circle", f => 2))
+    describe(@construct<Shape>(2, f => f.index + 3))
     println(is_struct<Config>())
     println(is_struct<Shape>())
 }

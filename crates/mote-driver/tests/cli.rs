@@ -227,6 +227,71 @@ fn an_error_in_derived_code_notes_the_expansion() {
 }
 
 #[test]
+fn a_field_read_by_variant_field_is_not_moved_or_changed() {
+    let folder = scratch("cli-variant-field");
+    let main = folder.join("main.mote");
+    let source = r#"@move_only
+struct Handle {
+    id: Int
+}
+
+extend Handle {
+    fn renumber(var self) {
+        self.id = 2
+    }
+}
+
+enum Holder {
+    Empty
+    Full(Handle)
+    Maybe(Handle?)
+}
+
+fn keep(move handle: Handle) {}
+
+fn given(move holder: Holder) {
+    keep(@variant_field(holder, "Full", 0))
+}
+
+fn matched() {
+    var holder = Holder.Maybe(Handle { id: 1 })
+    let taken = match @variant_field(holder, "Maybe", 0) {
+        .Some(found) => found,
+        null => Handle { id: 0 },
+    }
+}
+
+fn changed() {
+    let holder = Holder.Full(Handle { id: 1 })
+    @variant_field(holder, "Full", 0).renumber()
+}
+
+fn written() {
+    var holder = Holder.Full(Handle { id: 1 })
+    @variant_field(holder, "Full", 0).id = 2
+}
+
+fn make() -> Holder {
+    .Empty
+}
+
+fn temporary() {
+    println(@variant_field(make(), "Full", 0).id)
+}
+
+fn main() {}
+"#;
+    std::fs::write(&main, source).expect("the file is written");
+    let ran = mote(&["check", text(&main)], &folder.join("cache"));
+    assert_eq!(ran.status, Some(1), "{}", ran.stderr);
+    assert!(ran.stderr.contains("error[E6051]"), "{}", ran.stderr);
+    for line in [21, 27, 34, 39, 47] {
+        let at = format!("main.mote:{line}:");
+        assert!(ran.stderr.contains(&at), "{at} {}", ran.stderr);
+    }
+}
+
+#[test]
 fn an_adapter_over_a_generic_closure_calls_it_directly() {
     let folder = scratch("cli-adapter");
     let main = folder.join("main.mote");
