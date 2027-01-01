@@ -1,5 +1,5 @@
 TITLE
-    owning closure changes a captured variable
+    owning closure mutates a captured variable
 
 RULE
     A closure that owns what it captures changes a variable only when the

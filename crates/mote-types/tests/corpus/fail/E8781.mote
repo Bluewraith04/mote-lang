@@ -1,0 +1,7 @@
+@test(faults) //~ E8781
+fn with_a_word() {}
+
+@test(timeout_secs = 5) //~ E8781
+fn with_a_value() {}
+
+fn main() {}

@@ -1,5 +1,5 @@
 TITLE
-    borrow captured by a closure that keeps it
+    borrow captured, sent, or made Send
 
 RULE
     A closure that owns what it captures cannot capture a borrow.
