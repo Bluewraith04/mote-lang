@@ -761,6 +761,16 @@ impl Lowerer<'_, '_> {
     /// What a trace does at a counted value: names the object of a class, or
     /// goes into a buffer.
     fn call_trace(&mut self, address: Option<ValueId>, ty: Ty) {
+        // The data word of a `dyn` value refers to an object. Only that of a
+        // class is registered, so the others state nothing.
+        if let (Some(address), Ty::Dyn(..)) = (address, ty) {
+            let word = u128::from(self.types.spec().pointer_width / 8);
+            let data = self.offset_address(address, word);
+            if let Some(object) = self.load_from(data, Ty::Int(IntTy::USize)) {
+                self.call_runtime("rt.leaks", "edge", &[], vec![object]);
+            }
+            return;
+        }
         let (Some(address), Ty::Adt(def, args)) = (address, ty) else {
             return;
         };

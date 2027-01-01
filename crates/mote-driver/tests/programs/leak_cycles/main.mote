@@ -20,6 +20,20 @@ class Lone {
     id: Int
 }
 
+trait Named {
+    fn id(self) -> Int
+}
+
+class Ring {
+    var next: Option<dyn Named>
+}
+
+extend Ring: Named {
+    fn id(self) -> Int {
+        1
+    }
+}
+
 fn main() {
     let a = Node { next: null }
     let b = Node { next: a }
@@ -32,6 +46,9 @@ fn main() {
 
     let hub = Hub { links: List.new() }
     hub.links.push(hub)
+
+    let ring = Ring { next: None }
+    ring.next = Some(ring as dyn Named)
 
     let fine = Lone { id: 3 }
     println(fine.id)

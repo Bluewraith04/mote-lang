@@ -80,6 +80,7 @@ fn a_leaked_cycle_is_reported_by_its_path() {
     assert_eq!((ran.stdout.as_str(), ran.status), ("3\n", Some(0)));
     for path in [
         "leak cycle: Hub.links -> Hub (1 object, ",
+        "leak cycle: Ring.next -> Ring (1 object, ",
         "leak cycle: Leaf.parent -> Tree.root -> Leaf (2 objects, ",
         "leak cycle: Node.next -> Node.next -> Node (2 objects, ",
     ] {

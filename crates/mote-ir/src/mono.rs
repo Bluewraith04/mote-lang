@@ -398,6 +398,9 @@ fn tracing_callees(
         if !seen.insert(ty) {
             continue;
         }
+        if matches!(ty, Ty::Dyn(..)) {
+            out.extend(of("rt.leaks", "edge", none));
+        }
         let Ty::Adt(def, args) = ty else {
             continue;
         };
