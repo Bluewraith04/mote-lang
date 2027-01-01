@@ -19,6 +19,9 @@ const MAX_LENGTH: usize = 240;
 /// The most segments one path can have, which a single base 36 digit counts.
 const MAX_SEGMENTS: usize = 35;
 
+/// What the name of a vtable entry adds to that of its method.
+pub const ENTRY_SUFFIX: &str = ".shim<d>";
+
 /// Why a name has no symbol.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum MangleError {
@@ -45,6 +48,9 @@ impl fmt::Display for MangleError {
 /// trait gives is named `<type path>|<trait path>|<name>`, and its symbol has
 /// `X` and the trait path between the type and the name.
 pub fn function_symbol(name: &str) -> Result<String, MangleError> {
+    if let Some(method) = name.strip_suffix(ENTRY_SUFFIX) {
+        return Ok(function_symbol(method)? + ENTRY_SUFFIX);
+    }
     let (path, arguments) = split_arguments(name);
     let mut symbol = Symbol::default();
     match path.split('|').collect::<Vec<_>>()[..] {

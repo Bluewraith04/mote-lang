@@ -630,7 +630,11 @@ fn compute(cx: &Cx<'_>, def: DefId) -> Generics {
                 site.declare(t.generic_params(), &mut params);
             }
         }
-        DefKind::Module | DefKind::AssocType | DefKind::Const | DefKind::Closure => {}
+        DefKind::Module
+        | DefKind::AssocType
+        | DefKind::Const
+        | DefKind::Closure
+        | DefKind::Entry => {}
     }
     for (_, node) in crate::traits::scopes_of(cx, &map, def) {
         for name in crate::traits::moved_parameters(file, &node) {

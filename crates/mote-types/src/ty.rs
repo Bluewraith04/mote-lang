@@ -36,6 +36,9 @@ pub enum DefKind {
     Const,
     /// A closure expression, or the value of a function that is named.
     Closure,
+    /// The function a vtable holds for a method of a value that is not a
+    /// class.
+    Entry,
 }
 
 impl DefKind {
@@ -52,6 +55,7 @@ impl DefKind {
             DefKind::AssocType => "associated type",
             DefKind::Const => "constant",
             DefKind::Closure => "closure",
+            DefKind::Entry => "vtable entry",
         }
     }
 

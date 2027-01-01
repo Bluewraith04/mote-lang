@@ -16,7 +16,7 @@ use crate::generics::generics_of;
 use crate::lang::Lang;
 use crate::sig::{declaration, item_signature};
 use crate::traits::{Predicate, elaborate, predicates_of, trait_member};
-use crate::ty::{ConstType, DefId, DefKind, Ty, TyList};
+use crate::ty::{ConstType, DefId, DefKey, DefKind, Ty, TyList};
 
 /// `+ ?Copyable`: the value is moved, and may hold what is moved.
 pub const MOVABLE: u64 = 1;
@@ -72,6 +72,37 @@ impl Dyn {
         predicate.bindings = assoc.zip(fixed.iter().copied()).collect();
         Some(predicate)
     }
+}
+
+/// The definition of the vtable entry of `method`.
+pub fn entry_def(cx: &Cx<'_>, method: DefId) -> DefId {
+    cx.intern(DefKey {
+        parent: Some(method),
+        kind: DefKind::Entry,
+        name: mote_base::intern("dyn"),
+        disambiguator: 0,
+    })
+}
+
+/// The method a vtable entry calls, if `def` is one.
+pub fn entry_of(cx: &Cx<'_>, def: DefId) -> Option<DefId> {
+    let key = cx.lookup(def);
+    (key.kind == DefKind::Entry).then_some(key.parent).flatten()
+}
+
+/// The `dyn` type of the supertrait `above` of a `dyn` type, with what that
+/// implements of it.
+pub fn upcast(cx: &Cx<'_>, own: Ty, above: DefId) -> Option<Ty> {
+    let flags = dyn_of(own)?.flags;
+    let found = predicates(cx, own)
+        .into_iter()
+        .find(|p| p.trait_ == above)?;
+    let mut args = found.args.as_slice().get(1..)?.to_vec();
+    for &assoc in &object_of(cx, above).assoc {
+        let bound = found.bindings.iter().find(|&&(at, _)| at == assoc)?;
+        args.push(bound.1);
+    }
+    Some(dyn_type(above, flags, &args))
 }
 
 /// The type `dyn` of `trait_`.

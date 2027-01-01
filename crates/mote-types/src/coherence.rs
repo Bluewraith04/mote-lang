@@ -58,7 +58,8 @@ fn declarations(cx: &Cx<'_>, map: &DefMap, std: bool, diags: &mut Vec<Diag>) {
             | DefKind::Const
             | DefKind::AssocType
             | DefKind::Module
-            | DefKind::Closure => {}
+            | DefKind::Closure
+            | DefKind::Entry => {}
         }
         if matches!(
             data.kind,

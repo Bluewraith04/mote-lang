@@ -139,13 +139,15 @@ impl Loader for Functions<'_, '_> {
                 self.refs.push((name, Ref::Function(instance)));
             }
         }
-        Some(if matches!(ty, Ty::Adt(..) | Ty::StrSlice | Ty::Fn(..)) {
-            V::Agg(std::rc::Rc::new(blob))
-        } else if let Some(&ptr) = blob.ptrs.get(&0) {
-            V::Ptr(ptr)
-        } else {
-            V::Int(blob.int(0, blob.bytes.len() as u64))
-        })
+        Some(
+            if matches!(ty, Ty::Adt(..) | Ty::StrSlice | Ty::Fn(..) | Ty::Dyn(..)) {
+                V::Agg(std::rc::Rc::new(blob))
+            } else if let Some(&ptr) = blob.ptrs.get(&0) {
+                V::Ptr(ptr)
+            } else {
+                V::Int(blob.int(0, blob.bytes.len() as u64))
+            },
+        )
     }
 }
 

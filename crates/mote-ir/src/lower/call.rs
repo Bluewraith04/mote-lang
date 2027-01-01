@@ -12,7 +12,9 @@ use mote_types::{adt_instance, defaults_of, instance_body, item_signature, norma
 
 use super::expr::Place;
 use super::{Diverged, Lowered, Lowerer, Ref, instance_name};
-use crate::ir::{Callee as IrCallee, CalleeRef, FaultKind, Intrinsic, Op, Type, ValueId};
+use crate::ir::{
+    Callee as IrCallee, CalleeRef, FaultKind, Intrinsic, LocId, Op, Signature, Type, ValueId,
+};
 use crate::mono::{Instance, closed_instance};
 
 impl Lowerer<'_, '_> {
@@ -51,7 +53,12 @@ impl Lowerer<'_, '_> {
                     return self.lend_field(receiver, path);
                 }
                 let sig = &super::concrete(self.cx, sig.substitute(type_args.as_slice()));
-                let ir_sig = self.ir_signature(sig);
+                let map = self.map.clone();
+                let dispatched = super::dyns::is_virtual(self.cx, &map, def, type_args);
+                let ir_sig = match dispatched {
+                    true => self.slot_signature(sig),
+                    false => self.ir_signature(sig),
+                };
                 let count = sig.params.len();
                 let first = usize::from(sig.receiver.is_some());
                 // One slot per declared parameter, receiver first.
@@ -101,11 +108,14 @@ impl Lowerer<'_, '_> {
                     && let Some((convention, _)) = sig.receiver
                     && !self.is_class(self.ty_of(receiver))
                 {
-                    self.lends_shared(receiver, Some((def, type_args)), convention);
+                    // What a vtable calls is not known.
+                    let to = (!dispatched).then_some((def, type_args));
+                    self.lends_shared(receiver, to, convention);
                 }
                 for &(param, arg) in args {
                     let at = param as usize + usize::from(receiver.is_some());
-                    self.lends_shared(arg, Some((def, type_args)), declared[at].0);
+                    let to = (!dispatched).then_some((def, type_args));
+                    self.lends_shared(arg, to, declared[at].0);
                 }
                 // The callee owns what is moved to it.
                 if let (Some(receiver), Some((Convention::Move, _))) = (receiver, &sig.receiver) {
@@ -118,7 +128,21 @@ impl Lowerer<'_, '_> {
                     }
                 }
                 self.check_layouts(def, type_args, span)?;
-                let operands: Vec<ValueId> = values.into_iter().flatten().flatten().collect();
+                let mut operands: Vec<ValueId> = values.into_iter().flatten().flatten().collect();
+                if dispatched {
+                    let Some((convention, own)) = sig.receiver else {
+                        mote_base::ice!("a method of a `dyn` value without `self`");
+                    };
+                    let (code, data) = self.dyn_target(operands[0], convention, own, def);
+                    operands[0] = data;
+                    operands.insert(0, code);
+                    return self.emit_call(
+                        IrCallee::Indirect(ir_sig.clone()),
+                        operands,
+                        &ir_sig,
+                        loc,
+                    );
+                }
                 let map = self.map.clone();
                 let name = instance_name(self.cx, &map, def, type_args);
                 let to = match compile_op(&map, def) {
@@ -137,21 +161,29 @@ impl Lowerer<'_, '_> {
                     sig: ir_sig.clone(),
                     suspends: false,
                 });
-                let results = self.b.emit(
-                    Op::Call {
-                        callee: target,
-                        args: operands,
-                    },
-                    &ir_sig.rets,
-                    Some(loc),
-                );
-                if ir_sig.noreturn {
-                    self.b.emit(Op::Unreachable, &[], None);
-                    return Err(Diverged);
-                }
-                Ok(results.first().copied())
+                self.emit_call(target, operands, &ir_sig, loc)
             }
         }
+    }
+
+    /// A call of `target`, and what it gives.
+    fn emit_call(
+        &mut self,
+        target: IrCallee,
+        args: Vec<ValueId>,
+        sig: &Signature,
+        loc: LocId,
+    ) -> Lowered {
+        let op = Op::Call {
+            callee: target,
+            args,
+        };
+        let results = self.b.emit(op, &sig.rets, Some(loc));
+        if sig.noreturn {
+            self.b.emit(Op::Unreachable, &[], None);
+            return Err(Diverged);
+        }
+        Ok(results.first().copied())
     }
 
     /// Whether `id` is a place inside a class object, which other references

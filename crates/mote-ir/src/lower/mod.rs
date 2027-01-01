@@ -5,6 +5,7 @@ mod call;
 mod closure;
 mod constant;
 mod drop;
+mod dyns;
 mod expr;
 mod intrinsic;
 mod memory;
@@ -14,6 +15,7 @@ mod slice;
 mod start;
 
 pub(crate) use drop::drop_methods;
+pub(crate) use dyns::{is_virtual, vtable};
 pub use start::{START, lower_start};
 
 use std::sync::Arc;
@@ -24,6 +26,7 @@ use mote_db::Cx;
 use mote_types::body::{ExprId, ExprKind, LocalId, LoopId, PatId, PatKind};
 use mote_types::callable;
 use mote_types::comptime::{CompileOp, ConstValue, Request};
+use mote_types::dyns::entry_of;
 use mote_types::sig::{Convention, FnSig, SigKind};
 use mote_types::traits::conformance;
 use mote_types::ty::{DefId, DefKind};
@@ -189,6 +192,10 @@ pub fn instance_name(cx: &Cx<'_>, map: &DefMap, def: DefId, args: TyList) -> Str
         let index = cx.lookup(def).disambiguator;
         return format!("{}.cl{index}", instance_name(cx, map, around, args));
     }
+    if let Some(method) = entry_of(cx, def) {
+        let method = instance_name(cx, map, method, args);
+        return format!("{method}{}", crate::mangle::ENTRY_SUFFIX);
+    }
     if let Some(name) = trait_method_name(cx, map, def, args) {
         return name;
     }
@@ -262,6 +269,9 @@ pub fn lower_function(cx: &Cx<'_>, def: DefId, args: TyList, target: Target) -> 
     if let Some(around) = callable::enclosing(cx, def) {
         return closure::lower_closure(cx, (def, args), around, target, false).0;
     }
+    if let Some(method) = entry_of(cx, def) {
+        return dyns::lower_entry(cx, (def, args), method, target, false).0;
+    }
     let map = def_map(cx, ());
     let Some(data) = map.def(def) else {
         return empty;
@@ -311,6 +321,9 @@ pub fn lower_for_comptime(
     };
     if let Some(around) = callable::enclosing(cx, def) {
         return closure::lower_closure(cx, (def, args), around, target, true);
+    }
+    if let Some(method) = entry_of(cx, def) {
+        return dyns::lower_entry(cx, (def, args), method, target, true);
     }
     let map = def_map(cx, ());
     let Some(data) = map.def(def) else {

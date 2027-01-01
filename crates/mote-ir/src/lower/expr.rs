@@ -122,9 +122,18 @@ impl Lowerer<'_, '_> {
                 let value = self.lower_expr(*operand)?;
                 self.cast(value, from, expr.ty, span)
             }
-            ExprKind::Dyn(_) => {
-                self.unsupported(span, "`dyn` values at run time");
-                Err(Diverged)
+            ExprKind::Dyn(inner) => {
+                let held = typed.typed.expr(*inner).ty;
+                if matches!(held, Ty::Fn(..) | Ty::Closure(..)) {
+                    self.unsupported(span, "`dyn` functions at run time");
+                    return Err(Diverged);
+                }
+                let value = self.lower_expr(*inner)?;
+                self.take(*inner);
+                Ok(match held {
+                    Ty::Dyn(..) => self.dyn_upcast(expr.ty, held, value),
+                    _ => self.dyn_make(expr.ty, held, value),
+                })
             }
             ExprKind::Slice {
                 base,

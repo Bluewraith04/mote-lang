@@ -163,6 +163,11 @@ fn closure_glue(cx: &Cx<'_>, map: &DefMap, ty: Ty, found: &mut Vec<Instance>) {
         let function = map.std_item("mem", name)?;
         Some((function, TyList::new(args)))
     };
+    if matches!(ty, Ty::Dyn(..)) {
+        found.extend(mem("dyn_retain", &[]));
+        found.extend(mem("dyn_release", &[]));
+        return;
+    }
     let closure = callable::closure(ty).filter(|c| c.owning);
     if closure.is_none() && !matches!(ty, Ty::Fn(..)) {
         return;
@@ -439,6 +444,7 @@ impl Lowerer<'_, '_> {
             | ExprKind::With { .. }
             | ExprKind::Closure { .. }
             | ExprKind::FnValue(_)
+            | ExprKind::Dyn(_)
             | ExprKind::Const(_) => true,
             ExprKind::Comptime { .. } => self.refs.is_none(),
             _ => false,
@@ -776,6 +782,17 @@ impl Lowerer<'_, '_> {
     }
 
     fn call_drop(&mut self, address: Option<ValueId>, ty: Ty) {
+        if matches!(ty, Ty::Dyn(..)) && !self.tracing {
+            let name = if self.retaining {
+                "dyn_retain"
+            } else {
+                "dyn_release"
+            };
+            if let Some(function) = self.map.std_item("mem", name) {
+                self.call_glue(address, (function, TyList::EMPTY));
+            }
+            return;
+        }
         // A function value is a code address, then its object.
         let object = match ty {
             Ty::Fn(..) => Some(u128::from(self.types.spec().pointer_width / 8)),

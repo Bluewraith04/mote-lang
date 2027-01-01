@@ -105,7 +105,8 @@ pub fn check(cx: &Cx<'_>, levels: LintLevels, deny_warnings: bool) -> Report {
             | DefKind::Trait
             | DefKind::Extend
             | DefKind::AssocType
-            | DefKind::Closure => {}
+            | DefKind::Closure
+            | DefKind::Entry => {}
         }
     }
     roots.push(Root::new::<PackageChecks>(()));

@@ -10,15 +10,16 @@ use mote_types::callable;
 use mote_types::comptime::{Evaluated, compile_op, comptime_values, const_value, default_value};
 use mote_types::config::build_config;
 use mote_types::copy::{is_box, is_list};
+use mote_types::dyns::entry_of;
 use mote_types::entry::{MainForm, leak_report, main_form, main_function};
-use mote_types::sig::declaration_site;
+use mote_types::sig::{Convention, declaration_site};
 use mote_types::ty::DefKind;
 use mote_types::{
-    DefId, DefMap, Ty, TyList, adt_instance, def_map, generics_of, instance_body,
+    DefId, DefMap, Ty, TyList, adt_instance, def_map, generics_of, instance_body, item_signature,
     normalize_concrete, type_name,
 };
 
-use crate::lower::instance_name;
+use crate::lower::{instance_name, is_virtual, vtable};
 
 /// A function and its type arguments.
 pub type Instance = (DefId, TyList);
@@ -65,6 +66,9 @@ query! {
     /// The instances one instance calls, each once.
     pub struct InstanceCallees as fn instance_callees(cx, key: (DefId, TyList)) -> Arc<Callees> {
         let map = def_map(cx, ());
+        if let Some(method) = entry_of(cx, key.0) {
+            return Arc::new(Callees(entry_callees(cx, &map, (method, key.1))));
+        }
         // The body a closure is written in names what the closure calls.
         // A constant or a type has no code, so its closures name their own.
         let in_code = |around| {
@@ -121,7 +125,10 @@ query! {
             ExprKind::Call {
                 callee: Callee::Function(def, args),
                 ..
-            } if !constant(def) && compile_op(&map, def).is_none() => {
+            } if !constant(def)
+                && compile_op(&map, def).is_none()
+                && !is_virtual(cx, &map, def, args) =>
+            {
                 Some(((def, args), expr.span))
             }
             ExprKind::Closure { index } => {
@@ -158,9 +165,67 @@ query! {
             Vec::new()
         };
         let held = constant_functions(cx, &map, key, &body.typed, &staged);
+        let tables = vtable_callees(cx, &map, &body.typed, &staged);
         let calls = calls.chain(drops).chain(faults).chain(glue).chain(traced).chain(held);
+        let calls = calls.chain(tables);
         Arc::new(Callees(calls.filter(|&(callee, _)| seen.insert(callee)).collect()))
     }
+}
+
+/// What the vtables of the `dyn` values a body makes name.
+fn vtable_callees(
+    cx: &Cx<'_>,
+    map: &DefMap,
+    body: &TypedBody,
+    staged: &dyn Fn(usize) -> bool,
+) -> Vec<(Instance, Span)> {
+    let mut out = Vec::new();
+    for (at, expr) in body.exprs.iter().enumerate() {
+        let ExprKind::Dyn(inner) = expr.kind else {
+            continue;
+        };
+        let held = body.expr(inner).ty;
+        if staged(at) || matches!(held, Ty::Fn(..) | Ty::Closure(..) | Ty::Dyn(..)) {
+            continue;
+        }
+        if !matches!(held, Ty::Adt(def, _) if map.is_class(def))
+            && let Some(cell) = map.std_item("mem", "dyn_cell")
+        {
+            out.push(((cell, TyList::new(&[held])), expr.span));
+        }
+        let mut tables = vec![expr.ty];
+        let mut seen = FxHashSet::default();
+        while let Some(own) = tables.pop() {
+            if !seen.insert(own) {
+                continue;
+            }
+            let table = vtable(cx, map, held, own);
+            out.extend(table.functions().map(|f| (f, expr.span)));
+            tables.extend(table.above);
+        }
+    }
+    out
+}
+
+/// What the vtable entry of `method` calls.
+fn entry_callees(cx: &Cx<'_>, map: &DefMap, method: Instance) -> Vec<(Instance, Span)> {
+    let body = instance_body(cx, method);
+    let at = body.typed.expr(body.typed.root).span;
+    let mut out = vec![(method, at)];
+    let signature = item_signature(cx, method.0);
+    let receiver = signature.as_fn().and_then(|sig| sig.receiver);
+    if let Some((convention, held)) = receiver {
+        let held = normalize_concrete(cx, held.substitute(method.1.as_slice()));
+        let name = match convention {
+            Convention::Read => "dyn_value",
+            Convention::Var => "dyn_unshare",
+            Convention::Move => "dyn_take",
+        };
+        if let Some(def) = map.std_item("mem", name) {
+            out.push(((def, TyList::new(&[held])), at));
+        }
+    }
+    out
 }
 
 /// The functions that are part of the constant values a body uses.
@@ -341,6 +406,16 @@ fn opens(cx: &Cx<'_>, map: &DefMap, instance: Instance) -> bool {
         return false;
     }
     let typed = &instance_body(cx, instance).typed;
+    let dispatched = |kind: &ExprKind| match *kind {
+        ExprKind::Call {
+            callee: Callee::Function(def, args),
+            ..
+        } => is_virtual(cx, map, def, args),
+        _ => false,
+    };
+    if typed.exprs.iter().any(|e| dispatched(&e.kind)) {
+        return true;
+    }
     if !typed
         .exprs
         .iter()

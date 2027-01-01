@@ -85,7 +85,7 @@ impl<'a, 'cx> Types<'a, 'cx> {
         }
         Some(match def_map(self.cx, ()).represented(ty) {
             Ty::Adt(def, _) if def_map(self.cx, ()).is_class(def) => Type::Ptr,
-            Ty::Adt(..) | Ty::StrSlice | Ty::Fn(..) | Ty::Closure(..) => {
+            Ty::Adt(..) | Ty::StrSlice | Ty::Fn(..) | Ty::Closure(..) | Ty::Dyn(..) => {
                 Type::Agg(self.agg(f, ty)?)
             }
             Ty::Param(_) | Ty::Var(_) | Ty::Error => {
@@ -258,7 +258,7 @@ impl<'a, 'cx> Types<'a, 'cx> {
             }
             // The code and the environment; each is a pointer, as the data of
             // a `String` is.
-            Ty::Fn(..) => {
+            Ty::Fn(..) | Ty::Dyn(..) => {
                 let name = type_name(&def_map(self.cx, ()), ty);
                 (name, vec![vec![Ty::String, Ty::String]])
             }

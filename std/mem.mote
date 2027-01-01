@@ -598,6 +598,103 @@ pub(pkg) fn box_isolate<T: ?Copyable>(var b: Box<T>) -> UnsafeMutablePointer<T> 
     }
 }
 
+// The data of a `dyn` value is a class object, or the cell of a box. The table
+// of the value has the function that destroys either.
+
+/// A new cell that holds `value`.
+pub(pkg) fn dyn_cell<T: ?Copyable>(move value: T) -> USize {
+    // SAFETY: the new object has room for the value.
+    unsafe {
+        let at = box_object<T>()
+        box_value<T>(at).initialize(value)
+        at.address()
+    }
+}
+
+/// A new cell with a copy of the value in the cell at `data`.
+pub(pkg) fn dyn_clone<T: ?Copyable>(data: USize) -> USize {
+    // SAFETY: the caller states a live cell of `T`.
+    unsafe {
+        let copy = box_object<T>()
+        box_value<T>(copy).initialize(duplicate<T>(box_value<T>(data as UnsafeMutableRawPointer)))
+        copy.address()
+    }
+}
+
+/// Where the value of the cell at `data` is, to be read.
+pub(pkg) fn dyn_value<T: ?Copyable>(data: USize) -> UnsafeMutablePointer<T> {
+    // SAFETY: the caller states a live cell of `T`.
+    unsafe {
+        box_value<T>(data as UnsafeMutableRawPointer)
+    }
+}
+
+/// Where the value of `data` is, to be written: its cell is made the only one.
+pub(pkg) fn dyn_unshare<T: ?Copyable>(var data: USize) -> UnsafeMutablePointer<T> {
+    // SAFETY: the cell is live, and so is the copy.
+    unsafe {
+        if !object.unique(data) {
+            let copy = dyn_clone<T>(data)
+            cell_release<T>(data)
+            data = copy
+        }
+        box_value<T>(data as UnsafeMutableRawPointer)
+    }
+}
+
+/// The value of the cell at `data`, whose reference is given up.
+pub(pkg) fn dyn_take<T: ?Copyable>(var data: USize) -> T {
+    // SAFETY: the cell is live, and the value is moved out of the only one.
+    unsafe {
+        let at = data as UnsafeMutableRawPointer
+        if object.unique(data) {
+            let value = load<T>(box_value<T>(at) as UnsafeRawPointer)
+            box_free<T>(at)
+            value
+        } else {
+            let value = duplicate<T>(box_value<T>(at))
+            cell_release<T>(data)
+            value
+        }
+    }
+}
+
+/// Drops a reference to the cell at `data`, and its value with the last one.
+unsafe fn cell_release<T: ?Copyable>(data: USize) {
+    // SAFETY: the caller states a reference to a live cell of `T`.
+    unsafe {
+        if object.release(data) {
+            object.dispose(data, destroy_of<T>(), observable<T>())
+        }
+    }
+}
+
+/// The words of a `dyn` value.
+pub(pkg) struct DynWords {
+    /// Where its table is, whose first word destroys the data.
+    table: USize
+    data: USize
+}
+
+/// Adds a reference to the data of a `dyn` value.
+pub(pkg) fn dyn_retain(var value: DynWords) {
+    // SAFETY: a `dyn` value refers to a live object.
+    unsafe {
+        object.retain(value.data)
+    }
+}
+
+/// Drops the reference of a `dyn` value, and its data with the last one.
+pub(pkg) fn dyn_release(var value: DynWords) {
+    // SAFETY: a `dyn` value refers to a live object and to its own table.
+    unsafe {
+        if object.release(value.data) {
+            let glue = (value.table as UnsafePointer<USize>).read()
+            object.dispose(value.data, glue, true)
+        }
+    }
+}
+
 // The environment of a closure that owns what it captures is an object whose
 // payload is the function that destroys it, then the captured values.
 
