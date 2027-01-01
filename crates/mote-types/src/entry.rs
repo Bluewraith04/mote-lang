@@ -5,10 +5,11 @@ use mote_db::Cx;
 
 use crate::config::build_config;
 use crate::defs::{DefMap, def_map};
-use crate::sig::{SigKind, item_signature};
+use crate::sig::{SigKind, declaration, item_signature};
 use crate::solve::holds;
 use crate::traits::Predicate;
 use crate::ty::{DefId, DefKind, Ty};
+use crate::when;
 
 /// What a program does with what `main` gives.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -28,6 +29,17 @@ pub fn main_function(map: &DefMap) -> Option<DefId> {
         d.kind == DefKind::Function && d.module == 0 && d.owner.is_none() && d.name == name
     });
     found.map(|d| d.def)
+}
+
+/// The functions declared `@test`, in module order and then source order.
+pub fn test_functions(cx: &Cx<'_>) -> Vec<DefId> {
+    let map = def_map(cx, ());
+    let functions = map.defs.iter().filter(|d| d.kind == DefKind::Function);
+    functions
+        .filter(|d| !map.is_std(d.module))
+        .filter(|d| declaration(cx, &map, d.def).is_some_and(|(_, node)| when::is_test(&node)))
+        .map(|d| d.def)
+        .collect()
 }
 
 /// The function that reports the blocks a checked program did not free.

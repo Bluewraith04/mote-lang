@@ -42,7 +42,7 @@ fn takes(node: SyntaxKind, name: &str) -> bool {
         "move_only" => matches!(node, STRUCT_ITEM | ENUM_ITEM),
         "borrow" => matches!(node, STRUCT_ITEM | ENUM_ITEM),
         "borrows_from" | "no_dyn" => node == FN_ITEM,
-        "derive_fn" => node == FN_ITEM,
+        "derive_fn" | "test" => node == FN_ITEM,
         "default" | "display" => node == VARIANT,
         _ => false,
     }
@@ -87,6 +87,18 @@ pub(crate) fn admit(config: BuildConfig, file: FileId, node: &SyntaxNode) -> (bo
             ));
         } else if !takes(node.kind(), &attr_name(&attr)) {
             diags.push(attribute(file, &attr));
+        } else if attr_name(&attr) == "test" {
+            // A test is part of a test build only.
+            keep &= config.test;
+            if attr.args().next().is_some() {
+                diags.push(error(
+                    Code::E8781,
+                    node_span(file, attr.syntax()),
+                    "this compiler takes no argument of `@test`",
+                    "A test is declared `@test`.",
+                    "remove the argument",
+                ));
+            }
         }
     }
     (keep, diags)
@@ -100,9 +112,21 @@ fn nests_lists(attr: &ast::Attr) -> bool {
     })
 }
 
+/// Whether a node is declared `@test`.
+pub(crate) fn is_test(node: &SyntaxNode) -> bool {
+    node.kind() == SyntaxKind::FN_ITEM
+        && node
+            .children()
+            .filter_map(ast::Attr::cast)
+            .any(|attr| attr_name(&attr) == "test")
+}
+
 /// Whether a node exists in this build; its attributes are not reported.
 pub(crate) fn exists(config: BuildConfig, file: FileId, node: &SyntaxNode) -> bool {
     let mut ignored = Vec::new();
+    if !config.test && is_test(node) {
+        return false;
+    }
     node.children()
         .filter_map(ast::Attr::cast)
         .filter(|a| attr_name(a) == "when")

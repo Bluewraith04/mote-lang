@@ -1,0 +1,80 @@
+//! What the start of a test build calls around each test.
+
+import pkg.arena.release_spare_scratch
+import pkg.error.Error
+import pkg.fmt.Display
+import pkg.fmt.FmtError
+import pkg.fmt.Formatter
+import pkg.fmt.stderr
+import pkg.fmt.stdout
+import pkg.rt.alloc
+import pkg.rt.leaks
+import pkg.sys
+
+fn line(var out: Formatter, start: StrSlice, name: StrSlice) {
+    let _ = out.write(start)
+    let _ = out.write(name)
+    let _ = out.write("\n")
+}
+
+/// Names the test about to run, and gives the blocks held before it.
+pub(pkg) fn begin(name: StrSlice) -> USize {
+    var out = stdout()
+    line(var out, "test ", name)
+    release_spare_scratch()
+    let (blocks, _, _) = alloc.counts()
+    blocks
+}
+
+/// Whether a test that gave `result` passed, reporting its error when not.
+pub(pkg) fn returned_ok<E: Error>(move result: Result<Null, E>) -> Bool {
+    match result {
+        Result.Ok(_) => true,
+        Result.Err(error) => {
+            var out = stderr()
+            let _ = report(var out, error)
+            false
+        }
+    }
+}
+
+fn report<E: Display>(var out: Formatter, error: E) -> Result<Null, FmtError> {
+    out.write("error: ")?
+    Display.fmt(error, var out)?
+    out.write("\n")
+}
+
+/// Says whether the test passed and left nothing behind, and gives the count of
+/// failed tests with it.
+pub(pkg) fn end(name: StrSlice, passed: Bool, blocks: USize, failed: Int) -> Int {
+    release_spare_scratch()
+    var leaked = leaks.report_registered()
+    let (now, bytes, _) = alloc.counts()
+    if !leaked && now > blocks {
+        alloc.report_raw(now - blocks, bytes)
+        leaked = true
+    }
+    var out = stdout()
+    if passed && !leaked {
+        line(var out, "ok ", name)
+        return failed
+    }
+    line(var out, "FAILED ", name)
+    failed + 1
+}
+
+/// The last line, and the status 1 when a test failed.
+pub(pkg) fn summary(total: Int, failed: Int) {
+    var out = stdout()
+    if total == 0 {
+        let _ = out.write("no tests\n")
+        return
+    }
+    let _ = Display.fmt(total - failed, var out)
+    let _ = out.write(" passed, ")
+    let _ = Display.fmt(failed, var out)
+    let _ = out.write(" failed\n")
+    if failed > 0 {
+        sys.exit(1)
+    }
+}

@@ -1,0 +1,25 @@
+TITLE
+    unknown or malformed @test argument
+
+RULE
+    A test is declared "@test". This compiler takes no argument of it.
+
+WHY
+    An argument changes how a test is judged, so one that is not followed
+    would report the wrong result.
+
+WRONG
+        @test(faults)
+        fn divides() {
+        }
+
+RIGHT
+        @test
+        fn divides() {
+        }
+
+FIXES
+    1. Remove the argument.
+
+SEE ALSO
+    E8780

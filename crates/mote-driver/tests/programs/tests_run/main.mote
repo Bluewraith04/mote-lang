@@ -1,0 +1,60 @@
+//! What `mote test` runs: tests that pass, fail and leak.
+
+import std.mem.Layout
+import std.mem.alloc
+
+class Node {
+    var next: Node?
+}
+
+@derive(Debug)
+struct Refused {
+    why: String
+}
+
+extend Refused: Display {
+    fn fmt(self, var f: Formatter) -> Result<Null, FmtError> {
+        f.write(self.why)
+    }
+}
+
+extend Refused: Error {}
+
+@test
+fn adds() {
+    assert_eq(1 + 1, 2)
+}
+
+@test
+fn gives_ok() -> Result<Null, Refused> {
+    Ok(null)
+}
+
+@test
+fn gives_an_error() -> Result<Null, Refused> {
+    Err(Refused { why: String.from("not today") })
+}
+
+@test
+fn leaks_a_cycle() {
+    let node = Node { next: null }
+    node.next = node
+}
+
+@test
+fn leaks_raw_memory() {
+    // SAFETY: the block is never given back, which the run reports.
+    unsafe {
+        let _ = alloc(Layout { size: 24, align: 8 })
+    }
+}
+
+@test
+fn runs_after_a_leak() {
+    let text = String.from("kept until the end")
+    assert(text.len() > 0)
+}
+
+fn main() {
+    println("main is not run")
+}

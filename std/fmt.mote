@@ -24,6 +24,11 @@ pub trait Debug {
     fn fmt(self, var f: Formatter) -> Result<Null, FmtError>
 }
 
+/// Standard output.
+pub(pkg) fn stdout() -> Formatter {
+    Formatter { fd: 1 }
+}
+
 /// Standard error, where a fault says what went wrong.
 pub(pkg) fn stderr() -> Formatter {
     Formatter { fd: 2 }

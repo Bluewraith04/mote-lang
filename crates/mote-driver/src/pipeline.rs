@@ -16,24 +16,24 @@ use mote_db::syntax::{Sources, file_text};
 use mote_db::{Cx, Db, DbOptions, Durability, Root};
 use mote_ir::lints::LargeCopies;
 use mote_ir::lower::instance_name;
-use mote_ir::lower::{START, lower_start};
+use mote_ir::lower::{START, Test, lower_start, lower_tests};
 use mote_ir::mono::{MonoSet, mono_set, note_instantiations};
 use mote_ir::ownership::InsertOwnership;
 use mote_ir::pass::run_pipeline;
 use mote_ir::queries::{LayoutMarkers, ir_of_instance, owned_ir};
 use mote_ir::text::{parse_module, print_module};
-use mote_ir::{Loc, Module};
+use mote_ir::{Function, Loc, Module};
 use mote_legalize::legalize;
 use mote_legalize::{LegalizedIr, legalized_ir};
 use mote_syntax::SyntaxKind;
 use mote_types::comptime::{set_embedded_file, set_engine};
 use mote_types::config::{BuildConfig, Profile, set_build_config};
-use mote_types::entry::{MainForm, leak_report, main_form, main_function};
+use mote_types::entry::{MainForm, leak_report, main_form, main_function, test_functions};
 use mote_types::set_derive_store;
 use mote_types::ty::DefKind;
 use mote_types::{PackageSources, TyList, def_map, generics_of, package, set_package};
 
-use crate::args::IrLevel;
+use crate::args::{IrLevel, TestFilter};
 use crate::cache::{Cache, KeyBuilder};
 use crate::output::{Rendered, render_diag, render_report};
 
@@ -68,9 +68,34 @@ fn add_start(cx: &Cx<'_>, target: Target, module: &mut Module) {
     if finish.is_none() && report.is_none() {
         return;
     }
-    let Some(mut start) = lower_start(cx, main, finish, report, target) else {
+    let Some(start) = lower_start(cx, main, finish, report, target) else {
         mote_base::ice!("`main` has no signature");
     };
+    insert_start(start, module);
+}
+
+/// Adds the function that runs the tests `filter` selects.
+fn add_tests(cx: &Cx<'_>, filter: &TestFilter, target: Target, module: &mut Module) {
+    let map = def_map(cx, ());
+    let tests: Vec<Test> = test_functions(cx)
+        .into_iter()
+        .filter_map(|def| {
+            let full = instance_name(cx, &map, def, TyList::EMPTY);
+            let name = full.strip_prefix("pkg.").unwrap_or(&full).to_string();
+            let error = match main_form(cx, def) {
+                MainForm::Reports { error, .. } => Some(error),
+                _ => None,
+            };
+            filter.selects(&name).then_some(Test { def, name, error })
+        })
+        .collect();
+    let Some(start) = lower_tests(cx, &tests, target) else {
+        mote_base::ice!("`std` has nothing to run tests with");
+    };
+    insert_start(start, module);
+}
+
+fn insert_start(mut start: Function, module: &mut Module) {
     let finished = run_pipeline(&[&InsertOwnership], &mut start, |_, _| {})
         .and_then(|()| legalize(&mut start, |_, _| {}));
     if let Err(error) = finished {
@@ -88,6 +113,7 @@ pub(crate) struct Settings<'c> {
     pub deny_leaks: bool,
     pub leak_json: bool,
     pub std_internals: bool,
+    pub tests: Option<TestFilter>,
     pub levels: Vec<(String, Level)>,
     pub deny_warnings: bool,
     pub error_limit: Option<usize>,
@@ -213,6 +239,7 @@ fn load(root: &Path, s: &Settings<'_>) -> Result<Loaded, Rendered> {
                 deny_leaks: s.deny_leaks,
                 leak_json: s.leak_json,
                 std_internals: s.std_internals,
+                test: s.tests.is_some(),
             },
         );
         set_engine(w, mote_ir::interp::engine);
@@ -287,6 +314,7 @@ fn lowered_key(inputs: &[(String, Vec<u8>)], s: &Settings<'_>) -> mote_base::Fin
             (s.detect_leaks, s.deny_leaks, s.leak_json)
         ))
         .text(&format!("{}", s.std_internals))
+        .text(&format!("{:?}", s.tests))
         .text(&format!("{}", s.deny_warnings))
         .text(&format!("{:?}", s.comptime_steps));
     for (name, level) in &s.levels {
@@ -425,7 +453,10 @@ fn lower(cx: &Cx<'_>, s: &Settings<'_>) -> (Rendered, Option<Module>) {
         }
     }
     let timer = span("pass", "start function");
-    add_start(cx, s.target, &mut module);
+    match &s.tests {
+        Some(filter) => add_tests(cx, filter, s.target, &mut module),
+        None => add_start(cx, s.target, &mut module),
+    }
     drop(timer);
     (render_report(&report, &sources, s.render), Some(module))
 }

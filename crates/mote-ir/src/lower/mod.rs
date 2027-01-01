@@ -18,7 +18,7 @@ mod start;
 pub(crate) use closure::held_type;
 pub(crate) use drop::drop_methods;
 pub(crate) use dyns::{discards, is_virtual, parameters, vtable};
-pub use start::{START, lower_start};
+pub use start::{START, Test, lower_start, lower_tests};
 
 use std::sync::Arc;
 

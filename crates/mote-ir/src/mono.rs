@@ -11,7 +11,7 @@ use mote_types::comptime::{Evaluated, compile_op, comptime_values, const_value, 
 use mote_types::config::build_config;
 use mote_types::copy::{is_box, is_list};
 use mote_types::dyns::{entry_of, is_call};
-use mote_types::entry::{MainForm, leak_report, main_form, main_function};
+use mote_types::entry::{MainForm, leak_report, main_form, main_function, test_functions};
 use mote_types::sig::{Convention, declaration_site};
 use mote_types::ty::DefKind;
 use mote_types::{
@@ -563,6 +563,9 @@ query! {
         {
             roots.push((report, TyList::EMPTY));
         }
+        if build_config(cx).test {
+            roots.extend(test_roots(cx, &map));
+        }
         let mut seen: FxHashSet<Instance> = roots.iter().copied().collect();
         let mut found = roots.clone();
         for root in roots {
@@ -596,6 +599,43 @@ query! {
         check_type_ids(cx, &map, &found);
         Arc::new(Instances(found))
     }
+}
+
+/// What the start of a test build calls besides the tests; a test of a wrong
+/// signature is reported.
+fn test_roots(cx: &Cx<'_>, map: &DefMap) -> Vec<Instance> {
+    let std = |name| map.std_item("test", name);
+    let mut roots: Vec<Instance> = ["begin", "end", "summary"]
+        .into_iter()
+        .filter_map(std)
+        .map(|def| (def, TyList::EMPTY))
+        .collect();
+    for test in test_functions(cx) {
+        let plain = map.def(test).is_some_and(|d| d.owner.is_none())
+            && generics_of(cx, test).params.is_empty();
+        match main_form(cx, test) {
+            MainForm::Unit if plain => {}
+            MainForm::Reports { error, .. } if plain => {
+                roots.extend(std("returned_ok").map(|def| (def, TyList::new(&[error]))));
+            }
+            _ => {
+                let Some((file, offset)) = declaration_site(cx, map, test) else {
+                    continue;
+                };
+                let diag = Diag::error(Code::E8780, "this function cannot be a test")
+                    .primary(Span::new(file, offset, offset), "declared `@test` here")
+                    .rule(
+                        "A test takes no parameters and gives nothing or a \
+                         `Result<Null, E>` of an error.",
+                    )
+                    .help("write `@test fn name()`");
+                cx.diags(|sink| {
+                    diag.emit(sink);
+                });
+            }
+        }
+    }
+    roots
 }
 
 /// Reports two types of the program that one type word stands for.
