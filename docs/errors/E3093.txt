@@ -1,5 +1,5 @@
 TITLE
-    trait not object safe
+    trait not object safe (Self in signature)
 
 RULE
     A trait of a "dyn" type has no generic method and no associated constant,
