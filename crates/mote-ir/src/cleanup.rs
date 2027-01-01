@@ -1,7 +1,9 @@
 //! Renumbering: drops blocks nothing enters and gives ids in program order.
 
+use mote_base::{FxHashMap, FxHashSet};
+
 use crate::analysis::reverse_postorder;
-use crate::ir::{BlockId, Function, GlobalId, Inst, InstId, LocId, Op, SlotId, ValueId};
+use crate::ir::{Address, BlockId, Function, GlobalId, Inst, InstId, LocId, Op, SlotId, ValueId};
 
 /// Removes the blocks that cannot be reached and renumbers blocks,
 /// instructions and values in program order, so that equal functions have
@@ -114,6 +116,32 @@ fn renumber_tables(f: &mut Function) {
             });
             *loc = LocId(new);
         }
+    }
+    // A global keeps those its words address.
+    let by_symbol: FxHashMap<&str, usize> = f
+        .globals
+        .iter()
+        .enumerate()
+        .map(|(at, global)| (global.symbol.as_str(), at))
+        .collect();
+    let mut kept: FxHashSet<String> = new_globals.iter().map(|g| g.symbol.clone()).collect();
+    let mut at = 0;
+    while at < new_globals.len() {
+        let targets = new_globals[at].relocs.iter();
+        let named: Vec<String> = targets
+            .filter_map(|reloc| match &reloc.target {
+                Address::Global(symbol) => Some(symbol.clone()),
+                Address::Function(_) => None,
+            })
+            .collect();
+        for symbol in named {
+            if let Some(&found) = by_symbol.get(symbol.as_str())
+                && kept.insert(symbol)
+            {
+                new_globals.push(f.globals[found].clone());
+            }
+        }
+        at += 1;
     }
     f.slots = new_slots;
     f.globals = new_globals;

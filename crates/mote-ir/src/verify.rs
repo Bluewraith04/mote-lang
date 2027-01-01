@@ -2,10 +2,12 @@
 
 use std::fmt;
 
+use mote_base::FxHashSet;
+
 use crate::analysis::{Dominators, irreducible_edge};
 use crate::ir::{
-    AggClass, AggId, BinOp, BlockId, CastOp, FieldKind, Function, InstId, Level, Op, Tag, Type,
-    UnOp, ValueId,
+    Address, AggClass, AggId, BinOp, BlockId, CastOp, FieldKind, Function, InstId, Level, Op, Tag,
+    Type, UnOp, ValueId,
 };
 use crate::ownership::Cells;
 
@@ -236,6 +238,7 @@ impl Verifier<'_> {
                 );
             }
         }
+        let symbols: FxHashSet<&str> = f.globals.iter().map(|g| g.symbol.as_str()).collect();
         for global in &f.globals {
             if !global.align.is_power_of_two() {
                 self.fail(
@@ -243,6 +246,21 @@ impl Verifier<'_> {
                     None,
                     format!("global {}: alignment is not a power of two", global.symbol),
                 );
+            }
+            let width = u64::from(f.pointer_bits / 8);
+            for reloc in &global.relocs {
+                let end = reloc.offset.saturating_add(width);
+                let unknown = matches!(
+                    &reloc.target,
+                    Address::Global(symbol) if !symbols.contains(symbol.as_str())
+                );
+                if reloc.offset % width != 0 || end > global.bytes.len() as u64 || unknown {
+                    self.fail(
+                        Rule::Tables,
+                        None,
+                        format!("global {}: an address is misplaced", global.symbol),
+                    );
+                }
             }
         }
     }

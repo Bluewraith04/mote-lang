@@ -2,3 +2,15 @@ fn main() {
     var n = 0
     let bump: fn() = || n += 1 //~ E3090
 }
+
+@move_only
+struct File {
+    id: Int
+}
+
+fn twice<F: fn() -> File>(move f: F) {}
+
+fn given() {
+    let file = File { id: 1 }
+    twice(|| file) //~ E3090
+}

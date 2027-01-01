@@ -10,7 +10,7 @@ use support::{
 };
 
 /// Programs that start and end.
-const PROGRAMS: [&str; 57] = [
+const PROGRAMS: [&str; 64] = [
     "branch_values",
     "class_traits",
     "classes",
@@ -67,7 +67,14 @@ const PROGRAMS: [&str; 57] = [
     "local_items",
     "closures",
     "closure_methods",
+    "closure_owning",
     "drop_order",
+    "fn_constants",
+    "dyn_values",
+    "dyn_functions",
+    "dyn_downcast",
+    "dyn_generics",
+    "asserts",
 ];
 
 /// Runs `name` on all three back ends.
@@ -277,6 +284,88 @@ fn drops_run_in_the_same_order_on_the_jit_the_executable_and_wasm() {
 fn closures_give_the_same_on_the_jit_the_executable_and_wasm() {
     let (jit, native, wasm) = on_all("closures");
     let expected = "101 42 7 3001 2 10 12 102 103 200 8 25 12 5 5 9 3 7 70 14 102 12";
+    let lines: Vec<&str> = jit.stdout.lines().collect();
+    assert_eq!(lines.join(" "), expected, "{}", jit.stderr);
+    assert_eq!(jit, native);
+    assert_eq!(jit, wasm);
+}
+
+#[test]
+fn owning_closures_give_the_same_on_the_jit_the_executable_and_wasm() {
+    let (jit, native, wasm) = on_all("closure_owning");
+    let expected = "6 8 7 101 12 1 2 3 3 10 41 9 hello 5 10 20 dropped \
+                    before the end dropped 7 2 3 given drop given kept drop unused \
+                    7 14 drop counted";
+    let lines: Vec<&str> = jit.stdout.lines().collect();
+    assert_eq!(lines.join(" "), expected, "{}", jit.stderr);
+    assert_eq!(jit, native);
+    assert_eq!(jit, wasm);
+}
+
+#[test]
+fn fn_constants_give_the_same_on_the_jit_the_executable_and_wasm() {
+    let (jit, native, wasm) = on_all("fn_constants");
+    let expected = "8 30 6 101 42 6 4 14 24 18 12 49";
+    let lines: Vec<&str> = jit.stdout.lines().collect();
+    assert_eq!(lines.join(" "), expected, "{}", jit.stderr);
+    assert_eq!(jit, native);
+    assert_eq!(jit, wasm);
+}
+
+#[test]
+fn dyn_functions_give_the_same_on_the_jit_the_executable_and_wasm() {
+    let (jit, native, wasm) = on_all("dyn_functions");
+    let expected = "8 5 104 203 1 2 3 3 4 drop 7 called 105 2 4 34 55 end";
+    let lines: Vec<&str> = jit.stdout.lines().collect();
+    assert_eq!(lines.join(" "), expected, "{}", jit.stderr);
+    assert_eq!(jit, native);
+    assert_eq!(jit, wasm);
+}
+
+#[test]
+fn dyn_downcasts_give_the_same_on_the_jit_the_executable_and_wasm() {
+    let (jit, native, wasm) = on_all("dyn_downcast");
+    let expected = "true false true false true 4 4 0 9 true 5 drop drop none end";
+    let lines: Vec<&str> = jit.stdout.lines().collect();
+    assert_eq!(lines.join(" "), expected, "{}", jit.stderr);
+    assert_eq!(jit, native);
+    assert_eq!(jit, wasm);
+}
+
+#[test]
+fn a_frame_larger_than_a_page_runs_on_the_three_back_ends() {
+    let (jit, native, wasm) = on_all("large_frame");
+    assert_eq!(jit.stdout, "4097\n", "{}", jit.stderr);
+    assert_eq!(jit, native);
+    assert_eq!(jit, wasm);
+}
+
+#[test]
+fn a_failed_assertion_faults_where_it_is_written() {
+    let (jit, native, wasm) = on_all("asserts");
+    assert_eq!(jit.stdout, "passed\n", "{}", jit.stderr);
+    let report = "fault: assertion failed: x + 1 == 4: the sum\n";
+    assert!(jit.stderr.starts_with(report), "{}", jit.stderr);
+    assert!(jit.stderr.contains("main.mote:12:5"), "{}", jit.stderr);
+    assert_eq!(jit, native);
+    assert_eq!(jit, wasm);
+}
+
+#[test]
+fn dyn_of_generic_types_gives_the_same_on_the_jit_the_executable_and_wasm() {
+    let (jit, native, wasm) = on_all("dyn_generics");
+    let expected = "6 15 7 abc abc 14 14 42 end";
+    let lines: Vec<&str> = jit.stdout.lines().collect();
+    assert_eq!(lines.join(" "), expected, "{}", jit.stderr);
+    assert_eq!(jit, native);
+    assert_eq!(jit, wasm);
+}
+
+#[test]
+fn dyn_values_give_the_same_on_the_jit_the_executable_and_wasm() {
+    let (jit, native, wasm) = on_all("dyn_values");
+    let expected = "2 drop 5 50 end drop 2 2600 square 4 squaresquare circle 3 circlecircle \
+                    16 9 27 27 3 ownedowned 16 9";
     let lines: Vec<&str> = jit.stdout.lines().collect();
     assert_eq!(lines.join(" "), expected, "{}", jit.stderr);
     assert_eq!(jit, native);

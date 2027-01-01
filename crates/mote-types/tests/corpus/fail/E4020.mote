@@ -1,0 +1,28 @@
+fn keep<F: var fn()>(move f: F) {}
+
+fn read_after() {
+    var total = 0
+    keep(|| total += 1) //~ E4020
+    let seen = total
+}
+
+fn written_after() {
+    var total = 0
+    keep(|| total += 1) //~ E4020
+    total = 5
+}
+
+fn of_the_caller(var total: Int) {
+    keep(|| total += 1) //~ E4020
+}
+
+fn in_a_loop() {
+    var total = 0
+    var turn = 0
+    while turn < 2 {
+        keep(|| total += 1) //~ E4020
+        turn += 1
+    }
+}
+
+fn main() {}

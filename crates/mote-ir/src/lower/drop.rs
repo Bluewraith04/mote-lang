@@ -5,6 +5,7 @@ use mote_base::{FileId, FxHashMap, FxHashSet, Span, intern};
 use mote_db::Cx;
 use mote_types::body::{ExprId, ExprKind, LocalId, PatId, PatKind, TypedBody, WithBinding};
 use mote_types::borrow::Ownership;
+use mote_types::callable;
 use mote_types::comptime::{ConstValue, source_position};
 use mote_types::config::build_config;
 use mote_types::copy::{
@@ -18,6 +19,7 @@ use mote_types::ty::DefId;
 use mote_types::ty::IntTy;
 use mote_types::{DefMap, Ty, TyList, adt_instance, item_signature, normalize_concrete, resolve};
 
+use super::closure::held_type;
 use super::{Diverged, Lowered, Lowerer, Ref, Storage, Val, concrete, instance_name};
 use crate::ir::{BinOp, BlockId, Callee, CalleeRef, FieldKind, IntPred, Op, Type, ValueId};
 use crate::mono::Instance;
@@ -154,8 +156,48 @@ fn drop_method(cx: &Cx<'_>, map: &DefMap, ty: Ty) -> Option<Instance> {
     own_drop(cx, map, ty)
 }
 
+/// What creating, calling and dropping a value of `ty` calls, where it is a
+/// function value or an owning closure.
+fn closure_glue(cx: &Cx<'_>, map: &DefMap, ty: Ty, found: &mut Vec<Instance>) {
+    let mem = |name: &str, args: &[Ty]| {
+        let function = map.std_item("mem", name)?;
+        Some((function, TyList::new(args)))
+    };
+    if matches!(ty, Ty::Dyn(..)) {
+        found.extend(mem("dyn_retain", &[]));
+        found.extend(mem("dyn_release", &[]));
+        return;
+    }
+    let closure = callable::closure(ty).filter(|c| c.owning);
+    if closure.is_none() && !matches!(ty, Ty::Fn(..)) {
+        return;
+    }
+    found.extend(mem("closure_retain", &[]));
+    found.extend(mem("closure_release", &[]));
+    let Some(closure) = closure else {
+        return;
+    };
+    let held = [held_type(map, closure.captures)];
+    found.extend(mem("closure_new", &held));
+    found.extend(mem("closure_destroy", &held));
+    let params = &[];
+    if closure
+        .captures
+        .iter()
+        .any(|&t| is_move_only(cx, map, params, t))
+    {
+        found.extend(mem("closure_emptied", &held));
+    }
+    if closure.mutates {
+        found.extend(mem("closure_isolate", &held));
+    }
+}
+
 /// The types of the values that a value of `ty` holds.
 fn held(cx: &Cx<'_>, map: &DefMap, ty: Ty) -> Vec<Ty> {
+    if let Some(closure) = callable::closure(ty).filter(|c| c.owning) {
+        return closure.captures.to_vec();
+    }
     let Ty::Adt(def, args) = ty else {
         return Vec::new();
     };
@@ -181,6 +223,7 @@ pub(crate) fn drop_methods(
         return;
     }
     found.extend(drop_method(cx, map, ty));
+    closure_glue(cx, map, ty, found);
     if ty == Ty::String {
         found.extend(string_glue(map, "string_retain"));
     }
@@ -266,6 +309,22 @@ impl Lowerer<'_, '_> {
             matched: FxHashMap::default(),
             ..Drops::default()
         }));
+    }
+
+    /// Whether the body moves any of `locals` away.
+    pub(super) fn moves_out_of(&self, locals: &[LocalId]) -> bool {
+        let Some(drops) = &self.drops else {
+            return false;
+        };
+        let params = &mote_types::generics_of(self.cx, self.body_instance.0).params;
+        #[allow(clippy::disallowed_methods)] // only asks whether one is there
+        let mut moved = drops.facts.moves.iter();
+        moved.any(|&expr| {
+            moved_part(&self.body.typed, expr).is_some_and(|(local, _)| {
+                let ty = self.body.typed.local(local).ty;
+                locals.contains(&local) && is_move_only(self.cx, &self.map, params, ty)
+            })
+        })
     }
 
     pub(crate) fn droppable(&mut self, ty: Ty) -> bool {
@@ -383,6 +442,9 @@ impl Lowerer<'_, '_> {
             | ExprKind::Match { .. }
             | ExprKind::Loop { .. }
             | ExprKind::With { .. }
+            | ExprKind::Closure { .. }
+            | ExprKind::FnValue(_)
+            | ExprKind::Dyn(_)
             | ExprKind::Const(_) => true,
             ExprKind::Comptime { .. } => self.refs.is_none(),
             _ => false,
@@ -699,6 +761,16 @@ impl Lowerer<'_, '_> {
     /// What a trace does at a counted value: names the object of a class, or
     /// goes into a buffer.
     fn call_trace(&mut self, address: Option<ValueId>, ty: Ty) {
+        // The data word of a `dyn` value refers to an object. Only that of a
+        // class is registered, so the others state nothing.
+        if let (Some(address), Ty::Dyn(..)) = (address, ty) {
+            let word = u128::from(self.types.spec().pointer_width / 8);
+            let data = self.offset_address(address, word);
+            if let Some(object) = self.load_from(data, Ty::Int(IntTy::USize)) {
+                self.call_runtime("rt.leaks", "edge", &[], vec![object]);
+            }
+            return;
+        }
         let (Some(address), Ty::Adt(def, args)) = (address, ty) else {
             return;
         };
@@ -720,6 +792,36 @@ impl Lowerer<'_, '_> {
     }
 
     fn call_drop(&mut self, address: Option<ValueId>, ty: Ty) {
+        if matches!(ty, Ty::Dyn(..)) && !self.tracing {
+            let name = if self.retaining {
+                "dyn_retain"
+            } else {
+                "dyn_release"
+            };
+            if let Some(function) = self.map.std_item("mem", name) {
+                self.call_glue(address, (function, TyList::EMPTY));
+            }
+            return;
+        }
+        // A function value is a code address, then its object.
+        let object = match ty {
+            Ty::Fn(..) => Some(u128::from(self.types.spec().pointer_width / 8)),
+            _ => callable::closure(ty).filter(|c| c.owning).map(|_| 0),
+        };
+        if let (Some(offset), Some(at)) = (object, address) {
+            let name = if self.retaining {
+                "closure_retain"
+            } else {
+                "closure_release"
+            };
+            if !self.tracing
+                && let Some(function) = self.map.std_item("mem", name)
+            {
+                let at = self.offset_address(at, offset);
+                self.call_glue(Some(at), (function, TyList::EMPTY));
+            }
+            return;
+        }
         if self.tracing {
             self.call_trace(address, ty);
             return;

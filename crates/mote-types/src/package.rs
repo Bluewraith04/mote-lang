@@ -254,7 +254,7 @@ fn unused_imports(cx: &Cx<'_>, map: &DefMap, extends: Vec<u32>) {
                     used.extend(&header.imports);
                 }
             }
-            DefKind::Module | DefKind::AssocType | DefKind::Closure => {}
+            DefKind::Module | DefKind::AssocType | DefKind::Closure | DefKind::Entry => {}
         }
         if matches!(data.kind, DefKind::Struct | DefKind::Class | DefKind::Enum) {
             used.extend(&predicates_of(cx, data.def).imports);

@@ -1,0 +1,38 @@
+TITLE
+    @no_dyn method called on dyn
+
+RULE
+    A method marked "@no_dyn" is called where the type is known.
+
+WHY
+    A "dyn" value's table of methods leaves it out.
+
+WRONG
+        trait Shape {
+            @no_dyn
+            fn same(self, other: Self) -> Bool
+        }
+
+        fn compare(a: dyn Shape, b: dyn Shape) -> Bool {
+            a.same(b)
+        }
+
+        fn main() {}
+
+RIGHT
+        trait Shape {
+            @no_dyn
+            fn same(self, other: Self) -> Bool
+        }
+
+        fn compare<T: Shape>(a: T, b: T) -> Bool {
+            a.same(b)
+        }
+
+        fn main() {}
+
+FIXES
+    1. Call the method on the concrete type or through a type parameter.
+
+SEE ALSO
+    E3093

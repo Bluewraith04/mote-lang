@@ -46,8 +46,10 @@ fn run_as(args: &[String], out: &mut dyn Write, err: &mut dyn Write, std_interna
             return USAGE;
         }
     };
-    if let Command::Check(flags) | Command::Build(flags) | Command::Run(flags) =
-        &mut invocation.command
+    if let Command::Check(flags)
+    | Command::Build(flags)
+    | Command::Run(flags)
+    | Command::Test(flags) = &mut invocation.command
     {
         flags.std_internals = std_internals;
     }
@@ -73,7 +75,7 @@ fn run_as(args: &[String], out: &mut dyn Write, err: &mut dyn Write, std_interna
         }
         Command::Check(flags) => check::command(&flags, &mut output),
         Command::Build(flags) => build::command(&flags, &mut output),
-        Command::Run(flags) => run::command(&flags, &mut output),
+        Command::Run(flags) | Command::Test(flags) => run::command(&flags, &mut output),
         Command::Fmt(flags) => fmt::command(&flags, &mut output),
     }
 }

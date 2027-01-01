@@ -1,0 +1,30 @@
+TITLE
+    borrow captured, sent, or made Send
+
+RULE
+    A closure that owns what it captures cannot capture a borrow.
+
+WHY
+    Such a closure outlives its statement, and a borrow does not.
+
+WRONG
+        fn keep<F: fn() -> Int>(move f: F) {}
+
+        fn count(view: StrSlice) {
+            keep(|| view.len())
+        }
+
+RIGHT
+        fn keep<F: fn() -> Int>(move f: F) {}
+
+        fn count(view: StrSlice) {
+            let length = view.len()
+            keep(|| length)
+        }
+
+FIXES
+    1. Capture a value that owns its data.
+    2. Lend the closure to a "read" parameter.
+
+SEE ALSO
+    E4005

@@ -157,6 +157,8 @@ pub enum ExprKind {
     },
     /// A conversion to the type of the expression.
     Cast(ExprId),
+    /// The operand as the `dyn` type of the expression.
+    Dyn(ExprId),
     /// A view of the elements or bytes of `base`, from `start` to `end`; a
     /// bound left out is that of `base`.
     Slice {
@@ -267,7 +269,7 @@ pub enum ExprKind {
         args: Vec<ExprId>,
         spread: bool,
     },
-    /// A closure that captures nothing, as a function value.
+    /// A closure as a function value.
     FnValue(ExprId),
 }
 
@@ -289,6 +291,8 @@ pub struct ClosureBody {
     /// The locals of the surrounding body that it names, in order.
     pub captures: Vec<LocalId>,
     pub root: ExprId,
+    /// A bound method value, which holds its receiver.
+    pub bound: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]

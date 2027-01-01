@@ -18,7 +18,13 @@ impl Lowerer<'_, '_> {
     /// Writes the body being lowered, if it is one of the functions of pointers
     /// and raw memory.
     pub(super) fn memory_body(&mut self, declared: &[(Convention, Ty)]) -> bool {
-        const MEM: [&str; 41] = [
+        const MEM: [&str; 47] = [
+            "first_word",
+            "type_word",
+            "by_reference",
+            "class_of_word",
+            "closure_destroy_of",
+            "closure_free_of",
             "trace_of",
             "class_trace",
             "trace_value",
@@ -114,8 +120,37 @@ impl Lowerer<'_, '_> {
             }
             "destroy_of" => Some(self.destroy_of("mem", "box_destroy", type_argument(0))),
             "class_destroy_of" => Some(self.destroy_of("mem", "class_destroy", type_argument(0))),
+            "type_word" => {
+                let id = crate::mangle::type_id(&self.map, type_argument(0));
+                Some(self.b.iconst(Type::I64, u128::from(id)))
+            }
+            "by_reference" => {
+                let class = matches!(type_argument(0), Ty::Adt(def, _) if self.map.is_class(def));
+                Some(self.b.iconst(Type::I8, u128::from(class)))
+            }
+            "class_of_word" => {
+                // Only a class is read; the written body faults for the rest.
+                if !matches!(type_argument(0), Ty::Adt(def, _) if self.map.is_class(def)) {
+                    return false;
+                }
+                let value = self.argument(0);
+                let slot = self.new_slot(Ty::Int(IntTy::USize));
+                self.store_to(slot, Ty::Int(IntTy::USize), value);
+                self.load_from(slot, type_argument(0))
+            }
+            "closure_destroy_of" => {
+                Some(self.destroy_of("mem", "closure_destroy", type_argument(0)))
+            }
+            "closure_free_of" => Some(self.destroy_of("mem", "closure_free", type_argument(0))),
             // Every such value begins with the address of its object.
             "object_address" => {
+                let value = self.argument(0);
+                let ty = type_argument(0);
+                let slot = self.new_slot(ty);
+                self.store_to(slot, ty, value);
+                self.load_from(slot, Ty::Int(IntTy::USize))
+            }
+            "first_word" => {
                 let value = self.argument(0);
                 let ty = type_argument(0);
                 let slot = self.new_slot(ty);
@@ -372,7 +407,7 @@ impl Lowerer<'_, '_> {
     }
 
     /// An address as a `USize`.
-    fn number_of(&mut self, address: ValueId) -> ValueId {
+    pub(super) fn number_of(&mut self, address: ValueId) -> ValueId {
         let width = Ty::Int(IntTy::USize);
         let slot = self.new_slot(width);
         self.store_to(slot, width, address);

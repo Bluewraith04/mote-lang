@@ -1,0 +1,51 @@
+// Every use shape of a closure value, and changes an owning closure may make.
+
+fn lend<F: fn() -> Int>(f: F) -> Int {
+    f()
+}
+
+fn keep<F: fn() -> Int>(move f: F) -> F {
+    f
+}
+
+fn keep_changing<F: var fn()>(move f: F) {}
+
+fn borrowing(var base: Int) {
+    let add = || base + 1
+    let copy = add
+    let first = add()
+    let second = lend(copy)
+    base = 5
+}
+
+fn returned(base: Int) -> fn() -> Int {
+    || base + 1
+}
+
+fn stored(base: Int) {
+    let pair = (|| base + 1, 2)
+}
+
+fn moved_in(base: Int) {
+    let kept = keep(|| base + 1)
+    let value = kept()
+}
+
+fn through_a_copy(base: Int) -> fn() -> Int {
+    let add = || base + 1
+    let copy = add
+    copy
+}
+
+fn snapshot() {
+    var base = 1
+    let later = returned(base)
+    base = 2
+}
+
+fn state_of_its_own() {
+    var count = 0
+    keep_changing(|| count += 1)
+}
+
+fn main() {}

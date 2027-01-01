@@ -15,7 +15,7 @@ use cranelift_jit::{JITBuilder, JITModule};
 use cranelift_module::{DataDescription, DataId, FuncId, Linkage, Module as _, ModuleError};
 use mote_base::Target;
 use mote_ir::pass::PassError;
-use mote_ir::{Level, Loc, Module, Signature, Type};
+use mote_ir::{Address, CalleeRef, Global, Level, Loc, Module, Signature, Type};
 
 use crate::error::{CodegenError, RunError};
 use crate::opt::Opt;
@@ -206,9 +206,13 @@ pub fn compile_with(
             .map_err(|e| vec![compile_error(&function.name, &e)])?;
         functions.insert(function.name.clone(), id);
     }
-    let data = define_globals(&mut jit, module, Linkage::Local, &|symbol| {
-        symbol.to_string()
-    })
+    let data = define_globals(
+        &mut jit,
+        module,
+        Linkage::Local,
+        &|symbol| symbol.to_string(),
+        &mut |_, target| Ok(functions[&target.name]),
+    )
     .map_err(|e| vec![e])?;
 
     let mut sites = Sites::Memory(Vec::new());
@@ -327,6 +331,9 @@ pub(crate) fn new_module(opt: Opt) -> Result<JITModule, CodegenError> {
     set("opt_level", opt.level())?;
     set("regalloc_algorithm", opt.allocator())?;
     set("preserve_frame_pointers", "true")?;
+    // A frame larger than a page touches each page, so the guard page is met.
+    set("enable_probestack", "true")?;
+    set("probestack_strategy", "inline")?;
     set(
         "enable_verifier",
         if cfg!(debug_assertions) {
@@ -440,18 +447,24 @@ pub(crate) fn declare_imports<M: cranelift_module::Module>(
     })
 }
 
+/// Declares the function a table names.
+type FunctionId<'a, M> = dyn FnMut(&mut M, &CalleeRef) -> Result<FuncId, Box<ModuleError>> + 'a;
+
 /// Defines every global of every function once, by symbol.
 pub(crate) fn define_globals<M: cranelift_module::Module>(
     jit: &mut M,
     module: &Module,
     linkage: Linkage,
     name: &dyn Fn(&str) -> String,
+    function_id: &mut FunctionId<'_, M>,
 ) -> Result<BTreeMap<String, DataId>, CodegenError> {
-    let mut seen: BTreeMap<String, (DataId, &[u8])> = BTreeMap::new();
+    let mut data: BTreeMap<String, DataId> = BTreeMap::new();
+    let mut seen: BTreeMap<&str, (&str, &Global)> = BTreeMap::new();
+    // Every global is declared before one names another.
     for function in module.functions() {
         for global in &function.globals {
-            if let Some((_, bytes)) = seen.get(&global.symbol) {
-                if *bytes != global.bytes.as_slice() {
+            if let Some((_, known)) = seen.get(global.symbol.as_str()) {
+                if *known != global {
                     return Err(CodegenError::GlobalClash {
                         symbol: global.symbol.clone(),
                     });
@@ -461,16 +474,30 @@ pub(crate) fn define_globals<M: cranelift_module::Module>(
             let id = jit
                 .declare_data(&name(&global.symbol), linkage, false, false)
                 .map_err(|e| compile_error(&function.name, &e))?;
-            let mut description = DataDescription::new();
-            description.define(global.bytes.clone().into_boxed_slice());
-            description.set_align(global.align);
-            jit.define_data(id, &description)
-                .map_err(|e| compile_error(&function.name, &e))?;
-            seen.insert(global.symbol.clone(), (id, &global.bytes));
+            data.insert(global.symbol.clone(), id);
+            seen.insert(&global.symbol, (&function.name, global));
         }
     }
-    Ok(seen
-        .into_iter()
-        .map(|(symbol, (id, _))| (symbol, id))
-        .collect())
+    for (symbol, (of, global)) in seen {
+        let mut description = DataDescription::new();
+        description.define(global.bytes.clone().into_boxed_slice());
+        description.set_align(global.align);
+        for reloc in &global.relocs {
+            let offset = reloc.offset as u32;
+            match &reloc.target {
+                Address::Function(target) => {
+                    let id = function_id(jit, target).map_err(|e| compile_error(of, &e))?;
+                    let code = jit.declare_func_in_data(id, &mut description);
+                    description.write_function_addr(offset, code);
+                }
+                Address::Global(named) => {
+                    let named = jit.declare_data_in_data(data[named], &mut description);
+                    description.write_data_addr(offset, named, 0);
+                }
+            }
+        }
+        jit.define_data(data[symbol], &description)
+            .map_err(|e| compile_error(of, &e))?;
+    }
+    Ok(data)
 }

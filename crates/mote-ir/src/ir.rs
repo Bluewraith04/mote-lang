@@ -208,6 +208,23 @@ pub struct AggLayout {
 pub enum GlobalKind {
     /// A string literal object: header, length, capacity and the bytes.
     StringLiteral,
+    /// A table of methods: words, some of which hold addresses.
+    Vtable,
+}
+
+/// An address that static data holds.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Reloc {
+    /// The place of the pointer-wide word.
+    pub offset: u64,
+    pub target: Address,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Address {
+    Function(CalleeRef),
+    /// Another global of the same function, by its symbol.
+    Global(String),
 }
 
 /// Static data, found by its symbol.
@@ -217,6 +234,8 @@ pub struct Global {
     pub kind: GlobalKind,
     pub align: u64,
     pub bytes: Vec<u8>,
+    /// The words of `bytes` that are addresses, zero there.
+    pub relocs: Vec<Reloc>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

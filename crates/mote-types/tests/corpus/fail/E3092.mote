@@ -1,0 +1,9 @@
+trait Named {
+    fn name(self) -> Int
+}
+
+trait Sized2 {
+    fn size(self) -> Int
+}
+
+fn both(value: dyn Named + Sized2) {} //~ E3092

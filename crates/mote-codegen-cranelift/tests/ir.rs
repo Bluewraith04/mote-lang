@@ -347,6 +347,26 @@ fn a_global_is_readable() {
 }
 
 #[test]
+fn a_table_holds_the_addresses_of_functions_and_of_tables() {
+    let double = "func @double(i64) -> i64 level=L2 ptr=64 abi {\n\
+                  b0(%0: i64):\n  %r: i64 = add %0, %0\n  ret %r\n}\n";
+    // `g0` is `{double, &g1}`, and `g1` is `{double}`.
+    let caller = "func @f(i64) -> i64 level=L2 ptr=64 abi {\n  \
+                  global g0 \".outer\" table align=8 bytes=\"00000000000000000000000000000000\"\n  \
+                  reloc g0 offset=0 func_addr @double : (i64) -> i64\n  \
+                  reloc g0 offset=8 global_named \".inner\"\n  \
+                  global g1 \".inner\" table align=8 bytes=\"0000000000000000\"\n  \
+                  reloc g1 offset=0 func_addr @double : (i64) -> i64\n\
+                  b0(%0: i64):\n  %1: ptr = global_addr g0\n  %2: ptr = load %1, align 8\n  \
+                  %3: i64 = call_indirect(%2, %0) : (i64) -> i64\n  \
+                  %4: i64 = iconst 8\n  %5: ptr = ptr_add inbounds %1, %4\n  \
+                  %6: ptr = load %5, align 8\n  %7: ptr = load %6, align 8\n  \
+                  %r: i64 = call_indirect(%7, %3) : (i64) -> i64\n  ret %r\n}\n";
+    let program = build(&format!("{double}{caller}"));
+    assert_eq!(call(&program, "f", &[5]), 20);
+}
+
+#[test]
 fn the_write_intrinsic_reports_its_result() {
     let text = "func @f(i64, i64) -> i64 level=L2 ptr=64 abi {\n  \
                 global g0 \".strtest\" string align=16 bytes=\"61626364\"\nb0(%0: i64, %1: i64):\n  \

@@ -16,6 +16,8 @@ pub const MAX_PARAMS: usize = 32;
 /// The bit of the describing word of a closure that changes a capture.
 const MUTATES: u64 = 1 << 32;
 const INDEX_AT: u32 = 33;
+/// The bit of the describing word of a closure that owns what it captures.
+const OWNING: u64 = 1 << 63;
 
 /// The bit of a shape that makes a function type `unsafe`.
 pub const UNSAFE: u64 = 1 << 63;
@@ -84,6 +86,7 @@ pub fn callable(ty: Ty) -> Option<Callable> {
             Some(Callable { shape, params, ret })
         }
         Ty::Closure(_, list) => callable(*list.as_slice().first()?),
+        Ty::Dyn(..) => callable(crate::dyns::dyn_of(ty)?.signature()?),
         _ => None,
     }
 }
@@ -98,6 +101,8 @@ pub struct Closure {
     pub signature: Ty,
     /// Whether it changes what it captures.
     pub mutates: bool,
+    /// Whether it holds the captured values, not their addresses.
+    pub owning: bool,
     pub captures: &'static [Ty],
     /// The type arguments of the item it is written in.
     pub args: &'static [Ty],
@@ -131,12 +136,30 @@ pub fn closure(ty: Ty) -> Option<Closure> {
     let (captures, args) = rest.split_at_checked(count)?;
     Some(Closure {
         around,
-        index: (word >> INDEX_AT) as u32,
+        index: ((word & !OWNING) >> INDEX_AT) as u32,
         signature: *signature,
         mutates: word & MUTATES != 0,
+        owning: word & OWNING != 0,
         captures,
         args,
     })
+}
+
+/// The closure type `ty` as one that owns what it captures.
+pub fn owning(ty: Ty) -> Ty {
+    let Ty::Closure(around, list) = ty else {
+        return ty;
+    };
+    let mut types = list.as_slice().to_vec();
+    if let Some(Ty::Len(word, _)) = types.get_mut(1) {
+        *word |= OWNING;
+    }
+    Ty::Closure(around, TyList::new(&types))
+}
+
+/// Whether a type is a closure that holds the addresses of what it captures.
+pub fn borrows(ty: Ty) -> bool {
+    closure(ty).is_some_and(|c| !c.owning && !c.captures.is_empty())
 }
 
 /// Whether a type is a closure that captures something.

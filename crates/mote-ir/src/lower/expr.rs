@@ -122,6 +122,15 @@ impl Lowerer<'_, '_> {
                 let value = self.lower_expr(*operand)?;
                 self.cast(value, from, expr.ty, span)
             }
+            ExprKind::Dyn(inner) => {
+                let held = typed.typed.expr(*inner).ty;
+                let value = self.lower_expr(*inner)?;
+                self.take(*inner);
+                Ok(match held {
+                    Ty::Dyn(..) => self.dyn_upcast(expr.ty, held, value),
+                    _ => self.dyn_make(expr.ty, held, value),
+                })
+            }
             ExprKind::Slice {
                 base,
                 start,
@@ -313,6 +322,7 @@ impl Lowerer<'_, '_> {
             kind: GlobalKind::StringLiteral,
             align: 16,
             bytes,
+            relocs: Vec::new(),
         });
         let at = self.b.f.globals.len() as u32 - 1;
         self.strings.insert(Arc::clone(text), at);
@@ -331,6 +341,7 @@ impl Lowerer<'_, '_> {
                 kind: GlobalKind::StringLiteral,
                 align: 16,
                 bytes,
+                relocs: Vec::new(),
             });
             self.b.f.globals.len() - 1
         });

@@ -58,7 +58,8 @@ fn declarations(cx: &Cx<'_>, map: &DefMap, std: bool, diags: &mut Vec<Diag>) {
             | DefKind::Const
             | DefKind::AssocType
             | DefKind::Module
-            | DefKind::Closure => {}
+            | DefKind::Closure
+            | DefKind::Entry => {}
         }
         if matches!(
             data.kind,
@@ -479,6 +480,8 @@ fn requirements(
 pub(crate) fn shown(map: &DefMap, cx: &Cx<'_>, def: DefId, ty: Ty) -> String {
     let name_of = |def: DefId| map.def(def).map_or("?", |d| d.name.as_str());
     match ty {
+        Ty::Closure(..) => "a closure".into(),
+        Ty::Dyn(..) => crate::generics::type_name(map, ty),
         Ty::Param(at) => generics_of(cx, def)
             .params
             .get(at as usize)

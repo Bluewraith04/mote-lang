@@ -73,7 +73,7 @@ pub fn is_borrow(cx: &Cx<'_>, map: &DefMap, ty: Ty) -> bool {
     mentions(cx, map, ty, &mut FxHashSet::default(), &mut |ty| match ty {
         Ty::StrSlice => true,
         Ty::Adt(def, _) => declared_borrow(cx, def),
-        _ => crate::callable::closure(ty).is_some(),
+        _ => crate::callable::borrows(ty),
     })
 }
 
@@ -125,6 +125,7 @@ pub fn is_move_only(cx: &Cx<'_>, map: &DefMap, params: &[GenericParam], ty: Ty) 
         &mut |ty| match ty {
             Ty::Param(at) => params.get(at as usize).is_some_and(|p| p.maybe_copy),
             Ty::Adt(def, _) => declared_move_only(cx, def),
+            Ty::Dyn(..) => crate::dyns::dyn_of(ty).is_some_and(|d| d.movable()),
             _ => false,
         },
     )
@@ -197,6 +198,10 @@ pub fn needs_drop(cx: &Cx<'_>, map: &DefMap, ty: Ty) -> bool {
         &mut FxHashSet::default(),
         &mut |ty| {
             ty == Ty::String
+                // A function value, a `dyn` value or an owning closure holds a
+                // heap object.
+                || matches!(ty, Ty::Fn(..) | Ty::Dyn(..))
+                || crate::callable::closure(ty).is_some_and(|c| c.owning)
                 || implements_drop(cx, map, ty)
                 || matches!(ty, Ty::Adt(def, _) if map.is_class(def))
                 || matches!(ty, Ty::Adt(def, _) if is_counted(map, def) || is_weak(map, def))
@@ -215,7 +220,8 @@ pub fn observable_drop(cx: &Cx<'_>, map: &DefMap, ty: Ty) -> bool {
         skip,
         true,
         &mut FxHashSet::default(),
-        &mut |ty| implements_drop(cx, map, ty),
+        // What a function value holds is not known from its type.
+        &mut |ty| matches!(ty, Ty::Fn(..) | Ty::Dyn(..)) || implements_drop(cx, map, ty),
     )
 }
 
@@ -245,11 +251,15 @@ fn contains(
     if found(ty) {
         return true;
     }
+    let mut inner =
+        |ty: Ty| mote_base::stack_guard(|| contains(cx, map, ty, skip, classes, seen, found));
+    // An owning closure holds the values it captured.
+    if let Some(closure) = crate::callable::closure(ty).filter(|c| c.owning) {
+        return closure.captures.iter().copied().any(inner);
+    }
     let Ty::Adt(def, args) = ty else {
         return false;
     };
-    let mut inner =
-        |ty: Ty| mote_base::stack_guard(|| contains(cx, map, ty, skip, classes, seen, found));
     if Some(def) == skip || (!classes && map.is_class(def)) {
         return false;
     }

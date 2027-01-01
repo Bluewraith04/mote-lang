@@ -1,0 +1,36 @@
+TITLE
+    trait not object safe (Self in signature)
+
+RULE
+    A trait of a "dyn" type has no generic method and no associated constant,
+    names "Self" only as the receiver, and has each associated type bound.
+
+WHY
+    A "dyn" value calls methods without knowing the type that has them.
+
+WRONG
+        trait Same {
+            fn same(self, other: Self) -> Bool
+        }
+
+        fn compare(value: dyn Same) {}
+
+        fn main() {}
+
+RIGHT
+        trait Same {
+            @no_dyn
+            fn same(self, other: Self) -> Bool
+        }
+
+        fn compare(value: dyn Same) {}
+
+        fn main() {}
+
+FIXES
+    1. Mark the method "@no_dyn".
+    2. Bind the associated type: "dyn Source<Item = Int>".
+    3. Use a generic parameter in place of the "dyn" type.
+
+SEE ALSO
+    E3095

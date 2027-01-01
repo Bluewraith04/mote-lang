@@ -287,6 +287,8 @@ impl<'a, 'db> Solver<'a, 'db> {
                     .collect();
                 crate::traits::elaborate(self.cx, &bounds)
             }
+            // A `dyn` type implements its trait and what that requires.
+            Ty::Dyn(..) => crate::dyns::predicates(self.cx, self_ty),
             _ => Vec::new(),
         };
         for bound in env.iter().chain(&declared) {

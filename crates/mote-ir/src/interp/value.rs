@@ -11,6 +11,8 @@ use mote_types::ty::FloatTy;
 use mote_types::{Ty, adt_instance, def_map};
 
 use super::memory::{Blob, Ptr};
+use crate::lower::instance_name;
+use crate::mono::Instance;
 
 /// What holds the parts of a value that are not in its own bytes.
 pub trait Heap {
@@ -24,6 +26,9 @@ pub trait Heap {
     fn read_string(&self, ptr: Ptr, length: Option<u64>) -> Option<Arc<str>>;
     fn read_list(&self, ptr: Ptr, stride: u64, first: u64) -> Option<Vec<Blob>>;
     fn read_array(&self, ptr: Ptr, stride: u64, count: u64) -> Option<Vec<Blob>>;
+    /// The code address of the function `instance`, named `name`.
+    fn function(&mut self, name: String, instance: Instance) -> Option<u64>;
+    fn read_function(&self, address: u64) -> Option<Instance>;
 }
 
 /// Reads and writes values of source types.
@@ -48,6 +53,8 @@ pub enum Shape {
     Slice(Ty),
     /// The field types of each variant; a struct has one.
     Adt(Vec<Vec<Ty>>),
+    /// A code address and an environment.
+    Function,
     /// No bytes.
     Nothing,
 }
@@ -65,6 +72,7 @@ impl Codec<'_, '_> {
             Ty::Float(_) => Shape::Float,
             Ty::String => Shape::String,
             Ty::StrSlice => Shape::StrSlice,
+            Ty::Fn(..) => Shape::Function,
             Ty::Adt(def, args) => {
                 let map = def_map(self.cx, ());
                 let of = args.as_slice();
@@ -207,6 +215,12 @@ impl Codec<'_, '_> {
                 let data = heap.array(blobs, stride)?;
                 out.set_ptr(data_at, self.pointer_bytes(), data);
             }
+            (ConstValue::Function(def, args), Shape::Function) => {
+                let map = def_map(self.cx, ());
+                let name = instance_name(self.cx, &map, *def, *args);
+                let address = heap.function(name, (*def, *args))?;
+                out.set_int(0, self.pointer_bytes(), u128::from(address));
+            }
             (ConstValue::Null, _) => {}
             _ => return None,
         }
@@ -320,6 +334,15 @@ impl Codec<'_, '_> {
                 } else {
                     ConstValue::Struct(fields)
                 }
+            }
+            Shape::Function => {
+                let width = self.pointer_bytes();
+                // An environment is memory of the evaluation.
+                if blob.int(width, width) != 0 || blob.ptrs.contains_key(&width) {
+                    return None;
+                }
+                let (def, args) = heap.read_function(blob.int(0, width) as u64)?;
+                ConstValue::Function(def, args)
             }
             Shape::Nothing => ConstValue::Null,
         })

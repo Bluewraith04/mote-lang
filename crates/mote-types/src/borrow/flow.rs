@@ -5,6 +5,7 @@ use std::collections::BTreeSet;
 
 use mote_base::{Code, Diag, FxHashSet, Span};
 
+use super::build::{Built, changes_capture};
 use super::{Block, Escape, Event, How, Loan, LoanKind, Place};
 use crate::body::{ExprId, LocalId, TypedBody};
 use crate::report::error;
@@ -76,6 +77,8 @@ struct Flow<'a> {
     sources: Option<&'a [u32]>,
     /// Each move met: the place and the expression.
     moves: Vec<(Place, ExprId, mote_base::Span)>,
+    /// The captures that an owning closure changes, by its expression.
+    taken: &'a FxHashSet<(ExprId, LocalId)>,
     reported: FxHashSet<ExprId>,
 }
 
@@ -151,6 +154,10 @@ impl Flow<'_> {
             return;
         }
         let name = self.name(place.root);
+        if self.taken.contains(&(site, place.root)) {
+            diags.push(changes_capture(name, from).secondary(at, "used here"));
+            return;
+        }
         diags.push(if site == expr {
             error(
                 Code::E4017,
@@ -239,7 +246,12 @@ impl Flow<'_> {
                     .iter()
                     .map(|&i| &self.moves[i].0)
                     .any(|m| place.within(m) && place.path.len() > m.path.len());
-                if inside {
+                // A new value does not reach the closure that took the old.
+                let changed = state.moved.iter().any(|&i| {
+                    let (moved, site, _) = &self.moves[i];
+                    moved.overlaps(place) && self.taken.contains(&(*site, place.root))
+                });
+                if inside || changed {
                     self.against_moves(state, place, *at, *expr, diags);
                 }
                 self.against_loans(state, live, place, How::Write, (*at, *expr), diags);
@@ -308,18 +320,13 @@ impl Flow<'_> {
     }
 }
 
-pub(super) fn check(
-    body: &TypedBody,
-    graph: &[Block],
-    loans: &[Loan],
-    sources: Option<&[u32]>,
-    diags: &mut Vec<Diag>,
-) {
+pub(super) fn check(body: &TypedBody, graph: &[Block], built: &Built, diags: &mut Vec<Diag>) {
     let exit = liveness(graph);
     let mut flow = Flow {
         body,
-        loans,
-        sources,
+        loans: &built.loans,
+        sources: built.sources.as_deref(),
+        taken: &built.taken,
         moves: Vec::new(),
         reported: FxHashSet::default(),
     };

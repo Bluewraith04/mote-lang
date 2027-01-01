@@ -1,0 +1,176 @@
+trait Named {
+    fn name(self) -> String
+
+    fn twice(self) -> String {
+        self.name() + self.name()
+    }
+}
+
+trait Shape: Named {
+    fn area(self) -> Int
+    fn grow(var self, by: Int)
+    fn into_area(move self) -> Int
+}
+
+struct Square {
+    side: Int
+    label: String
+}
+
+class Circle {
+    var radius: Int
+}
+
+extend Square: Named {
+    fn name(self) -> String {
+        self.label
+    }
+}
+
+extend Square: Shape {
+    fn area(self) -> Int {
+        self.side * self.side
+    }
+
+    fn grow(var self, by: Int) {
+        self.side += by
+    }
+
+    fn into_area(move self) -> Int {
+        self.side * self.side
+    }
+}
+
+extend Circle: Named {
+    fn name(self) -> String {
+        "circle"
+    }
+}
+
+extend Circle: Shape {
+    fn area(self) -> Int {
+        3 * self.radius * self.radius
+    }
+
+    fn grow(var self, by: Int) {
+        self.radius += by
+    }
+
+    fn into_area(move self) -> Int {
+        self.area()
+    }
+}
+
+fn describe(x: dyn Named) -> String {
+    x.twice()
+}
+
+trait Source {
+    fn id(self) -> Int
+    fn bump(var self)
+    fn close(move self) -> Int
+}
+
+// A value with a `drop` is move-only.
+@move_only
+struct Handle {
+    at: Int
+}
+
+extend Handle: Drop {
+    fn drop(var self) {
+        println("drop")
+        println(self.at)
+    }
+}
+
+extend Handle: Source {
+    fn id(self) -> Int {
+        self.at
+    }
+
+    fn bump(var self) {
+        self.at += 1
+    }
+
+    fn close(move self) -> Int {
+        self.at * 10
+    }
+}
+
+fn owned() {
+    var kept = Handle { at: 1 } as dyn Source + ?Copyable
+    let closed = Handle { at: 5 } as dyn Source + ?Copyable
+    kept.bump()
+    println(kept.id())
+    println(closed.close())
+    println("end")
+}
+
+// A large payload, aligned past the header.
+struct Wide {
+    a: Int
+    b: Int
+    c: Int
+}
+
+trait Total {
+    fn total(self) -> Int
+}
+
+extend Wide: Total {
+    fn total(self) -> Int {
+        self.a + self.b + self.c
+    }
+}
+
+extend Int: Total {
+    fn total(self) -> Int {
+        self
+    }
+}
+
+fn totals() -> Int {
+    var sum = 0
+    var at = 0
+    while at < 50 {
+        let wide = Wide { a: at, b: 1, c: 2 } as dyn Total
+        let small = at as dyn Total
+        let copy = wide
+        sum += copy.total() + small.total()
+        at += 1
+    }
+    sum
+}
+
+fn main() {
+    owned()
+    println(totals())
+    let shapes: [dyn Shape; 2] = [
+        Square { side: 2, label: "square" } as dyn Shape,
+        Circle { radius: 1 } as dyn Shape,
+    ]
+    for s in shapes {
+        println(s.name())
+        println(s.area())
+        println(s.twice())
+    }
+
+    var a = Square { side: 3, label: "own" + "ed" } as dyn Shape
+    let b = a
+    a.grow(1)
+    println(a.area())
+    println(b.area())
+
+    let circle = Circle { radius: 2 }
+    var c = circle as dyn Shape
+    let d = c
+    c.grow(1)
+    println(c.area())
+    println(d.area())
+    println(circle.radius)
+
+    println(describe(b as dyn Named))
+    println(a.into_area())
+    println(b.into_area())
+}

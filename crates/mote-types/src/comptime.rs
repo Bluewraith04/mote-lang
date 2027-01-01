@@ -40,9 +40,26 @@ pub enum ConstValue {
     List(Vec<ConstValue>),
     /// A `std.reflect.Type`, which only compile time holds.
     Type(Ty),
+    /// A function value that captures nothing: the instance of its body.
+    Function(DefId, TyList),
 }
 
 impl ConstValue {
+    /// Adds the functions that are part of the value.
+    pub fn functions(&self, found: &mut Vec<(DefId, TyList)>) {
+        match self {
+            ConstValue::Function(def, args) => found.push((*def, *args)),
+            ConstValue::Struct(values)
+            | ConstValue::Variant(_, values)
+            | ConstValue::List(values) => {
+                for value in values {
+                    value.functions(found);
+                }
+            }
+            _ => {}
+        }
+    }
+
     /// Whether a `Type` is part of the value.
     pub fn holds_type(&self) -> bool {
         match self {

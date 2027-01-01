@@ -2,7 +2,7 @@
 //! walk of the tree can tell is reported here: conflicts within a call or a
 //! construct, and moves of what cannot be moved.
 
-use mote_base::{Code, Diag, FxHashMap, FxHashSet, Span};
+use mote_base::{Code, Diag, FxHashMap, FxHashSet, Span, Symbol};
 use mote_db::Cx;
 
 use super::lints::{self, Candidates};
@@ -23,7 +23,7 @@ use crate::generics::{GenericParam, mentions};
 use crate::lang::Lang;
 use crate::report::{error, refusal, warning};
 use crate::sig::{Convention, item_signature};
-use crate::traits::conformance;
+use crate::traits::{Predicate, conformance, predicates_of};
 use crate::ty::{DefId, DefKind, Ty, TyList};
 
 /// Whose value a local names.
@@ -42,6 +42,8 @@ enum Binding {
     Scoped,
     /// A local of the function a closure is written in.
     Captured,
+    /// A value that an owning closure holds.
+    Held,
 }
 
 /// A place in use by the expression around.
@@ -86,6 +88,8 @@ pub(super) struct Built {
     pub loans: Vec<Loan>,
     /// The parameters `@borrows_from` allows a result to borrow from.
     pub sources: Option<Vec<u32>>,
+    /// The captures that an owning closure changes, by its expression.
+    pub taken: FxHashSet<(ExprId, LocalId)>,
     pub ownership: Ownership,
 }
 
@@ -109,6 +113,10 @@ struct Builder<'a, 'db> {
     /// What a closure stores into its captures: the local, and the borrow it
     /// then holds.
     kept: Vec<(LocalId, Sources)>,
+    /// Whether the closure body being walked moves out of what it holds.
+    consumed: bool,
+    /// The captures that an owning closure changes, by its expression.
+    taken: FxHashSet<(ExprId, LocalId)>,
     scopes: Vec<Vec<LocalId>>,
     loops: Vec<Loop>,
     claims: Vec<(Place, Claim, Span)>,
@@ -129,6 +137,8 @@ struct Builder<'a, 'db> {
     ownership: Ownership,
     candidates: Candidates,
     reported: FxHashSet<(Code, Span)>,
+    /// The closures that E2016 refused as type arguments.
+    refused_closures: FxHashSet<Ty>,
     diags: &'a mut Vec<Diag>,
 }
 
@@ -542,6 +552,10 @@ impl Builder<'_, '_> {
             Binding::Matched => "a `var` binding names part of the matched value",
             Binding::Scoped => "a `with` binding is closed where its block ends",
             Binding::Captured => "a closure borrows what it captures",
+            Binding::Held => {
+                self.consumed = true;
+                ""
+            }
         };
         if !owner.is_empty() {
             let diag = error(
@@ -1027,6 +1041,11 @@ impl Builder<'_, '_> {
             sources.extend(held);
         }
         self.claims.truncate(claims);
+        // Walking the arguments shows which closures are called once.
+        if let Callee::Function(def, args) = callee {
+            self.once_by_callee(id, def, args);
+            self.moved_by_callee(id, def, args);
+        }
         match stores {
             // What a `MutRef` refers to may stand anywhere.
             Some(true) if !given.is_empty() => {
@@ -1077,10 +1096,19 @@ impl Builder<'_, '_> {
         let result = self.borrows(self.body.expr(id).ty);
         let mut lent = Vec::new();
         let ty = self.body.expr(callee).ty;
-        let mutates = callable::closure(ty).is_some_and(|c| c.mutates);
+        let closure = callable::closure(ty);
+        let object = crate::dyns::call_trait(self.map, ty);
+        let mutates = closure.is_some_and(|c| c.mutates) || object == Some(Lang::CallMut);
         let mode = if mutates { Mode::Var } else { Mode::Read };
         let claims = self.claims.len();
         let mut sources = self.expr(callee, mode);
+        // A call of what can be called once gives it away.
+        let once = self.body.forced.contains(&callee)
+            || self.called_once(ty)
+            || object == Some(Lang::CallOnce);
+        if once && let Some((place, within)) = self.place_of(callee) {
+            self.access(place, &within, How::Move, callee);
+        }
         let conventions: Vec<Convention> = callable::callable(ty)
             .map(|c| c.parameters().map(|(convention, _)| convention).collect())
             .unwrap_or_default();
@@ -1123,9 +1151,16 @@ impl Builder<'_, '_> {
         // What a closure returns is not the function's result.
         let returns_borrow = std::mem::take(&mut self.returns_borrow);
         let kept = std::mem::take(&mut self.kept);
+        let owning = callable::closure(body.expr(id).ty).is_some_and(|c| c.owning);
+        let binding = if owning {
+            Binding::Held
+        } else {
+            Binding::Captured
+        };
         for &local in &closure.captures {
-            self.bindings[local as usize] = Binding::Captured;
+            self.bindings[local as usize] = binding;
         }
+        let consumed = std::mem::take(&mut self.consumed);
         self.open();
         for (at, &param) in closure.params.iter().enumerate() {
             let convention = shape
@@ -1150,6 +1185,16 @@ impl Builder<'_, '_> {
         self.returns_borrow = returns_borrow;
         // A closure inside this one stores into what both capture.
         self.kept.extend(kept);
+        if std::mem::replace(&mut self.consumed, consumed) {
+            self.ownership.once.insert(index);
+        }
+        if owning {
+            for (local, kept) in std::mem::take(&mut self.kept) {
+                self.hold(local, &kept, true);
+            }
+            self.take_captures(id, &closure.captures, &written);
+            return Vec::new();
+        }
 
         let span = body.expr(id).span;
         let mut sources = Vec::new();
@@ -1165,6 +1210,109 @@ impl Builder<'_, '_> {
             self.hold(local, &kept, true);
         }
         sources
+    }
+
+    /// Whether `ty` is a closure of this body that moves out of what it holds.
+    fn called_once(&self, ty: Ty) -> bool {
+        callable::closure(ty)
+            .is_some_and(|c| c.around == self.def && self.ownership.once.contains(&c.index))
+    }
+
+    fn once_only(&mut self, at: Span) {
+        let diag = error(
+            Code::E3090,
+            at,
+            "a closure that moves a capture out is called only once",
+            "Only a `move fn` takes what can be called once.",
+            "take `F: move fn(..)` as a type parameter, or copy the value in the closure",
+        );
+        self.report(diag, Code::E3090, at);
+    }
+
+    /// E3090 for such a closure given to a function that may call it twice.
+    fn once_by_callee(&mut self, id: ExprId, def: DefId, args: TyList) {
+        let once: Vec<u32> = (0..)
+            .zip(args.as_slice())
+            .filter(|&(_, &arg)| self.called_once(arg))
+            .map(|(at, _)| at)
+            .collect();
+        if once.is_empty() || self.map.def(def).is_none() {
+            return;
+        }
+        let bounds = predicates_of(self.cx, def);
+        let repeats = |p: &Predicate| {
+            matches!(self.map.lang_of(p.trait_), Some(Lang::Call | Lang::CallMut))
+                && matches!(p.self_ty(), Ty::Param(at) if once.contains(&at))
+        };
+        if bounds.list.iter().any(repeats) {
+            let given = once.iter().map(|&at| args.as_slice()[at as usize]);
+            self.refused_closures.extend(given);
+            self.once_only(self.body.expr(id).span);
+        }
+    }
+
+    /// E2016 for a closure that holds a moved value, given where values are
+    /// copied. Only classifying the closure shows that it is moved.
+    fn moved_by_callee(&mut self, id: ExprId, def: DefId, args: TyList) {
+        let owns = |&t: &Ty| callable::closure(t).is_some_and(|c| c.owning);
+        if !args.as_slice().iter().any(owns) || self.map.def(def).is_none() {
+            return;
+        }
+        let refused = refused_arguments(self.cx, self.map, self.params, def, args);
+        let Some((name, moved)) = refused else {
+            return;
+        };
+        if !self.refused_closures.insert(moved) {
+            return;
+        }
+        let at = self.body.expr(id).span;
+        let diag = error(
+            Code::E2016,
+            at,
+            format!("a closure that is moved cannot be a `{name}`"),
+            "A type parameter takes copied values unless it is `?Copyable`.",
+            "bound the parameter by `?Copyable`, or capture copied values",
+        );
+        self.report(diag, Code::E2016, at);
+    }
+
+    /// An owning closure copies or moves what it captures.
+    fn take_captures(&mut self, id: ExprId, captures: &[LocalId], written: &FxHashSet<LocalId>) {
+        let at = self.body.expr(id).span;
+        for &local in captures {
+            let (name, ty) = {
+                let local = self.body.local(local);
+                (local.name, local.ty)
+            };
+            if self.borrows(ty) {
+                let diag = error(
+                    Code::E4006,
+                    at,
+                    format!("`{name}` is a borrow, which this closure cannot hold"),
+                    "A closure that outlives its statement holds values of its own.",
+                    "capture an owned copy, or keep the closure in this function",
+                );
+                self.report(diag, Code::E4006, at);
+            }
+            let moved = self.moved_type(ty);
+            let changed = !moved && written.contains(&local);
+            let own = self.bindings[local as usize] == Binding::Owned;
+            if changed && !own {
+                let diag = changes_capture(name, at);
+                self.report(diag, Code::E4020, at);
+                self.access(Place::local(local), &[], How::Read, id);
+                continue;
+            }
+            if changed {
+                self.taken.insert((id, local));
+            }
+            let how = if moved || changed {
+                How::Move
+            } else {
+                How::Read
+            };
+            self.access(Place::local(local), &[], how, id);
+        }
     }
 
     // Expressions.
@@ -1363,8 +1511,14 @@ impl Builder<'_, '_> {
                 self.expr(*base, Mode::Read);
                 Vec::new()
             }
-            ExprKind::Cast(operand) => self.expr(*operand, Mode::Value),
-            ExprKind::FnValue(value) => self.expr(*value, Mode::Value),
+            ExprKind::Cast(operand) | ExprKind::Dyn(operand) => self.expr(*operand, Mode::Value),
+            ExprKind::FnValue(value) => {
+                let sources = self.expr(*value, Mode::Value);
+                if self.called_once(body.expr(*value).ty) {
+                    self.once_only(expr.span);
+                }
+                sources
+            }
             ExprKind::Unary { operand, .. } => {
                 self.expr(*operand, Mode::Read);
                 Vec::new()
@@ -1830,6 +1984,7 @@ impl Builder<'_, '_> {
                 }
             }
             if let Some((param, moved)) = found
+                && !self.refused_closures.contains(&moved)
                 && self.reported.insert((Code::E3010, expr.span))
             {
                 let moved = shown(self.map, self.cx, self.def, moved);
@@ -1898,6 +2053,8 @@ pub(super) fn build(
         source_param: vec![None; body.locals.len()],
         returns_borrow: false,
         kept: Vec::new(),
+        consumed: false,
+        taken: FxHashSet::default(),
         scopes: Vec::new(),
         loops: Vec::new(),
         claims: Vec::new(),
@@ -1911,6 +2068,7 @@ pub(super) fn build(
         ownership: Ownership::default(),
         candidates: Candidates::default(),
         reported: FxHashSet::default(),
+        refused_closures: FxHashSet::default(),
         diags,
     };
     let mut conventions = Vec::new();
@@ -1967,6 +2125,18 @@ pub(super) fn build(
         graphs,
         loans: builder.loans,
         sources,
+        taken: builder.taken,
         ownership: builder.ownership,
     }
+}
+
+/// E4020 for a change that only the closure's own copy would see.
+pub(super) fn changes_capture(name: Symbol, at: Span) -> Diag {
+    error(
+        Code::E4020,
+        at,
+        format!("an owning closure changes `{name}`, which is used outside it"),
+        "An owning closure holds a copy of what it captures.",
+        "keep the state in a class instance, or declare it inside the closure",
+    )
 }

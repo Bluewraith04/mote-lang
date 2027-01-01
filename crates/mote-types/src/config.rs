@@ -40,6 +40,8 @@ pub struct BuildConfig {
     /// The package may use what `std` declares `pub(pkg)`. Only the tests of
     /// `std` set it.
     pub std_internals: bool,
+    /// The tests of the package are part of it.
+    pub test: bool,
 }
 
 impl BuildConfig {
@@ -64,6 +66,7 @@ impl Default for BuildConfig {
             deny_leaks: false,
             leak_json: false,
             std_internals: false,
+            test: false,
         }
     }
 }
@@ -77,6 +80,7 @@ impl StableHash for BuildConfig {
         hasher.write_u8(u8::from(self.deny_leaks));
         hasher.write_u8(u8::from(self.leak_json));
         hasher.write_u8(u8::from(self.std_internals));
+        hasher.write_u8(u8::from(self.test));
     }
 }
 

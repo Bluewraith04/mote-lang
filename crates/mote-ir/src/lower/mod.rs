@@ -1,10 +1,12 @@
 //! Lowering of a checked function body to a function at level L0.
 
 mod array;
+pub(crate) mod assert;
 mod call;
 mod closure;
 mod constant;
 mod drop;
+mod dyns;
 mod expr;
 mod intrinsic;
 mod memory;
@@ -13,8 +15,10 @@ mod pat;
 mod slice;
 mod start;
 
+pub(crate) use closure::held_type;
 pub(crate) use drop::drop_methods;
-pub use start::{START, lower_start};
+pub(crate) use dyns::{discards, is_virtual, parameters, vtable};
+pub use start::{START, Test, lower_start, lower_tests};
 
 use std::sync::Arc;
 
@@ -24,6 +28,7 @@ use mote_db::Cx;
 use mote_types::body::{ExprId, ExprKind, LocalId, LoopId, PatId, PatKind};
 use mote_types::callable;
 use mote_types::comptime::{CompileOp, ConstValue, Request};
+use mote_types::dyns::entry_of;
 use mote_types::sig::{Convention, FnSig, SigKind};
 use mote_types::traits::conformance;
 use mote_types::ty::{DefId, DefKind};
@@ -33,7 +38,9 @@ use mote_types::{
 };
 
 use crate::builder::{Builder, Variable};
-use crate::ir::{BlockId, FaultKind, Function, Level, LocId, Op, Signature, Type, ValueId};
+use crate::ir::{
+    BlockId, FaultKind, Function, GlobalId, Level, LocId, Op, Signature, Type, ValueId,
+};
 use crate::layouts::Types;
 use crate::mono::Instance;
 
@@ -87,6 +94,8 @@ pub(crate) struct Lowerer<'a, 'cx> {
     loops: Vec<LoopCtx>,
     faults: FxHashMap<(FaultKind, LocId), BlockId>,
     strings: FxHashMap<Arc<str>, u32>,
+    /// The vtables of the function, by symbol.
+    vtables: FxHashMap<String, GlobalId>,
     /// What the body drops, if it drops anything.
     drops: Option<Box<drop::Drops>>,
     /// Whether the glue being written adds references and drops nothing.
@@ -156,6 +165,7 @@ impl<'a, 'cx> Lowerer<'a, 'cx> {
             loops: Vec::new(),
             faults: FxHashMap::default(),
             strings: FxHashMap::default(),
+            vtables: FxHashMap::default(),
             drops: None,
             retaining: false,
             tracing: false,
@@ -188,6 +198,10 @@ pub fn instance_name(cx: &Cx<'_>, map: &DefMap, def: DefId, args: TyList) -> Str
     if let Some(around) = callable::enclosing(cx, def) {
         let index = cx.lookup(def).disambiguator;
         return format!("{}.cl{index}", instance_name(cx, map, around, args));
+    }
+    if let Some(method) = entry_of(cx, def) {
+        let method = instance_name(cx, map, method, args);
+        return format!("{method}{}", crate::mangle::ENTRY_SUFFIX);
     }
     if let Some(name) = trait_method_name(cx, map, def, args) {
         return name;
@@ -262,6 +276,9 @@ pub fn lower_function(cx: &Cx<'_>, def: DefId, args: TyList, target: Target) -> 
     if let Some(around) = callable::enclosing(cx, def) {
         return closure::lower_closure(cx, (def, args), around, target, false).0;
     }
+    if let Some(method) = entry_of(cx, def) {
+        return dyns::lower_entry(cx, (def, args), method, target, false).0;
+    }
     let map = def_map(cx, ());
     let Some(data) = map.def(def) else {
         return empty;
@@ -311,6 +328,9 @@ pub fn lower_for_comptime(
     };
     if let Some(around) = callable::enclosing(cx, def) {
         return closure::lower_closure(cx, (def, args), around, target, true);
+    }
+    if let Some(method) = entry_of(cx, def) {
+        return dyns::lower_entry(cx, (def, args), method, target, true);
     }
     let map = def_map(cx, ());
     let Some(data) = map.def(def) else {
@@ -429,8 +449,14 @@ impl Lowerer<'_, '_> {
     }
 
     /// Lowers the body as a function of `declared`. The body of a closure has
-    /// `captures`, and takes the address of its value before its parameters.
-    fn run(&mut self, declared: &[(Convention, Ty)], ret: Ty, captures: Option<&[LocalId]>) {
+    /// `captures` and whether it owns them, and takes the address of its
+    /// environment before its parameters.
+    fn run(
+        &mut self,
+        declared: &[(Convention, Ty)],
+        ret: Ty,
+        captures: Option<(&[LocalId], bool)>,
+    ) {
         let declared = &self.effective(declared, ret)[..];
         let typed = self.typed();
         let mut ir_sig = self.signature_of(declared, ret);
@@ -483,8 +509,8 @@ impl Lowerer<'_, '_> {
                 self.write_local(local, Some(value));
             }
         }
-        if let Some((env, captures)) = env.zip(captures) {
-            self.bind_captures(env, captures);
+        if let Some((env, (captures, owning))) = env.zip(captures) {
+            self.bind_captures(env, captures, owning);
         }
         // The callee owns a `move` argument.
         for (position, &local) in typed.typed.params.iter().enumerate() {

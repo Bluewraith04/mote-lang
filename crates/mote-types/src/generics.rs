@@ -630,7 +630,11 @@ fn compute(cx: &Cx<'_>, def: DefId) -> Generics {
                 site.declare(t.generic_params(), &mut params);
             }
         }
-        DefKind::Module | DefKind::AssocType | DefKind::Const | DefKind::Closure => {}
+        DefKind::Module
+        | DefKind::AssocType
+        | DefKind::Const
+        | DefKind::Closure
+        | DefKind::Entry => {}
     }
     for (_, node) in crate::traits::scopes_of(cx, &map, def) {
         for name in crate::traits::moved_parameters(file, &node) {
@@ -729,6 +733,14 @@ pub fn type_name(map: &DefMap, ty: Ty) -> String {
     }
     if let Ty::Fn(shape, types) = ty {
         return format!("fn{shape}{}", argument_names(map, types));
+    }
+    if let Some(object) = crate::dyns::dyn_of(ty) {
+        let Some(data) = map.def(object.trait_) else {
+            mote_base::ice!("a `dyn` of a trait that does not exist");
+        };
+        let movable = if object.movable() { " + ?Copyable" } else { "" };
+        let args = argument_names(map, TyList::new(object.args()));
+        return format!("dyn {}{args}{movable}", map.path(data));
     }
     if let Some(closure) = crate::callable::closure(ty) {
         let Some(around) = map.def(closure.around) else {

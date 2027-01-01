@@ -2,6 +2,10 @@
 
 import pkg.clone.Clone
 import pkg.cmp.Eq
+import pkg.cmp.Ord
+import pkg.cmp.Ordering
+import pkg.cmp.TotalOrd
+import pkg.cmp.compare_scalars
 import pkg.fmt.Debug
 import pkg.fmt.FmtError
 import pkg.fmt.Formatter
@@ -9,6 +13,59 @@ import pkg.hash.Hash
 import pkg.hash.Hasher
 import pkg.list.List
 import pkg.list.Slice
+import pkg.mem
+
+/// What stands for a type while a program runs.
+pub struct TypeId {
+    id: UInt64
+}
+
+extend TypeId: Eq {
+    fn eq(self, other: TypeId) -> Bool {
+        self.id == other.id
+    }
+}
+
+extend TypeId: Ord {
+    fn compare(self, other: TypeId) -> Option<Ordering> {
+        compare_scalars(self.id, other.id)
+    }
+}
+
+extend TypeId: TotalOrd {
+    fn cmp(self, other: TypeId) -> Ordering {
+        if self.id < other.id {
+            Ordering.Less
+        } else if self.id > other.id {
+            Ordering.Greater
+        } else {
+            Ordering.Equal
+        }
+    }
+}
+
+extend TypeId: Hash {
+    fn hash<H: Hasher>(self, var h: H) {
+        h.write_u64(self.id)
+    }
+}
+
+extend TypeId: Clone {
+    fn clone(self) -> TypeId {
+        self
+    }
+}
+
+extend TypeId: Debug {
+    fn fmt(self, var f: Formatter) -> Result<Null, FmtError> {
+        Debug.fmt(self.id, var f)
+    }
+}
+
+/// The [`TypeId`] of `T`.
+pub fn type_id<T: ?Copyable>() -> TypeId {
+    TypeId { id: mem.type_word<T>() }
+}
 
 /// A type, as a value that exists while the program is compiled.
 pub struct Type {

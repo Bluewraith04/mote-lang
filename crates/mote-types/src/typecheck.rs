@@ -102,8 +102,15 @@ query! {
         if let Some(around) = crate::callable::enclosing(cx, def) {
             return Arc::new(closure_view(def, &instance_body(cx, (around, args))));
         }
-        let mut checked = typecheck_body(cx, def);
         let map = def_map(cx, ());
+        // The closures of a type are those of its field defaults.
+        use crate::ty::DefKind::{Class, Enum, Struct};
+        let of_type = |kind| matches!(kind, Struct | Class | Enum);
+        let mut checked = if map.def(def).is_some_and(|d| of_type(d.kind)) {
+            field_defaults(cx, def)
+        } else {
+            typecheck_body(cx, def)
+        };
         if checked.typed.dependent && !args.is_empty() {
             checked = Arc::new(check_dependent(cx, &map, def, args, &checked));
         }
@@ -274,7 +281,8 @@ fn built_in_call(map: &DefMap, expr: &Expr, def: DefId, types: &[Ty]) -> Option<
     let lang = map.lang_of(trait_of(map, def)?)?;
     let (&of, rest) = types.split_first()?;
     if matches!(lang, Lang::Call | Lang::CallMut | Lang::CallOnce)
-        && matches!(of, Ty::Fn(..) | Ty::Closure(..))
+        && (matches!(of, Ty::Fn(..) | Ty::Closure(..))
+            || crate::dyns::call_trait(map, of).is_some())
     {
         let ExprKind::Call { receiver, args, .. } = &expr.kind else {
             return None;
@@ -362,12 +370,20 @@ fn built_in_call(map: &DefMap, expr: &Expr, def: DefId, types: &[Ty]) -> Option<
 
 /// The function a call runs. A member of a trait is the one the conformance of
 /// `Self` has, else the body the trait provides.
-fn dispatch(cx: &Cx<'_>, map: &DefMap, def: DefId, args: TyList) -> (DefId, TyList) {
+pub fn dispatch(cx: &Cx<'_>, map: &DefMap, def: DefId, args: TyList) -> (DefId, TyList) {
     let Some(trait_) = trait_of(map, def) else {
         return (def, args);
     };
     let count = generics_of(cx, trait_).params.len();
     let (of_trait, own) = args.as_slice().split_at(count.min(args.as_slice().len()));
+    // A `dyn` value calls what it implements through its vtable.
+    if let Some(&own @ Ty::Dyn(..)) = of_trait.first()
+        && crate::dyns::predicates(cx, own)
+            .iter()
+            .any(|p| p.trait_ == trait_)
+    {
+        return (def, args);
+    }
     let goal = Predicate::new(trait_, of_trait);
     let member = resolve(cx, &goal).and_then(|(block, block_args)| {
         let name = map.def(def)?.name;

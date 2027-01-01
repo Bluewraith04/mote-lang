@@ -6,7 +6,8 @@ use super::names::{
     BINARY, CASTS, FLOAT_PREDS, INT_PREDS, OVERFLOW, UNARY, fault_name, name_of, scalar_name,
 };
 use crate::ir::{
-    AggClass, Callee, Edge, FieldKind, Function, InstId, Op, Signature, Tag, Type, ValueId,
+    Address, AggClass, Callee, Edge, FieldKind, Function, GlobalKind, InstId, Op, Signature, Tag,
+    Type, ValueId,
 };
 use crate::module::Module;
 
@@ -165,11 +166,29 @@ impl Printer<'_> {
             for byte in &global.bytes {
                 let _ = write!(hex, "{byte:02x}");
             }
+            let kind = match global.kind {
+                GlobalKind::StringLiteral => "string",
+                GlobalKind::Vtable => "table",
+            };
             let text = format!(
-                "  global g{at} {:?} string align={} bytes=\"{hex}\"",
+                "  global g{at} {:?} {kind} align={} bytes=\"{hex}\"",
                 global.symbol, global.align
             );
             self.line(&text);
+            for reloc in &global.relocs {
+                let target = match &reloc.target {
+                    Address::Function(target) => format!(
+                        "func_addr @{} : ({}) -> {}{}",
+                        target.name,
+                        types_text(&target.sig.params),
+                        rets_text(&target.sig),
+                        if target.suspends { " suspends" } else { "" }
+                    ),
+                    Address::Global(symbol) => format!("global_named {symbol:?}"),
+                };
+                let text = format!("  reloc g{at} offset={} {target}", reloc.offset);
+                self.line(&text);
+            }
         }
         for (at, slot) in f.slots.iter().enumerate() {
             self.line(&format!(

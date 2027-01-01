@@ -8,6 +8,7 @@ pub mod body;
 pub mod borrow;
 pub mod callable;
 mod check;
+mod classify;
 mod coherence;
 mod collect;
 pub mod comptime;
@@ -17,8 +18,8 @@ mod constexpr;
 pub mod copy;
 pub mod defs;
 mod derive;
+pub mod dyns;
 pub mod entry;
-mod escape;
 mod exhaustive;
 mod flow;
 pub mod generics;
@@ -104,7 +105,8 @@ pub fn check(cx: &Cx<'_>, levels: LintLevels, deny_warnings: bool) -> Report {
             | DefKind::Trait
             | DefKind::Extend
             | DefKind::AssocType
-            | DefKind::Closure => {}
+            | DefKind::Closure
+            | DefKind::Entry => {}
         }
     }
     roots.push(Root::new::<PackageChecks>(()));

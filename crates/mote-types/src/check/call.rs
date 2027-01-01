@@ -133,7 +133,14 @@ impl Checker<'_, '_> {
         if let ast::Expr::OptChainExpr(opt) = &callee {
             return self.opt_method(opt, args, span, expected);
         }
-        match self.resolve_value(&callee) {
+        // A constant is called as the value it is.
+        let resolved = match self.resolve_value(&callee) {
+            Resolved::Entity(Entity::Def(def), ..) if self.kind_of(def) == Some(DefKind::Const) => {
+                Resolved::Value
+            }
+            found => found,
+        };
+        match resolved {
             Resolved::Entity(entity, at, name, written) => {
                 let target = Target {
                     name,
@@ -425,6 +432,9 @@ impl Checker<'_, '_> {
         } else {
             (receiver, ty)
         };
+        if self.asks_dyn(ty, name) {
+            return self.dyn_query(receiver, name, &written.own, args, span, expected);
+        }
         let Some(method) = self.find_method(ty, name, name_span, span) else {
             self.stray(args);
             return self.poison(span);

@@ -16,8 +16,8 @@ use cranelift_frontend::FunctionBuilderContext;
 use cranelift_module::{DataDescription, Linkage, Module as _};
 use cranelift_object::{ObjectBuilder, ObjectModule};
 use mote_base::{Target, ice};
-use mote_ir::Module;
 use mote_ir::mangle::{data_symbol, function_symbol};
+use mote_ir::{CalleeRef, Module};
 use target_lexicon::Triple;
 
 use crate::error::CodegenError;
@@ -96,6 +96,9 @@ impl BuildTarget {
         set("opt_level", self.opt.level())?;
         set("regalloc_algorithm", self.opt.allocator())?;
         set("preserve_frame_pointers", "true")?;
+        // A frame larger than a page touches each page, so the guard page is met.
+        set("enable_probestack", "true")?;
+        set("probestack_strategy", "inline")?;
         set(
             "enable_verifier",
             if cfg!(debug_assertions) {
@@ -174,9 +177,13 @@ pub fn compile_object(
     if !errors.is_empty() {
         return Err(errors);
     }
-    let data = define_globals(&mut object, module, Linkage::Local, &|symbol| {
-        data_symbol(ROOT, symbol).unwrap_or_else(|e| ice!("`{ROOT}` has no symbol: {e}"))
-    })
+    let data = define_globals(
+        &mut object,
+        module,
+        Linkage::Local,
+        &|symbol| data_symbol(ROOT, symbol).unwrap_or_else(|e| ice!("`{ROOT}` has no symbol: {e}")),
+        &mut |_, target| Ok(functions[&target.name]),
+    )
     .map_err(|e| vec![e])?;
 
     let mut sites = Sites::Object(Vec::new());
@@ -328,9 +335,24 @@ pub fn function_object(
 /// the objects of the functions refer to.
 pub fn data_object(module: &Module, target: &BuildTarget) -> Result<Vec<u8>, Vec<CodegenError>> {
     let mut object = target.module("mote_data").map_err(|e| vec![e])?;
-    define_globals(&mut object, module, Linkage::Export, &|symbol| {
-        data_symbol(ROOT, symbol).unwrap_or_else(|e| ice!("`{ROOT}` has no symbol: {e}"))
-    })
+    let pointer = object.isa().frontend_config().pointer_type();
+    let call_conv = object.isa().default_call_conv();
+    // The functions a table names are in their own objects.
+    let mut import = |object: &mut ObjectModule, callee: &CalleeRef| {
+        let symbol = target
+            .symbol(&callee.name)
+            .unwrap_or_else(|e| ice!("`{}` has no symbol: {e:?}", callee.name));
+        let sig = clif_signature(&callee.sig, pointer, call_conv);
+        let declared = object.declare_function(&symbol, Linkage::Import, &sig);
+        declared.map_err(Box::new)
+    };
+    define_globals(
+        &mut object,
+        module,
+        Linkage::Export,
+        &|symbol| data_symbol(ROOT, symbol).unwrap_or_else(|e| ice!("`{ROOT}` has no symbol: {e}")),
+        &mut import,
+    )
     .map_err(|e| vec![e])?;
     emit(object).map_err(|e| vec![e])
 }

@@ -135,9 +135,17 @@ pub(crate) fn written_bounds(file: FileId, node: &SyntaxNode) -> WrittenBounds {
     (bounds, callables)
 }
 
-/// The parameters that `node` bounds by `?Copyable`.
+/// The parameters whose values `node` may be given moved: those it bounds by
+/// `?Copyable` or as a `move fn`.
 pub(crate) fn moved_parameters(file: FileId, node: &SyntaxNode) -> Vec<Symbol> {
-    let (bounds, _) = written_bounds(file, node);
+    let (bounds, callables) = written_bounds(file, node);
+    let named = |subject: Subject| match subject {
+        Subject::Param(name) => Some(name),
+        Subject::Written(ast::Type::PathType(path)) => {
+            path.segments().last().and_then(|s| segment_name(file, &s))
+        }
+        Subject::Written(_) => None,
+    };
     let moved = |(subject, bound): (Subject, ast::Bound)| {
         let asks = first_token(bound.syntax()).is_some_and(|t| t.text() == "?");
         let name = bound.ty()?.segments().last();
@@ -145,15 +153,15 @@ pub(crate) fn moved_parameters(file: FileId, node: &SyntaxNode) -> Vec<Symbol> {
         if !asks || name.as_str() != "Copyable" {
             return None;
         }
-        match subject {
-            Subject::Param(name) => Some(name),
-            Subject::Written(ast::Type::PathType(path)) => {
-                path.segments().last().and_then(|s| segment_name(file, &s))
-            }
-            Subject::Written(_) => None,
-        }
+        named(subject)
     };
-    bounds.into_iter().filter_map(moved).collect()
+    let once = |(subject, bound): (Subject, ast::CallableBound)| {
+        bound.move_token().and_then(|_| named(subject))
+    };
+    let asked = bounds.into_iter().filter_map(moved);
+    asked
+        .chain(callables.into_iter().filter_map(once))
+        .collect()
 }
 
 /// The nodes whose bounds are in scope in a definition: the block or trait

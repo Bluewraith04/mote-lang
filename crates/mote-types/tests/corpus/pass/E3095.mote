@@ -1,0 +1,31 @@
+trait Shape {
+    fn area(self) -> Int
+
+    @no_dyn
+    fn same(self, other: Self) -> Bool
+}
+
+struct Square {
+    side: Int
+}
+
+extend Square: Shape {
+    fn area(self) -> Int {
+        self.side * self.side
+    }
+
+    fn same(self, other: Square) -> Bool {
+        self.side == other.side
+    }
+}
+
+fn area(shape: dyn Shape) -> Int {
+    shape.area()
+}
+
+fn main() {
+    let square = Square { side: 2 }
+    let boxed = square as dyn Shape
+    let movable: dyn Shape + ?Copyable = boxed
+    let same = square.same(square)
+}

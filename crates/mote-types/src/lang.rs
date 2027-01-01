@@ -4,7 +4,7 @@ use crate::body::{BinaryOp, UnaryOp};
 use crate::ty::Ty;
 
 /// The files of `std`, by path.
-pub const SOURCES: [(&str, &str); 36] = [
+pub const SOURCES: [(&str, &str); 38] = [
     ("<std>/mod.mote", include_str!("../../../std/mod.mote")),
     ("<std>/array.mote", include_str!("../../../std/array.mote")),
     ("<std>/clone.mote", include_str!("../../../std/clone.mote")),
@@ -14,6 +14,7 @@ pub const SOURCES: [(&str, &str); 36] = [
         include_str!("../../../std/convert.mote"),
     ),
     ("<std>/error.mote", include_str!("../../../std/error.mote")),
+    ("<std>/fault.mote", include_str!("../../../std/fault.mote")),
     ("<std>/fmt.mote", include_str!("../../../std/fmt.mote")),
     ("<std>/hash.mote", include_str!("../../../std/hash.mote")),
     ("<std>/iter.mote", include_str!("../../../std/iter.mote")),
@@ -86,6 +87,7 @@ pub const SOURCES: [(&str, &str); 36] = [
         include_str!("../../../std/rt/sys.mote"),
     ),
     ("<std>/sys.mote", include_str!("../../../std/sys.mote")),
+    ("<std>/test.mote", include_str!("../../../std/test.mote")),
     ("<std>/text.mote", include_str!("../../../std/text.mote")),
     // Written by the build script of this crate.
     (

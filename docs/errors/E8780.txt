@@ -1,0 +1,28 @@
+TITLE
+    @test or @bench function has a wrong signature
+
+RULE
+    A test is a function without parameters, outside any "extend" or trait,
+    that gives nothing or a "Result<Null, E>" whose E is an error.
+
+WHY
+    "mote test" calls each test with nothing and reads only whether it passed.
+
+WRONG
+        @test
+        fn adds(n: Int) {
+        }
+
+RIGHT
+        @test
+        fn adds() {
+            let n = 2
+            assert_eq(n + n, 4)
+        }
+
+FIXES
+    1. Remove the parameters and declare the values in the body.
+    2. Remove the result type, or give a "Result<Null, E>".
+
+SEE ALSO
+    E8781

@@ -1,0 +1,40 @@
+TITLE
+    dyn with more than one regular trait
+
+RULE
+    A "dyn" type names one trait.
+
+WHY
+    A "dyn" value carries one table of methods.
+
+WRONG
+        trait Named {
+            fn name(self) -> Int
+        }
+
+        trait Measured {
+            fn size(self) -> Int
+        }
+
+        fn show(value: dyn Named + Measured) {}
+
+        fn main() {}
+
+RIGHT
+        trait Named {
+            fn name(self) -> Int
+        }
+
+        trait Measured: Named {
+            fn size(self) -> Int
+        }
+
+        fn show(value: dyn Measured) {}
+
+        fn main() {}
+
+FIXES
+    1. Declare a trait with both as supertraits.
+
+SEE ALSO
+    E3093

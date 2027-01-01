@@ -862,11 +862,16 @@ pub(pkg) fn report_leaks() {
     if blocks == 0 {
         return
     }
+    report_raw(blocks, bytes)
+    leaks.fail_if_denied()
+}
+
+/// Says on standard error how much raw memory is still held.
+pub(pkg) fn report_raw(blocks: USize, bytes: USize) {
     var out = stderr()
     let _ = out.write("leak: ")
     write_number(var out, blocks)
     let _ = out.write(" raw blocks, ")
     write_number(var out, bytes)
     let _ = out.write(" bytes\n")
-    leaks.fail_if_denied()
 }

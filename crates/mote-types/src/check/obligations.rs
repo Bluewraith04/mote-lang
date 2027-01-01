@@ -62,7 +62,7 @@ impl Checker<'_, '_> {
         self_ty.is_some_and(|&t| matches!(self.table.resolve(t), Ty::Var(_)))
     }
 
-    fn oblige(&mut self, goal: Goal, span: Span, bare: bool) {
+    pub(super) fn oblige(&mut self, goal: Goal, span: Span, bare: bool) {
         self.pending.push(Obligation { goal, span, bare });
     }
 

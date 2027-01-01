@@ -119,6 +119,7 @@ impl Lowerer<'_, '_> {
                 self.aggregate(0, &[number], ty, false, span)?
             }
             ConstValue::Type(_) => return self.holds_types(span),
+            ConstValue::Function(def, args) => Some(self.function_constant(*def, *args, ty)),
             ConstValue::Struct(fields) => match self.types.array(ty) {
                 Some((element, _)) => self.array_value(ty, element, fields, span)?,
                 None => self.aggregate(0, fields, ty, false, span)?,
@@ -206,7 +207,7 @@ impl Lowerer<'_, '_> {
         self.b.emit(op, &rets, Some(loc)).first().copied()
     }
 
-    fn string_value(&mut self, text: &Arc<str>, ty: Ty) -> Val {
+    pub(super) fn string_value(&mut self, text: &Arc<str>, ty: Ty) -> Val {
         let global = self.string_global(text);
         let base = self.b.emit1(Op::GlobalAddr(global), Type::Ptr, None);
         if ty != Ty::StrSlice {

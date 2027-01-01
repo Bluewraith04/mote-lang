@@ -16,7 +16,7 @@ use crate::pipeline::{at_root, entry, place};
 
 pub fn command(flags: &CompileFlags, out: &mut Output<'_>) -> u8 {
     let cache = Cache::open();
-    let prepared = match prepare(flags, out, &cache, Opt::Debug, true) {
+    let prepared = match prepare(flags, out, &cache, Opt::Debug, flags.tests.is_none()) {
         Ok(prepared) => prepared,
         Err(status) => return status,
     };

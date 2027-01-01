@@ -19,6 +19,7 @@ const COMMANDS: &[(&str, &str)] = &[
         "compile a program into an executable or a Wasm module",
     ),
     ("run", "compile a program and run it"),
+    ("test", "run the `@test` functions of a program"),
     ("fmt", "format source files"),
     ("help", "print the help of the tool or of one command"),
 ];
@@ -30,12 +31,14 @@ enum Scope {
     All,
     /// `check`.
     Check,
-    /// `check`, `build` and `run`.
+    /// `check`, `build`, `run` and `test`.
     Compile,
-    /// `build` and `run`.
+    /// `build`, `run` and `test`.
     Code,
     /// `build`.
     Build,
+    /// `test`.
+    Test,
     /// `fmt`.
     Fmt,
 }
@@ -175,6 +178,14 @@ const FLAGS: &[Flag] = &[
         false,
         Scope::Code,
         "check unsafe code as the debug profile does",
+    ),
+    flag(
+        "exact",
+        None,
+        None,
+        false,
+        Scope::Test,
+        "run the tests whose whole name a filter is",
     ),
     flag(
         "detect-leaks",
@@ -447,6 +458,23 @@ pub struct Global {
     pub time_passes: bool,
 }
 
+/// Which tests `mote test` runs: all when no name is given.
+#[derive(Clone, Debug)]
+pub struct TestFilter {
+    pub names: Vec<String>,
+    pub exact: bool,
+}
+
+impl TestFilter {
+    pub fn selects(&self, test: &str) -> bool {
+        let matches = |name: &String| match self.exact {
+            true => test == name,
+            false => test.contains(name.as_str()),
+        };
+        self.names.is_empty() || self.names.iter().any(matches)
+    }
+}
+
 /// The flags of the commands that compile a program.
 #[derive(Clone, Debug)]
 pub struct CompileFlags {
@@ -462,6 +490,8 @@ pub struct CompileFlags {
     pub deny_leaks: bool,
     /// Set by the tests of `std`; no flag does.
     pub std_internals: bool,
+    /// The tests to run; set by `test` only.
+    pub tests: Option<TestFilter>,
     pub emit_ir: Option<IrLevel>,
     pub deny_warnings: bool,
     pub levels: Vec<(String, Level)>,
@@ -480,6 +510,7 @@ pub enum Command {
     Version,
     Check(CompileFlags),
     Build(CompileFlags),
+    Test(CompileFlags),
     Run(CompileFlags),
     Fmt(FmtFlags),
 }
@@ -615,9 +646,10 @@ fn commands_of(scope: Scope) -> &'static str {
     match scope {
         Scope::All => "every command",
         Scope::Check => "`check`",
-        Scope::Compile => "`check`, `build` and `run`",
-        Scope::Code => "`build` and `run`",
+        Scope::Compile => "`check`, `build`, `run` and `test`",
+        Scope::Code => "`build`, `run` and `test`",
         Scope::Build => "`build`",
+        Scope::Test => "`test`",
         Scope::Fmt => "`fmt`",
     }
 }
@@ -626,8 +658,9 @@ fn in_scope(scope: Scope, command: &str) -> bool {
     match scope {
         Scope::All => true,
         Scope::Check => command == "check",
-        Scope::Compile => matches!(command, "check" | "build" | "run"),
-        Scope::Code => matches!(command, "build" | "run"),
+        Scope::Compile => matches!(command, "check" | "build" | "run" | "test"),
+        Scope::Test => command == "test",
+        Scope::Code => matches!(command, "build" | "run" | "test"),
         Scope::Build => command == "build",
         Scope::Fmt => command == "fmt",
     }
@@ -905,21 +938,21 @@ pub fn parse(args: &[String]) -> Result<Invocation, UsageError> {
         let command = Command::Fmt(fmt_command(args, &given, &words, &rest)?);
         return Ok(Invocation { global, command });
     }
-    if !matches!(command.as_str(), "check" | "build" | "run") {
+    if !matches!(command.as_str(), "check" | "build" | "run" | "test") {
         let at = words[0].0;
         let mut error = usage(
             Code::E8480,
             args,
             Some(at),
             format!("no such command `{command}`"),
-            "this compiler has check, build, run and fmt",
+            "this compiler has check, build, run, test and fmt",
         );
         if let Some(near) = nearest(command, COMMANDS.iter().map(|(name, _)| *name)) {
             error = error.help(format!("a command with a similar name is `{near}`"));
         }
         return Err(error);
     }
-    if words.len() > 2 {
+    if words.len() > 2 && command != "test" {
         return Err(usage(
             Code::E8770,
             args,
@@ -1046,6 +1079,10 @@ pub fn parse(args: &[String]) -> Result<Invocation, UsageError> {
         detect_leaks: has("detect-leaks"),
         deny_leaks: has("deny-leaks"),
         std_internals: false,
+        tests: (command == "test").then(|| TestFilter {
+            names: words[2..].iter().map(|(_, word)| word.clone()).collect(),
+            exact: has("exact"),
+        }),
         output: value_of("output")
             .and_then(|g| g.value.clone())
             .map(PathBuf::from),
@@ -1053,6 +1090,7 @@ pub fn parse(args: &[String]) -> Result<Invocation, UsageError> {
     let command = match command.as_str() {
         "check" => Command::Check(flags),
         "build" => Command::Build(flags),
+        "test" => Command::Test(flags),
         _ => Command::Run(flags),
     };
     Ok(Invocation { global, command })
@@ -1120,7 +1158,7 @@ pub fn unknown_topic(topic: &str) -> UsageError {
         &args,
         Some(1),
         format!("no such command `{topic}`"),
-        "this compiler has check, build, run and fmt",
+        "this compiler has check, build, run, test and fmt",
     )
 }
 
@@ -1152,7 +1190,7 @@ fn resolve_target(
         })?,
     };
     let runs_here = Some(target) == host_target() || target == Target::Wasm32Wasi;
-    if command == "run" && !runs_here {
+    if matches!(command, "run" | "test") && !runs_here {
         return Err(usage(
             Code::E7005,
             args,

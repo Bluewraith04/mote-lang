@@ -116,9 +116,13 @@ impl Checker<'_, '_> {
                 _ => Class::Unknown,
             },
             Ty::Error | Ty::Never | Ty::Len(..) | Ty::Expr(..) | Ty::Code(..) => Class::Unknown,
-            Ty::Null | Ty::Adt(..) | Ty::Param(_) | Ty::Proj(..) | Ty::Fn(..) | Ty::Closure(..) => {
-                Class::Other
-            }
+            Ty::Null
+            | Ty::Adt(..)
+            | Ty::Param(_)
+            | Ty::Proj(..)
+            | Ty::Fn(..)
+            | Ty::Closure(..)
+            | Ty::Dyn(..) => Class::Other,
         }
     }
 
@@ -671,6 +675,10 @@ impl Checker<'_, '_> {
         };
         let target = self.lower_type(&written);
         let target = self.table.zonk(target);
+        if let Some(object) = crate::dyns::dyn_of(target) {
+            let operand = self.expr(&operand, object.signature());
+            return self.as_dyn(operand, target, span);
+        }
         // A literal cast to a pointer is an address.
         let expected = self.pointer_of(target).map(|_| Ty::Int(IntTy::USize));
         let operand = self.expr(&operand, expected);

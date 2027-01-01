@@ -3,6 +3,8 @@
 mod support;
 
 use std::process::Command;
+use std::sync::Mutex;
+use std::sync::atomic::{AtomicUsize, Ordering};
 
 use support::{Ran, jit, mote, program, scratch, text};
 
@@ -15,6 +17,68 @@ fn passes(name: &str, expected_output: &str) {
         "{name}: {}",
         ran.stderr
     );
+}
+
+/// Whether `name` runs the same at each level, with the same checks at each.
+fn same_at_each_level(name: &str) -> bool {
+    let path = program(name);
+    let cache = scratch(&format!("run-levels-{name}"));
+    let at = |level: &str| {
+        let args = [
+            "run",
+            text(&path),
+            level,
+            "--check-unsafe",
+            "--detect-leaks",
+        ];
+        mote(&args, &cache)
+    };
+    let debug = at("--opt=debug");
+    debug == at("--opt=speed") && debug == at("--opt=size")
+}
+
+/// Output, fault sites and drop order are the same at every level.
+#[test]
+fn every_program_runs_the_same_at_each_optimization_level() {
+    let programs = program("hello");
+    let folder = programs
+        .parent()
+        .and_then(|p| p.parent())
+        .expect("programs");
+    let mut names: Vec<String> = std::fs::read_dir(folder)
+        .expect("the programs")
+        .map(|entry| entry.expect("a program").file_name())
+        .map(|name| name.to_string_lossy().into_owned())
+        // The first is random by design; the second is too slow unoptimized.
+        .filter(|name| name != "seeded" && name != "memory_torture")
+        .collect();
+    names.sort();
+    let next = AtomicUsize::new(0);
+    let differing = Mutex::new(Vec::new());
+    std::thread::scope(|scope| {
+        for _ in 0..4 {
+            scope.spawn(|| {
+                while let Some(name) = names.get(next.fetch_add(1, Ordering::Relaxed)) {
+                    if !same_at_each_level(name) {
+                        differing.lock().expect("no panic").push(name);
+                    }
+                }
+            });
+        }
+    });
+    let differing = differing.into_inner().expect("no panic");
+    assert!(differing.is_empty(), "{differing:?}");
+}
+
+#[test]
+fn a_million_random_allocations_and_drops_leak_nothing() {
+    let path = program("memory_torture");
+    let flags = ["--opt=speed", "--check-unsafe", "--deny-leaks"];
+    let mut args = vec!["run", text(&path)];
+    args.extend(flags);
+    let ran = mote(&args, &scratch("run-torture"));
+    let found = (ran.stdout.as_str(), ran.status);
+    assert_eq!(found, ("189600\n", Some(0)), "{}", ran.stderr);
 }
 
 #[test]
@@ -80,6 +144,7 @@ fn a_leaked_cycle_is_reported_by_its_path() {
     assert_eq!((ran.stdout.as_str(), ran.status), ("3\n", Some(0)));
     for path in [
         "leak cycle: Hub.links -> Hub (1 object, ",
+        "leak cycle: Ring.next -> Ring (1 object, ",
         "leak cycle: Leaf.parent -> Tree.root -> Leaf (2 objects, ",
         "leak cycle: Node.next -> Node.next -> Node (2 objects, ",
     ] {

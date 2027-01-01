@@ -1,0 +1,16 @@
+//! A test that faults ends the run of `mote test`.
+
+@test
+fn passes() {
+    assert(true)
+}
+
+@test
+fn faults() {
+    assert_eq("a", "b")
+}
+
+@test
+fn is_not_reached() {}
+
+fn main() {}

@@ -86,6 +86,7 @@ impl InferTable {
             | Ty::Proj(_, list)
             | Ty::Fn(_, list)
             | Ty::Closure(_, list)
+            | Ty::Dyn(_, list)
             | Ty::Expr(_, list)
             | Ty::Code(_, list))
                 if list.has_vars() =>
@@ -128,6 +129,7 @@ impl InferTable {
             | Ty::Proj(_, list)
             | Ty::Fn(_, list)
             | Ty::Closure(_, list)
+            | Ty::Dyn(_, list)
             | Ty::Expr(_, list)
             | Ty::Code(_, list))
                 if list.has_vars() =>
@@ -151,6 +153,7 @@ impl InferTable {
             | Ty::Proj(_, list)
             | Ty::Fn(_, list)
             | Ty::Closure(_, list)
+            | Ty::Dyn(_, list)
             | Ty::Code(_, list)
                 if list.has_vars() =>
             {
@@ -185,6 +188,7 @@ impl InferTable {
                         | Ty::Proj(_, list)
                         | Ty::Fn(_, list)
                         | Ty::Closure(_, list)
+                        | Ty::Dyn(_, list)
                         | Ty::Code(_, list) => list.size() < MAX_TYPE_SIZE,
                         _ => true,
                     };
@@ -201,7 +205,8 @@ impl InferTable {
             }
             (Ty::Adt(x, xs), Ty::Adt(y, ys))
             | (Ty::Proj(x, xs), Ty::Proj(y, ys))
-            | (Ty::Closure(x, xs), Ty::Closure(y, ys)) => x == y && self.unify_lists(xs, ys),
+            | (Ty::Closure(x, xs), Ty::Closure(y, ys))
+            | (Ty::Dyn(x, xs), Ty::Dyn(y, ys)) => x == y && self.unify_lists(xs, ys),
             (Ty::Fn(x, xs), Ty::Fn(y, ys)) => x == y && self.unify_lists(xs, ys),
             _ => false,
         }

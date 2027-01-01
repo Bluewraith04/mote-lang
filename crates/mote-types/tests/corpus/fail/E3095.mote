@@ -1,0 +1,10 @@
+trait Shape {
+    fn area(self) -> Int
+
+    @no_dyn
+    fn same(self, other: Self) -> Bool
+}
+
+fn compare(a: dyn Shape, b: dyn Shape) -> Bool {
+    a.same(b) //~ E3095
+}

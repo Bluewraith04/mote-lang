@@ -1,0 +1,16 @@
+fn keep<F: fn() -> Int>(move f: F) {}
+
+fn lend<F: fn() -> Int>(f: F) -> Int {
+    f()
+}
+
+fn owned(view: StrSlice) {
+    let length = view.len()
+    keep(|| length)
+}
+
+fn lent(view: StrSlice) {
+    let length = lend(|| view.len())
+}
+
+fn main() {}
