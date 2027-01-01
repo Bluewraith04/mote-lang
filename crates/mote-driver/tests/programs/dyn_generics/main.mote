@@ -1,0 +1,81 @@
+trait Named {
+    fn name(self) -> String
+
+    fn greet(self, times: Int = 2) -> Int {
+        self.name().len() * times
+    }
+}
+
+trait Source {
+    type Item
+    fn first(self) -> Self.Item
+}
+
+struct Tag<T> {
+    value: T
+}
+
+extend<T> Tag<T>: Named {
+    fn name(self) -> String {
+        String.from("tag")
+    }
+}
+
+extend<T> Tag<T>: Source {
+    type Item = T
+
+    fn first(self) -> T {
+        self.value
+    }
+}
+
+class Cell {
+    var count: Int
+}
+
+extend Cell: Named {
+    fn name(self) -> String {
+        String.from("cell")
+    }
+}
+
+fn first_of(source: dyn Source<Item = Int>) -> Int {
+    source.first()
+}
+
+fn lengths(all: List<dyn Named>) -> Int {
+    var total = 0
+    for each in all {
+        total += each.greet()
+    }
+    total
+}
+
+fn at_compile_time() -> Int {
+    let held = Tag { value: 21 } as dyn Source<Item = Int>
+    let twice: fn(Int) -> Int = |n| n * 2
+    let boxed = twice as dyn fn(Int) -> Int
+    boxed(held.first())
+}
+
+const FOUND: Int = at_compile_time()
+
+fn main() {
+    let tag = Tag { value: 3 } as dyn Named
+    println(tag.greet())
+    println(tag.greet(5))
+    println(first_of(Tag { value: 7 } as dyn Source<Item = Int>))
+    let text = Tag { value: String.from("abc") } as dyn Source<Item = String>
+    println(text.first())
+    let copy = text
+    println(copy.first())
+
+    var all: List<dyn Named> = List.new()
+    all.push(Tag { value: 1 } as dyn Named)
+    all.push(Cell { count: 0 } as dyn Named)
+    println(lengths(all))
+    let more = all
+    println(lengths(more))
+    println(FOUND)
+    println("end")
+}

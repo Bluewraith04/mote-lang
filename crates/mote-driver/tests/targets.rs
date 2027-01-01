@@ -10,7 +10,7 @@ use support::{
 };
 
 /// Programs that start and end.
-const PROGRAMS: [&str; 62] = [
+const PROGRAMS: [&str; 63] = [
     "branch_values",
     "class_traits",
     "classes",
@@ -73,6 +73,7 @@ const PROGRAMS: [&str; 62] = [
     "dyn_values",
     "dyn_functions",
     "dyn_downcast",
+    "dyn_generics",
 ];
 
 /// Runs `name` on all three back ends.
@@ -324,6 +325,16 @@ fn dyn_functions_give_the_same_on_the_jit_the_executable_and_wasm() {
 fn dyn_downcasts_give_the_same_on_the_jit_the_executable_and_wasm() {
     let (jit, native, wasm) = on_all("dyn_downcast");
     let expected = "true false true false true 4 4 0 9 true 5 drop drop none end";
+    let lines: Vec<&str> = jit.stdout.lines().collect();
+    assert_eq!(lines.join(" "), expected, "{}", jit.stderr);
+    assert_eq!(jit, native);
+    assert_eq!(jit, wasm);
+}
+
+#[test]
+fn dyn_of_generic_types_gives_the_same_on_the_jit_the_executable_and_wasm() {
+    let (jit, native, wasm) = on_all("dyn_generics");
+    let expected = "6 15 7 abc abc 14 14 42 end";
     let lines: Vec<&str> = jit.stdout.lines().collect();
     assert_eq!(lines.join(" "), expected, "{}", jit.stderr);
     assert_eq!(jit, native);
