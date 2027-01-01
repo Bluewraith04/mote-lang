@@ -696,6 +696,7 @@ impl Checker<'_, '_> {
                 };
                 format!("{prefix}fn({}){ret}", params.join(", "))
             }
+            ty @ Ty::Dyn(..) => crate::generics::type_name(&self.map, ty),
             Ty::Error => "{unknown}".into(),
         }
     }

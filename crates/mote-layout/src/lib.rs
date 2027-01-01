@@ -89,6 +89,11 @@ fn primitive(ty: Ty, spec: TargetSpec) -> Layout {
             let parts = [pointer(spec), env].map(|s| Arc::new(scalar(s)));
             aggregate::structure(&parts, max_size(spec)).expect("two words fit every target")
         }
+        // A vtable address, never null, and a data address.
+        Ty::Dyn(..) => {
+            let parts = [pointer(spec), pointer(spec)].map(|s| Arc::new(scalar(s)));
+            aggregate::structure(&parts, max_size(spec)).expect("two words fit every target")
+        }
         // The addresses of what a closure captures, or the address of the
         // object that holds the captured values.
         Ty::Closure(..) => {

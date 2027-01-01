@@ -104,8 +104,9 @@ query! {
         }
         let map = def_map(cx, ());
         // The closures of a type are those of its field defaults.
-        let type_kinds = [crate::ty::DefKind::Struct, crate::ty::DefKind::Enum];
-        let mut checked = if map.def(def).is_some_and(|d| type_kinds.contains(&d.kind)) {
+        use crate::ty::DefKind::{Class, Enum, Struct};
+        let of_type = |kind| matches!(kind, Struct | Class | Enum);
+        let mut checked = if map.def(def).is_some_and(|d| of_type(d.kind)) {
             field_defaults(cx, def)
         } else {
             typecheck_body(cx, def)

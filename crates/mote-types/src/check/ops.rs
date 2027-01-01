@@ -116,9 +116,13 @@ impl Checker<'_, '_> {
                 _ => Class::Unknown,
             },
             Ty::Error | Ty::Never | Ty::Len(..) | Ty::Expr(..) | Ty::Code(..) => Class::Unknown,
-            Ty::Null | Ty::Adt(..) | Ty::Param(_) | Ty::Proj(..) | Ty::Fn(..) | Ty::Closure(..) => {
-                Class::Other
-            }
+            Ty::Null
+            | Ty::Adt(..)
+            | Ty::Param(_)
+            | Ty::Proj(..)
+            | Ty::Fn(..)
+            | Ty::Closure(..)
+            | Ty::Dyn(..) => Class::Other,
         }
     }
 

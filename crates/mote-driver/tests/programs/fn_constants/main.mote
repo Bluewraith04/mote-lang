@@ -18,6 +18,10 @@ struct Defaulted {
     run: fn(Int) -> Int = triple
 }
 
+class Handler {
+    run: fn(Int) -> Int = |x| x - 1
+}
+
 const DOUBLE: fn(Int) -> Int = double
 
 // Only this body calls `triple` and `double` here.
@@ -57,4 +61,6 @@ fn main() {
     let held = comptime { choose(false) }
     println(held(9))
     println(comptime { apply(BOTH, 2) })
+    let handler = Handler {}
+    println((handler.run)(50))
 }

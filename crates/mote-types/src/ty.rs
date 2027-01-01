@@ -255,6 +255,8 @@ pub enum Ty {
     Fn(u64, TyList),
     /// The type of one closure; [`crate::callable`] reads it.
     Closure(DefId, TyList),
+    /// A `dyn` type of one regular trait; [`crate::dyns`] reads it.
+    Dyn(DefId, TyList),
     Var(u32),
     /// The value of a constant argument, the bits of an integer, `Bool` or
     /// `Char`.
@@ -303,6 +305,7 @@ impl Ty {
             Ty::Proj(def, list) => Ty::Proj(def, list.substitute(args)),
             Ty::Fn(shape, list) => Ty::Fn(shape, list.substitute(args)),
             Ty::Closure(def, list) => Ty::Closure(def, list.substitute(args)),
+            Ty::Dyn(def, list) => Ty::Dyn(def, list.substitute(args)),
             Ty::Expr(op, list) => Ty::constant(op, list.substitute(args)),
             Ty::Code(code, list) => Ty::Code(code, list.substitute(args)),
             other => other,
@@ -326,6 +329,7 @@ impl Ty {
             | Ty::Proj(..)
             | Ty::Fn(..)
             | Ty::Closure(..)
+            | Ty::Dyn(..)
             | Ty::Var(_)
             | Ty::Len(..)
             | Ty::Expr(..)
@@ -343,6 +347,7 @@ impl Ty {
             | Ty::Proj(_, list)
             | Ty::Fn(_, list)
             | Ty::Closure(_, list)
+            | Ty::Dyn(_, list)
             | Ty::Expr(_, list)
             | Ty::Code(_, list) => Some(list),
             _ => None,
@@ -356,6 +361,7 @@ impl Ty {
             Ty::Proj(def, _) => Ty::Proj(def, list),
             Ty::Fn(shape, _) => Ty::Fn(shape, list),
             Ty::Closure(def, _) => Ty::Closure(def, list),
+            Ty::Dyn(def, _) => Ty::Dyn(def, list),
             Ty::Expr(op, _) => Ty::constant(op, list),
             Ty::Code(code, _) => Ty::Code(code, list),
             other => other,
@@ -406,6 +412,12 @@ impl StableHash for Ty {
             args.stable_hash(hasher);
             return;
         }
+        if let Ty::Dyn(def, args) = *self {
+            hasher.write_u8(18);
+            hasher.write_u32(def.index());
+            args.stable_hash(hasher);
+            return;
+        }
         if let Ty::Expr(op, args) = *self {
             hasher.write_u8(14);
             hasher.write_u8(op.op as u8);
@@ -444,6 +456,7 @@ impl StableHash for Ty {
             Ty::Code(..) => (15, 0),
             Ty::Fn(..) => (16, 0),
             Ty::Closure(..) => (17, 0),
+            Ty::Dyn(..) => (18, 0),
         };
         hasher.write_u8(tag);
         hasher.write_u32(extra);

@@ -730,6 +730,14 @@ pub fn type_name(map: &DefMap, ty: Ty) -> String {
     if let Ty::Fn(shape, types) = ty {
         return format!("fn{shape}{}", argument_names(map, types));
     }
+    if let Some(object) = crate::dyns::dyn_of(ty) {
+        let Some(data) = map.def(object.trait_) else {
+            mote_base::ice!("a `dyn` of a trait that does not exist");
+        };
+        let movable = if object.movable() { " + ?Copyable" } else { "" };
+        let args = argument_names(map, TyList::new(object.args()));
+        return format!("dyn {}{args}{movable}", map.path(data));
+    }
     if let Some(closure) = crate::callable::closure(ty) {
         let Some(around) = map.def(closure.around) else {
             mote_base::ice!("a closure of an item that does not exist");

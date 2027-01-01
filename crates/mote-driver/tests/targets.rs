@@ -300,7 +300,7 @@ fn owning_closures_give_the_same_on_the_jit_the_executable_and_wasm() {
 #[test]
 fn fn_constants_give_the_same_on_the_jit_the_executable_and_wasm() {
     let (jit, native, wasm) = on_all("fn_constants");
-    let expected = "8 30 6 101 42 6 4 14 24 18 12";
+    let expected = "8 30 6 101 42 6 4 14 24 18 12 49";
     let lines: Vec<&str> = jit.stdout.lines().collect();
     assert_eq!(lines.join(" "), expected, "{}", jit.stderr);
     assert_eq!(jit, native);

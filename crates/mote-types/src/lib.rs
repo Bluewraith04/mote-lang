@@ -18,6 +18,7 @@ mod constexpr;
 pub mod copy;
 pub mod defs;
 mod derive;
+pub mod dyns;
 pub mod entry;
 mod exhaustive;
 mod flow;
