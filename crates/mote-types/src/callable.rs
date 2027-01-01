@@ -86,6 +86,7 @@ pub fn callable(ty: Ty) -> Option<Callable> {
             Some(Callable { shape, params, ret })
         }
         Ty::Closure(_, list) => callable(*list.as_slice().first()?),
+        Ty::Dyn(..) => callable(crate::dyns::dyn_of(ty)?.signature()?),
         _ => None,
     }
 }

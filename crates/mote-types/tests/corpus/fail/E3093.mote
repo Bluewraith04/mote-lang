@@ -1,0 +1,18 @@
+trait Same {
+    fn same(self, other: Self) -> Bool
+}
+
+fn compare(value: dyn Same) {} //~ E3093
+
+trait Convert {
+    fn convert<T>(self, value: T) -> T
+}
+
+fn apply(value: dyn Convert) {} //~ E3093
+
+trait Source {
+    type Item
+    fn next(var self) -> Self.Item
+}
+
+fn drain(source: dyn Source) {} //~ E3093

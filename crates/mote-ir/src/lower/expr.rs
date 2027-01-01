@@ -122,6 +122,10 @@ impl Lowerer<'_, '_> {
                 let value = self.lower_expr(*operand)?;
                 self.cast(value, from, expr.ty, span)
             }
+            ExprKind::Dyn(_) => {
+                self.unsupported(span, "`dyn` values at run time");
+                Err(Diverged)
+            }
             ExprKind::Slice {
                 base,
                 start,

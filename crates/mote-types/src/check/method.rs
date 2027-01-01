@@ -45,7 +45,10 @@ impl Checker<'_, '_> {
         let traits = self.bounds_with(ty, name);
         match traits[..] {
             [] => {}
-            [one] => return self.member_from(one, name),
+            [one] => {
+                let found = self.member_from(one, name);
+                return self.through_dyn(ty, one, found, name, span);
+            }
             _ => return self.two_traits(&traits, name, span),
         }
         match self.out_of_scope(ty, name) {
@@ -84,6 +87,35 @@ impl Checker<'_, '_> {
             .flat_map(|d| d.methods.iter().chain(&d.assoc))
             .map(|(name, _)| name.as_str())
             .collect()
+    }
+
+    /// `found`, unless it is a method that a `dyn` value does not have.
+    fn through_dyn(
+        &mut self,
+        ty: Ty,
+        trait_: DefId,
+        found: Member,
+        name: Symbol,
+        span: Span,
+    ) -> Member {
+        if let (Ty::Dyn(..), Member::Trait(def)) = (ty, &found)
+            && crate::dyns::safety_of(self.cx, trait_)
+                .excluded
+                .contains(def)
+        {
+            self.report(
+                Code::E3095,
+                span,
+                format!(
+                    "`{name}` cannot be called on a `dyn` value",
+                    name = name.as_str()
+                ),
+                "A method marked `@no_dyn` is called where the type is known.",
+                "call it on the concrete value",
+            );
+            return Member::Error;
+        }
+        found
     }
 
     fn member_from(&self, trait_: DefId, name: Symbol) -> Member {
@@ -171,6 +203,7 @@ impl Checker<'_, '_> {
                     .collect();
                 elaborate(self.cx, &bounds)
             }
+            Ty::Dyn(..) => crate::dyns::predicates(self.cx, ty),
             _ => Vec::new(),
         };
         let mut found = Vec::new();

@@ -125,6 +125,7 @@ pub fn is_move_only(cx: &Cx<'_>, map: &DefMap, params: &[GenericParam], ty: Ty) 
         &mut |ty| match ty {
             Ty::Param(at) => params.get(at as usize).is_some_and(|p| p.maybe_copy),
             Ty::Adt(def, _) => declared_move_only(cx, def),
+            Ty::Dyn(..) => crate::dyns::dyn_of(ty).is_some_and(|d| d.movable()),
             _ => false,
         },
     )
@@ -197,8 +198,9 @@ pub fn needs_drop(cx: &Cx<'_>, map: &DefMap, ty: Ty) -> bool {
         &mut FxHashSet::default(),
         &mut |ty| {
             ty == Ty::String
-                // A function value or an owning closure holds a heap object.
-                || matches!(ty, Ty::Fn(..))
+                // A function value, a `dyn` value or an owning closure holds a
+                // heap object.
+                || matches!(ty, Ty::Fn(..) | Ty::Dyn(..))
                 || crate::callable::closure(ty).is_some_and(|c| c.owning)
                 || implements_drop(cx, map, ty)
                 || matches!(ty, Ty::Adt(def, _) if map.is_class(def))
@@ -219,7 +221,7 @@ pub fn observable_drop(cx: &Cx<'_>, map: &DefMap, ty: Ty) -> bool {
         true,
         &mut FxHashSet::default(),
         // What a function value holds is not known from its type.
-        &mut |ty| matches!(ty, Ty::Fn(..)) || implements_drop(cx, map, ty),
+        &mut |ty| matches!(ty, Ty::Fn(..) | Ty::Dyn(..)) || implements_drop(cx, map, ty),
     )
 }
 

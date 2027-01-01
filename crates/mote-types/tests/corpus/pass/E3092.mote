@@ -1,0 +1,17 @@
+trait Named {
+    fn name(self) -> Int
+}
+
+trait Measured: Named {
+    fn size(self) -> Int
+}
+
+fn total(value: dyn Measured) -> Int {
+    value.name() + value.size()
+}
+
+fn movable(value: dyn Measured + ?Copyable) -> Int {
+    value.size()
+}
+
+fn main() {}

@@ -7,6 +7,7 @@ mod closure;
 mod comptime;
 mod control;
 mod dropped;
+mod dyns;
 mod expr;
 mod generic;
 mod index;
@@ -696,7 +697,7 @@ impl Checker<'_, '_> {
                 };
                 format!("{prefix}fn({}){ret}", params.join(", "))
             }
-            ty @ Ty::Dyn(..) => crate::generics::type_name(&self.map, ty),
+            ty @ Ty::Dyn(..) => crate::generics::type_name(self.map, ty),
             Ty::Error => "{unknown}".into(),
         }
     }
@@ -734,6 +735,10 @@ impl Checker<'_, '_> {
         }
         if let Some(function) = self.closure_as_function(id, expected) {
             return function;
+        }
+        if self.widens_dyn(found, expected) {
+            let span = self.body.expr(id).span;
+            return self.push(expected, span, ExprKind::Dyn(id));
         }
         if !self.safe_as_unsafe(found, expected) && !self.table.unify(expected, found) {
             self.mismatch(id, expected, found, code, message);
@@ -819,6 +824,7 @@ impl Checker<'_, '_> {
         self.settle_obligations();
         self.write_back();
         self.check_weak();
+        self.check_dyn();
         self.check_identity();
         self.check_arena_values();
         self.check_literals();

@@ -1,0 +1,36 @@
+trait Source {
+    type Item
+    fn next(var self) -> Self.Item
+
+    @no_dyn
+    fn same(self, other: Self) -> Bool
+
+    fn new() -> Int
+}
+
+fn drain(var source: dyn Source<Item = Int>) -> Int {
+    source.next() + 1
+}
+
+struct Counter {
+    at: Int
+}
+
+extend Counter: Source {
+    type Item = Int
+
+    fn next(var self) -> Int {
+        self.at += 1
+        self.at
+    }
+
+    fn same(self, other: Counter) -> Bool {
+        self.at == other.at
+    }
+
+    fn new() -> Int {
+        0
+    }
+}
+
+fn main() {}

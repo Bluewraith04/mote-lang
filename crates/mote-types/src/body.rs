@@ -157,6 +157,8 @@ pub enum ExprKind {
     },
     /// A conversion to the type of the expression.
     Cast(ExprId),
+    /// The operand as the `dyn` type of the expression.
+    Dyn(ExprId),
     /// A view of the elements or bytes of `base`, from `start` to `end`; a
     /// bound left out is that of `base`.
     Slice {

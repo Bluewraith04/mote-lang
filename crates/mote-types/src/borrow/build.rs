@@ -1508,7 +1508,7 @@ impl Builder<'_, '_> {
                 self.expr(*base, Mode::Read);
                 Vec::new()
             }
-            ExprKind::Cast(operand) => self.expr(*operand, Mode::Value),
+            ExprKind::Cast(operand) | ExprKind::Dyn(operand) => self.expr(*operand, Mode::Value),
             ExprKind::FnValue(value) => {
                 let sources = self.expr(*value, Mode::Value);
                 if self.called_once(body.expr(*value).ty) {

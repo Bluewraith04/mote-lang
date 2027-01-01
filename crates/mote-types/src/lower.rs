@@ -9,6 +9,7 @@ use crate::callable;
 use crate::collect::name_ref;
 use crate::constexpr::fit;
 use crate::defs::{DefMap, Entity, PathError};
+use crate::dyns;
 use crate::generics::{GenericParam, default_at, generics_of, inherent_args, outer_arguments};
 use crate::lang::Lang;
 use crate::report::{error, first_token, node_span, unsupported};
@@ -85,12 +86,113 @@ impl TypeScope<'_, '_> {
             Type::ArrayType(array) => return self.array(array),
             Type::FnType(function) => return self.function_type(function),
             Type::QualPathType(path) => return self.qualified(path),
-            Type::DynType(_) => "trait objects",
+            Type::DynType(object) => return self.dyn_type(object),
             Type::OptionType(optional) => return self.optional(optional),
             Type::InferType(_) => "`_` as a type",
         };
         self.diags.push(unsupported(span, what));
         Ty::Error
+    }
+
+    /// `dyn Trait` and `dyn fn(A) -> R`, with or without `+ ?Copyable`.
+    fn dyn_type(&mut self, written: &ast::DynType) -> Ty {
+        let span = node_span(self.file, written.syntax());
+        let mut flags = 0;
+        let mut traits = Vec::new();
+        let mut functions = Vec::new();
+        for list in written.syntax().children().filter_map(ast::BoundList::cast) {
+            functions.extend(list.callables());
+            for bound in list.bounds() {
+                if first_token(bound.syntax()).is_some_and(|t| t.text() == "?") {
+                    // Reports any name but `Copyable`.
+                    self.bound(Ty::Error, &bound, &mut Vec::new());
+                    flags |= dyns::MOVABLE;
+                } else {
+                    traits.push(bound);
+                }
+            }
+        }
+        if traits.len() + functions.len() != 1 {
+            self.diags.push(error(
+                Code::E3092,
+                span,
+                "a `dyn` type names one trait",
+                "Only one trait of a `dyn` type has methods.",
+                "declare a trait with both as supertraits",
+            ));
+            return Ty::Error;
+        }
+        if let Some(function) = functions.first() {
+            let lang = if function.var_token().is_some() {
+                Lang::CallMut
+            } else if function.move_token().is_some() {
+                Lang::CallOnce
+            } else {
+                Lang::Call
+            };
+            let parts = function.ty().and_then(|ty| self.callable_parts(&ty));
+            let (Some((shape, params, ret)), Some(&trait_)) = (parts, self.map.lang.get(&lang))
+            else {
+                return Ty::Error;
+            };
+            let signature = callable::function_type(shape, &params, ret);
+            return dyns::dyn_type(trait_, flags | dyns::FUNCTION, &[signature]);
+        }
+        let Some(path) = traits.first().and_then(ast::Bound::ty) else {
+            return Ty::Error;
+        };
+        // No argument is `Self`, which a `dyn` type does not name.
+        let own = Ty::Param(u32::MAX);
+        let Some(predicate) = self.trait_ref(own, &path) else {
+            return Ty::Error;
+        };
+        self.object(flags, own, predicate, span)
+    }
+
+    /// The `dyn` type of the trait a bound names.
+    fn object(&mut self, flags: u64, own: Ty, predicate: Predicate, span: Span) -> Ty {
+        let trait_ = predicate.trait_;
+        let object = dyns::object_of(self.cx, trait_);
+        let name = self.map.def(trait_).map_or("?", |d| d.name.as_str());
+        let mut problem = object
+            .traits
+            .iter()
+            .find_map(|&t| dyns::safety_of(self.cx, t).problem.clone());
+        let mut args: Vec<Ty> = predicate.args.as_slice().iter().copied().skip(1).collect();
+        if args.contains(&own) {
+            problem.get_or_insert("an argument left out is `Self`".into());
+        }
+        // A binding of a supertrait is passed up by the elaboration.
+        let bound = elaborate(self.cx, std::slice::from_ref(&predicate));
+        for &assoc in &object.assoc {
+            let found = bound
+                .iter()
+                .flat_map(|p| &p.bindings)
+                .find(|(a, _)| *a == assoc);
+            match found {
+                Some(&(_, ty)) => args.push(ty),
+                None => {
+                    let named = self.map.def(assoc).map_or("?", |d| d.name.as_str());
+                    problem.get_or_insert(format!("the associated type `{named}` is not bound"));
+                }
+            }
+        }
+        if let Some(problem) = problem {
+            self.diags.push(error(
+                Code::E3093,
+                span,
+                format!("`{name}` cannot be a `dyn` type: {problem}"),
+                "A `dyn` type calls methods without knowing the type that has them.",
+                "bind the associated types, or mark the method `@no_dyn`",
+            ));
+            return Ty::Error;
+        }
+        if dyns::is_call(self.map, trait_) {
+            self.diags
+                .push(unsupported(span, "`dyn` of a call trait written by name"));
+            return Ty::Error;
+        }
+        dyns::dyn_type(trait_, flags, &args)
     }
 
     /// `fn(A, var B) -> R`.

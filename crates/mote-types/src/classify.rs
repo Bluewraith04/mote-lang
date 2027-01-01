@@ -204,6 +204,7 @@ impl Graph<'_, '_> {
             | ExprKind::Comptime { value: operand, .. }
             | ExprKind::Len(operand)
             | ExprKind::Cast(operand)
+            | ExprKind::Dyn(operand)
             | ExprKind::Deref(operand)
             | ExprKind::FnValue(operand) => self.expr(*operand, To::Away),
             ExprKind::Index { base, index, .. } => self.away([*base, *index]),

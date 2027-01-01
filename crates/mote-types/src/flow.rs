@@ -181,7 +181,9 @@ impl Flow<'_> {
                 self.expr(*lhs);
                 self.expr(*rhs);
             }
-            ExprKind::Cast(operand) | ExprKind::Deref(operand) => self.expr(*operand),
+            ExprKind::Cast(operand) | ExprKind::Dyn(operand) | ExprKind::Deref(operand) => {
+                self.expr(*operand)
+            }
             ExprKind::Slice {
                 base, start, end, ..
             } => {
