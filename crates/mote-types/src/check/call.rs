@@ -432,6 +432,9 @@ impl Checker<'_, '_> {
         } else {
             (receiver, ty)
         };
+        if self.asks_dyn(ty, name) {
+            return self.dyn_query(receiver, name, &written.own, args, span, expected);
+        }
         let Some(method) = self.find_method(ty, name, name_span, span) else {
             self.stray(args);
             return self.poison(span);

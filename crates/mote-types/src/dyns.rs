@@ -93,7 +93,11 @@ pub fn entry_of(cx: &Cx<'_>, def: DefId) -> Option<DefId> {
 /// The `dyn` type of the supertrait `above` of a `dyn` type, with what that
 /// implements of it.
 pub fn upcast(cx: &Cx<'_>, own: Ty, above: DefId) -> Option<Ty> {
-    let flags = dyn_of(own)?.flags;
+    let object = dyn_of(own)?;
+    let flags = object.flags;
+    if let Some(signature) = object.signature() {
+        return Some(dyn_type(above, flags, &[signature]));
+    }
     let found = predicates(cx, own)
         .into_iter()
         .find(|p| p.trait_ == above)?;
@@ -141,6 +145,13 @@ pub fn is_call(map: &DefMap, trait_: DefId) -> bool {
         map.lang_of(trait_),
         Some(Lang::Call | Lang::CallMut | Lang::CallOnce)
     )
+}
+
+/// Which of the call traits a `dyn` function type is of.
+pub fn call_trait(map: &DefMap, ty: Ty) -> Option<Lang> {
+    let object = dyn_of(ty)?;
+    object.signature()?;
+    map.lang_of(object.trait_)
 }
 
 /// `Output` of the call traits.

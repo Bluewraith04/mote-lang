@@ -14,8 +14,9 @@ mod pat;
 mod slice;
 mod start;
 
+pub(crate) use closure::held_type;
 pub(crate) use drop::drop_methods;
-pub(crate) use dyns::{is_virtual, vtable};
+pub(crate) use dyns::{discards, is_virtual, parameters, vtable};
 pub use start::{START, lower_start};
 
 use std::sync::Arc;

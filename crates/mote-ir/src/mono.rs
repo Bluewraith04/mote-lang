@@ -10,7 +10,7 @@ use mote_types::callable;
 use mote_types::comptime::{Evaluated, compile_op, comptime_values, const_value, default_value};
 use mote_types::config::build_config;
 use mote_types::copy::{is_box, is_list};
-use mote_types::dyns::entry_of;
+use mote_types::dyns::{entry_of, is_call};
 use mote_types::entry::{MainForm, leak_report, main_form, main_function};
 use mote_types::sig::{Convention, declaration_site};
 use mote_types::ty::DefKind;
@@ -19,7 +19,8 @@ use mote_types::{
     normalize_concrete, type_name,
 };
 
-use crate::lower::{instance_name, is_virtual, vtable};
+use crate::lower::{discards, held_type, instance_name, is_virtual, parameters, vtable};
+use crate::mangle::type_id;
 
 /// A function and its type arguments.
 pub type Instance = (DefId, TyList);
@@ -153,12 +154,16 @@ query! {
                 Some(((def, TyList::new(&[])), e.span))
             })
         });
-        // The compiler writes `drop_value_of`, which names `drop_value`.
-        let glue = map
-            .std_item("mem", "drop_value_of")
-            .filter(|&of| of == key.0)
-            .and_then(|_| map.std_item("mem", "drop_value"))
-            .map(|def| ((def, key.1), at));
+        // The compiler writes these, which take the address of another.
+        let glue = [
+            ("drop_value_of", "drop_value"),
+            ("destroy_of", "box_destroy"),
+            ("class_destroy_of", "class_destroy"),
+        ]
+        .into_iter()
+        .find(|&(of, _)| map.std_item("mem", of) == Some(key.0))
+        .and_then(|(_, named)| map.std_item("mem", named))
+        .map(|def| ((def, key.1), at));
         let traced = if build_config(cx).tracks_leaks() {
             tracing_callees(cx, &map, key, &body.typed, at)
         } else {
@@ -185,7 +190,7 @@ fn vtable_callees(
             continue;
         };
         let held = body.expr(inner).ty;
-        if staged(at) || matches!(held, Ty::Fn(..) | Ty::Closure(..) | Ty::Dyn(..)) {
+        if staged(at) || matches!(held, Ty::Dyn(..)) {
             continue;
         }
         if !matches!(held, Ty::Adt(def, _) if map.is_class(def))
@@ -209,6 +214,17 @@ fn vtable_callees(
 
 /// What the vtable entry of `method` calls.
 fn entry_callees(cx: &Cx<'_>, map: &DefMap, method: Instance) -> Vec<(Instance, Span)> {
+    let owner = map.def(method.0).and_then(|d| d.owner);
+    if owner.is_some_and(|t| is_call(map, t))
+        && let &[held, signature] = method.1.as_slice()
+    {
+        let Some((file, offset)) = declaration_site(cx, map, method.0) else {
+            mote_base::ice!("a method without a declaration");
+        };
+        let at = Span::new(file, offset, offset);
+        let out = function_entry_callees(cx, map, method.0, held, signature);
+        return out.into_iter().map(|f| (f, at)).collect();
+    }
     let body = instance_body(cx, method);
     let at = body.typed.expr(body.typed.root).span;
     let mut out = vec![(method, at)];
@@ -223,6 +239,48 @@ fn entry_callees(cx: &Cx<'_>, map: &DefMap, method: Instance) -> Vec<(Instance, 
         };
         if let Some(def) = map.std_item("mem", name) {
             out.push(((def, TyList::new(&[held])), at));
+        }
+    }
+    out
+}
+
+/// What the vtable entry of `method` for a function calls.
+fn function_entry_callees(
+    cx: &Cx<'_>,
+    map: &DefMap,
+    method: DefId,
+    held: Ty,
+    signature: Ty,
+) -> Vec<Instance> {
+    let closure = callable::closure(held);
+    let mutates = closure.is_some_and(|c| c.mutates);
+    let name = map.def(method).map(|d| d.name.as_str());
+    let mut std = vec![if mutates && name != Some("call") {
+        ("dyn_unshare", held)
+    } else {
+        ("dyn_value", held)
+    }];
+    if name == Some("call_once") {
+        std.push(("dyn_done", held));
+    }
+    let mut out = Vec::new();
+    if let Some(closure) = closure {
+        let def = callable::closure_def(cx, closure.around, closure.index);
+        out.push((def, TyList::new(closure.args)));
+        if mutates && closure.owning {
+            std.push(("closure_isolate", held_type(map, closure.captures)));
+        }
+    }
+    let (given, _) = parameters(signature);
+    let (read, _) = parameters(held);
+    for (&given, &(read, _)) in given.iter().zip(&read) {
+        if discards(cx, map, given, read) {
+            std.push(("dyn_discard", given.1));
+        }
+    }
+    for (name, ty) in std {
+        if let Some(def) = map.std_item("mem", name) {
+            out.push((def, TyList::new(&[ty])));
         }
     }
     out
@@ -530,8 +588,59 @@ query! {
                 stack.push(Frame::new(cx, callee));
             }
         }
+        check_type_ids(cx, &map, &found);
         Arc::new(Instances(found))
     }
+}
+
+/// Reports two types of the program that one type word stands for.
+fn check_type_ids(cx: &Cx<'_>, map: &DefMap, instances: &[Instance]) {
+    // What destroys a cell or an object, and what names a type, has its type
+    // as the only argument.
+    let naming: FxHashSet<DefId> = ["type_word", "box_destroy", "class_destroy"]
+        .iter()
+        .filter_map(|name| map.std_item("mem", name))
+        .collect();
+    let named = instances
+        .iter()
+        .filter(|(def, _)| naming.contains(def))
+        .filter_map(|(_, args)| args.as_slice().first())
+        .map(|&ty| {
+            let name = type_name(map, ty);
+            (type_id(map, ty), name)
+        });
+    let Some((first, second)) = collision(named) else {
+        return;
+    };
+    let site = main_function(map).and_then(|main| declaration_site(cx, map, main));
+    let Some((file, offset)) = site else {
+        return;
+    };
+    let diag = Diag::error(
+        Code::E7300,
+        format!("`{first}` and `{second}` have the same type id"),
+    )
+    .primary(Span::new(file, offset, offset), "in this program")
+    .rule("Each type of a program has its own id.")
+    .help("rename one of the types");
+    cx.diags(|sink| {
+        diag.emit(sink);
+    });
+}
+
+/// Two different names that come with the same word.
+fn collision(named: impl Iterator<Item = (u64, String)>) -> Option<(String, String)> {
+    let mut seen: FxHashMap<u64, String> = FxHashMap::default();
+    for (word, name) in named {
+        match seen.get(&word) {
+            Some(other) if *other != name => return Some((other.clone(), name)),
+            Some(_) => {}
+            None => {
+                seen.insert(word, name);
+            }
+        }
+    }
+    None
 }
 
 /// Gives each error in the body of an instance the calls that instantiate it,
@@ -698,4 +807,19 @@ fn only_computed_uses(map: &DefMap, body: &TypedBody) -> bool {
             if compile_op(map, def).is_some())
             || body.staged.iter().any(|&(from, to)| from <= at && at < to)
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::collision;
+
+    #[test]
+    fn a_word_that_two_names_share_is_a_collision() {
+        let named = |list: &[(u64, &str)]| {
+            let list = list.iter().map(|&(w, n)| (w, n.to_string()));
+            collision(list.collect::<Vec<_>>().into_iter())
+        };
+        assert_eq!(named(&[(1, "A"), (2, "B"), (1, "A")]), None);
+        assert_eq!(named(&[(1, "A"), (1, "B")]), Some(("A".into(), "B".into())));
+    }
 }

@@ -3,14 +3,21 @@
 
 use mote_base::{Span, StableHasher};
 use mote_db::Cx;
-use mote_types::copy::is_move_only;
-use mote_types::dyns::{dyn_of, entry_def, entry_of, object_of, safety_of, supertraits, upcast};
+use mote_types::body::ExprId;
+use mote_types::callable;
+use mote_types::copy::{is_move_only, needs_drop};
+use mote_types::dyns::{
+    call_trait, dyn_of, entry_def, entry_of, is_call, object_of, safety_of, supertraits, upcast,
+};
+use mote_types::lang::Lang;
 use mote_types::sig::{Convention, FnSig, SigKind};
+use mote_types::traits::trait_member;
 use mote_types::ty::{DefId, IntTy};
 use mote_types::typecheck::dispatch;
 use mote_types::{DefMap, Ty, TyList, def_map, instance_body, item_signature};
 
-use super::{Lowerer, Lowering, Ref, Val, concrete, declared_params, instance_name};
+use super::closure::held_type;
+use super::{Diverged, Lowerer, Lowering, Ref, Val, concrete, declared_params, instance_name};
 use crate::ir::{
     Address, Callee, CalleeRef, Global, GlobalId, GlobalKind, Op, Reloc, Signature, Type, ValueId,
 };
@@ -105,11 +112,16 @@ pub(crate) fn vtable(cx: &Cx<'_>, map: &DefMap, held: Ty, own: Ty) -> Vtable {
     let clone =
         (!class && !is_move_only(cx, map, &[], held)).then(|| std_instance(map, "dyn_clone", held));
     let implemented = mote_types::dyns::predicates(cx, own);
+    let signature = dyn_of(own).and_then(|object| object.signature());
     let methods = dyn_of(own)
         .map(|object| slots(cx, object.trait_))
         .unwrap_or_default()
         .into_iter()
         .map(|method| {
+            // A function has no method of its own: the entry calls its body.
+            if let Some(signature) = signature {
+                return (entry_def(cx, method), TyList::new(&[held, signature]));
+            }
             let owner = map.def(method).and_then(|d| d.owner);
             let of = implemented.iter().find(|p| Some(p.trait_) == owner);
             let Some(of) = of else {
@@ -296,10 +308,7 @@ impl Lowerer<'_, '_> {
         let table = vtable(self.cx, &map, held, own);
         let width = self.word_bytes();
         let layout = self.types.layout(held);
-        let mut hasher = StableHasher::new();
-        let named = super::argument_names(&map, TyList::new(&[held]));
-        hasher.write_bytes(named.as_bytes());
-        let id = hasher.finish().low64();
+        let id = crate::mangle::type_id(&map, held);
 
         let mut bytes = vec![0; width as usize];
         bytes.extend(&layout.size.to_le_bytes()[..width as usize]);
@@ -321,9 +330,14 @@ impl Lowerer<'_, '_> {
         }
         let mut offset = bytes.len() as u64;
         for &slot in &table.methods {
-            let method = entry_of(self.cx, slot.0).map_or(slot, |of| (of, slot.1));
-            let sig = method_signature(self.cx, method);
-            let sig = self.slot_signature(&sig);
+            let sig = match dyn_of(own).and_then(|object| object.signature()) {
+                Some(signature) => self.function_slot(signature),
+                None => {
+                    let method = entry_of(self.cx, slot.0).map_or(slot, |of| (of, slot.1));
+                    let sig = method_signature(self.cx, method);
+                    self.slot_signature(&sig)
+                }
+            };
             let code = self.named(slot, sig);
             put(offset, code);
             offset += width;
@@ -345,9 +359,51 @@ impl Lowerer<'_, '_> {
         GlobalId(self.b.f.globals.len() as u32 - 1)
     }
 
+    /// What a slot of a `dyn` function is called as: the data word, then the
+    /// parameters.
+    fn function_slot(&mut self, signature: Ty) -> Signature {
+        let (params, ret) = parameters(signature);
+        let params = self.effective(&params, ret);
+        let mut ir = self.code_signature(&params, ret);
+        ir.noreturn = ret == Ty::Never;
+        ir
+    }
+
+    /// The code and the data word that a call of the `dyn` function `callee`
+    /// takes; a `move fn` is given away.
+    pub(super) fn dyn_function(
+        &mut self,
+        callee: ExprId,
+        own: Ty,
+    ) -> Result<(ValueId, ValueId), Diverged> {
+        let (name, convention) = match call_trait(&self.map, own) {
+            Some(Lang::CallMut) => ("call_mut", Convention::Var),
+            Some(Lang::CallOnce) => ("call_once", Convention::Move),
+            _ => ("call", Convention::Read),
+        };
+        let method = dyn_of(own)
+            .and_then(|o| trait_member(&self.map, o.trait_, mote_base::intern(name)))
+            .map(|d| d.def);
+        let (Some(method), Some(receiver)) = (method, self.lower_argument(callee, convention)?)
+        else {
+            mote_base::ice!("a `dyn` function that cannot be called");
+        };
+        if convention == Convention::Move {
+            self.take(callee);
+        }
+        Ok(self.dyn_target(receiver, convention, own, method))
+    }
+
     /// The body of a vtable entry: finds the value in the cell of the data
     /// word and calls `method` with it.
     fn entry(&mut self, method: Instance) {
+        let owner = self.map.def(method.0).and_then(|d| d.owner);
+        if owner.is_some_and(|t| is_call(&self.map, t))
+            && let &[held, signature] = method.1.as_slice()
+        {
+            self.function_entry(method.0, held, signature);
+            return;
+        }
         let sig = method_signature(self.cx, method);
         let Some((written, held)) = sig.receiver else {
             mote_base::ice!("a vtable entry of a function without `self`");
@@ -401,6 +457,175 @@ impl Lowerer<'_, '_> {
         } else {
             self.b.emit(Op::Ret(results.to_vec()), &[], None);
         }
+    }
+}
+
+/// The parameters and result of a function type or closure.
+pub(crate) fn parameters(ty: Ty) -> (Vec<(Convention, Ty)>, Ty) {
+    let Some(found) = callable::callable(ty) else {
+        mote_base::ice!("a `dyn` function without a signature");
+    };
+    (found.parameters().collect(), found.ret)
+}
+
+/// Whether the entry drops an argument: one a `dyn` function takes over and
+/// its function only reads.
+pub(crate) fn discards(
+    cx: &Cx<'_>,
+    map: &DefMap,
+    (given, ty): (Convention, Ty),
+    read: Convention,
+) -> bool {
+    given == Convention::Move && read == Convention::Read && needs_drop(cx, map, ty)
+}
+
+impl Lowerer<'_, '_> {
+    /// The body of the vtable entry of `method` for a function: finds the
+    /// closure or function value in the cell and calls it.
+    fn function_entry(&mut self, method: DefId, held: Ty, signature: Ty) {
+        let lang = self.map.def(method).map(|d| d.name.as_str());
+        let closure = callable::closure(held);
+        let mutates = closure.is_some_and(|c| c.mutates);
+        let once = lang == Some("call_once");
+        let lent = lang == Some("call_mut");
+        self.b.f.sig = self.function_slot(signature);
+        let params = self.b.f.sig.params.clone();
+        let entry = self.b.create_block();
+        self.b.seal(entry);
+        self.b.switch_to(entry);
+        let given: Vec<ValueId> = params
+            .iter()
+            .map(|&ty| self.b.f.add_param(entry, ty))
+            .collect();
+        let data = given[0];
+        let number = Ty::Int(IntTy::USize);
+
+        // Where the closure or function value is, and the word to let go of.
+        let mut held_in = None;
+        let place = if lent && mutates {
+            self.call_runtime("mem", "dyn_unshare", &[held], vec![data])
+        } else {
+            let word = if lent {
+                let load = Op::Load {
+                    ptr: data,
+                    align: self.word_bytes(),
+                };
+                self.b.emit1(load, Type::Ptr, None)
+            } else {
+                data
+            };
+            let word = self.number_of(word);
+            if once && mutates {
+                let slot = self.new_slot(number);
+                self.store_to(slot, number, word);
+                held_in = Some(slot);
+                self.call_runtime("mem", "dyn_unshare", &[held], vec![slot])
+            } else {
+                if once {
+                    let slot = self.new_slot(number);
+                    self.store_to(slot, number, word);
+                    held_in = Some(slot);
+                }
+                self.call_runtime("mem", "dyn_value", &[held], vec![word])
+            }
+        };
+
+        let (given_as, ret) = parameters(signature);
+        let (taken_written, _) = parameters(held);
+        let taken_as = self.effective(&taken_written, ret);
+        let mut target_sig = self.code_signature(&taken_as, ret);
+        target_sig.noreturn = ret == Ty::Never;
+        let mut operands = Vec::new();
+        let callee = match closure {
+            Some(closure) => {
+                if mutates && closure.owning {
+                    let types = [held_type(&self.map, closure.captures)];
+                    if let Some(place) = place {
+                        self.call_runtime("mem", "closure_isolate", &types, vec![place]);
+                    }
+                }
+                let env = match (place, self.value_type(held)) {
+                    (Some(place), Some(_)) => {
+                        let load = Op::Load {
+                            ptr: place,
+                            align: self.word_bytes(),
+                        };
+                        self.b.emit1(load, Type::Ptr, None)
+                    }
+                    _ => self.b.emit1(Op::Null, Type::Ptr, None),
+                };
+                operands.push(env);
+                Callee::Direct(self.closure_code(closure))
+            }
+            None => {
+                let value = place.and_then(|place| self.load_from(place, held));
+                let Some(value) = value else {
+                    mote_base::ice!("a function value takes no bytes");
+                };
+                let [code, env] = [0, 1].map(|index| {
+                    let op = Op::Extract { agg: value, index };
+                    self.b.emit1(op, Type::Ptr, None)
+                });
+                operands.push(code);
+                operands.push(env);
+                Callee::Indirect(target_sig.clone())
+            }
+        };
+
+        // An argument that is taken over and only read is dropped afterwards.
+        let slot_as = self.effective(&given_as, ret);
+        let mut words = given[1..].iter().copied();
+        let mut discarded = Vec::new();
+        let pairs = given_as
+            .iter()
+            .zip(&slot_as)
+            .zip(&taken_written)
+            .zip(&taken_as);
+        for (((&(given_by, ty), &(slot, _)), &(read_by, _)), &(taken, _)) in pairs {
+            if self.param_type(slot, ty).is_none() {
+                continue;
+            }
+            let Some(mut value) = words.next() else {
+                mote_base::ice!("a slot with too few parameters");
+            };
+            match (slot == Convention::Var, taken == Convention::Var) {
+                (true, false) => {
+                    let Some(loaded) = self.load_from(value, ty) else {
+                        continue;
+                    };
+                    value = loaded;
+                }
+                (false, true) => {
+                    let at = self.new_slot(ty);
+                    self.store_to(at, ty, value);
+                    value = at;
+                }
+                _ => {}
+            }
+            operands.push(value);
+            if discards(self.cx, &self.map, (given_by, ty), read_by) {
+                discarded.push((ty, value));
+            }
+        }
+        let op = Op::Call {
+            callee,
+            args: operands,
+        };
+        let results = self.b.emit(op, &target_sig.rets, None);
+        if target_sig.noreturn {
+            self.b.emit(Op::Unreachable, &[], None);
+            return;
+        }
+        let results = results.to_vec();
+        for (ty, value) in discarded {
+            self.call_runtime("mem", "dyn_discard", &[ty], vec![value]);
+        }
+        if let Some(slot) = held_in
+            && let Some(word) = self.load_from(slot, number)
+        {
+            self.call_runtime("mem", "dyn_done", &[held], vec![word]);
+        }
+        self.b.emit(Op::Ret(results), &[], None);
     }
 }
 

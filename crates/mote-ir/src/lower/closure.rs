@@ -269,14 +269,14 @@ impl Lowerer<'_, '_> {
     }
 
     /// The signature the body of a closure or a function value has.
-    fn code_signature(&mut self, params: &[(Convention, Ty)], ret: Ty) -> Signature {
+    pub(super) fn code_signature(&mut self, params: &[(Convention, Ty)], ret: Ty) -> Signature {
         let mut signature = self.signature_of(params, ret);
         signature.params.insert(0, Type::Ptr);
         signature
     }
 
     /// The name and signature of the body of a closure.
-    fn closure_code(&mut self, closure: Closure) -> CalleeRef {
+    pub(super) fn closure_code(&mut self, closure: Closure) -> CalleeRef {
         let def = callable::closure_def(self.cx, closure.around, closure.index);
         let args = TyList::new(closure.args);
         let Some(signature) = callable::callable(closure.signature) else {
@@ -409,7 +409,14 @@ impl Lowerer<'_, '_> {
         let params = self.effective(&params, called.ret);
         let sig = self.code_signature(&params, called.ret);
         let mut operands = Vec::new();
+        let object = mote_types::dyns::call_trait(&self.map, ty);
         let target = match callable::closure(ty) {
+            None if object.is_some() => {
+                let (code, data) = self.dyn_function(callee, ty)?;
+                operands.push(code);
+                operands.push(data);
+                Callee::Indirect(sig.clone())
+            }
             Some(closure) => {
                 let env = if closure.owning {
                     self.held_environment(callee, closure)?

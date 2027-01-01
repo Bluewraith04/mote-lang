@@ -1,0 +1,88 @@
+import std.reflect.type_id
+
+trait Named {
+    fn name(self) -> String
+}
+
+struct Square {
+    side: Int
+}
+
+extend Square: Named {
+    fn name(self) -> String {
+        String.from("square")
+    }
+}
+
+class Circle {
+    var radius: Int
+}
+
+extend Circle: Named {
+    fn name(self) -> String {
+        String.from("circle")
+    }
+}
+
+@move_only
+struct Handle {
+    at: Int
+}
+
+extend Handle: Named {
+    fn name(self) -> String {
+        String.from("handle")
+    }
+}
+
+extend Handle: Drop {
+    fn drop(var self) {
+        println("drop")
+    }
+}
+
+fn side(value: dyn Named) -> Int {
+    match value.downcast<Square>() {
+        Some(square) => square.side,
+        None => 0,
+    }
+}
+
+fn holds<T>(value: dyn Named) -> Bool {
+    value.is<T>()
+}
+
+fn main() {
+    println(type_id<Int>() == type_id<Int>())
+    println(type_id<Int>() == type_id<Square>())
+
+    let square = Square { side: 4 } as dyn Named
+    println(square.is<Square>())
+    println(square.is<Circle>())
+    println(holds<Square>(square))
+    println(side(square))
+    println(side(square))
+
+    let circle = Circle { radius: 2 }
+    let shape = circle as dyn Named
+    println(side(shape))
+    match shape.downcast<Circle>() {
+        Some(same) => { same.radius = 9 }
+        None => println("lost"),
+    }
+    println(circle.radius)
+
+    // A value that is moved comes out once, and a wrong type drops it.
+    let handle = Handle { at: 5 } as dyn Named + ?Copyable
+    println(handle.is<Handle>())
+    match handle.downcast<Handle>() {
+        Some(found) => println(found.at),
+        None => println("lost"),
+    }
+    let other = Handle { at: 6 } as dyn Named + ?Copyable
+    match other.downcast<Square>() {
+        Some(_) => println("wrong"),
+        None => println("none"),
+    }
+    println("end")
+}

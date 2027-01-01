@@ -1,0 +1,24 @@
+TITLE
+    type id collision between two distinct types
+
+RULE
+    A running program tells types apart by a 64 bit hash of their names, so
+    no two types of one program may have the same hash.
+
+WHY
+    With the same hash, a "dyn" value of one type would be taken out as the
+    other.
+
+WRONG
+    Two types of one program whose names hash alike. The chance of it is about
+    one in 2^64 for each pair.
+
+RIGHT
+    Rename one of the two types, or move it to another module.
+
+FIXES
+    1. Rename one of the types that the message names.
+    2. Move one of them to another module.
+
+SEE ALSO
+    E7005

@@ -445,12 +445,14 @@ impl Checker<'_, '_> {
     /// How a value of type `ty` is called, if it is.
     pub(super) fn called_as(&mut self, ty: Ty) -> Option<CalledAs> {
         if let Some(found) = callable::callable(ty) {
-            let changes = callable::closure(ty).is_some_and(|c| c.mutates);
+            let object = crate::dyns::call_trait(self.map, ty);
+            let changes =
+                callable::closure(ty).is_some_and(|c| c.mutates) || object == Some(Lang::CallMut);
             return Some(CalledAs {
                 params: found.parameters().collect(),
                 ret: found.ret,
                 changes,
-                once: false,
+                once: object == Some(Lang::CallOnce),
             });
         }
         if !matches!(ty, Ty::Param(_) | Ty::Proj(..)) {

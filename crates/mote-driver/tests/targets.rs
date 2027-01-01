@@ -10,7 +10,7 @@ use support::{
 };
 
 /// Programs that start and end.
-const PROGRAMS: [&str; 60] = [
+const PROGRAMS: [&str; 62] = [
     "branch_values",
     "class_traits",
     "classes",
@@ -71,6 +71,8 @@ const PROGRAMS: [&str; 60] = [
     "drop_order",
     "fn_constants",
     "dyn_values",
+    "dyn_functions",
+    "dyn_downcast",
 ];
 
 /// Runs `name` on all three back ends.
@@ -302,6 +304,26 @@ fn owning_closures_give_the_same_on_the_jit_the_executable_and_wasm() {
 fn fn_constants_give_the_same_on_the_jit_the_executable_and_wasm() {
     let (jit, native, wasm) = on_all("fn_constants");
     let expected = "8 30 6 101 42 6 4 14 24 18 12 49";
+    let lines: Vec<&str> = jit.stdout.lines().collect();
+    assert_eq!(lines.join(" "), expected, "{}", jit.stderr);
+    assert_eq!(jit, native);
+    assert_eq!(jit, wasm);
+}
+
+#[test]
+fn dyn_functions_give_the_same_on_the_jit_the_executable_and_wasm() {
+    let (jit, native, wasm) = on_all("dyn_functions");
+    let expected = "8 5 104 203 1 2 3 3 4 drop 7 called 105 2 4 34 55 end";
+    let lines: Vec<&str> = jit.stdout.lines().collect();
+    assert_eq!(lines.join(" "), expected, "{}", jit.stderr);
+    assert_eq!(jit, native);
+    assert_eq!(jit, wasm);
+}
+
+#[test]
+fn dyn_downcasts_give_the_same_on_the_jit_the_executable_and_wasm() {
+    let (jit, native, wasm) = on_all("dyn_downcast");
+    let expected = "true false true false true 4 4 0 9 true 5 drop drop none end";
     let lines: Vec<&str> = jit.stdout.lines().collect();
     assert_eq!(lines.join(" "), expected, "{}", jit.stderr);
     assert_eq!(jit, native);

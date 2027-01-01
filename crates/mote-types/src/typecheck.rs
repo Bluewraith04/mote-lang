@@ -281,7 +281,8 @@ fn built_in_call(map: &DefMap, expr: &Expr, def: DefId, types: &[Ty]) -> Option<
     let lang = map.lang_of(trait_of(map, def)?)?;
     let (&of, rest) = types.split_first()?;
     if matches!(lang, Lang::Call | Lang::CallMut | Lang::CallOnce)
-        && matches!(of, Ty::Fn(..) | Ty::Closure(..))
+        && (matches!(of, Ty::Fn(..) | Ty::Closure(..))
+            || crate::dyns::call_trait(map, of).is_some())
     {
         let ExprKind::Call { receiver, args, .. } = &expr.kind else {
             return None;

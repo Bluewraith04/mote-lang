@@ -1,14 +1,17 @@
 //! Conversions to `dyn` types.
 
-use mote_base::{Code, Span};
+use mote_base::{Code, Span, Symbol};
 
 use super::Checker;
+use super::call::{Argument, params_of};
 use super::obligations::Goal;
-use crate::body::{ExprId, ExprKind};
+use crate::body::{Callee, ExprId, ExprKind};
 use crate::callable;
 use crate::copy::{is_borrow, is_move_only};
 use crate::dyns::{self, Dyn};
-use crate::ty::Ty;
+use crate::sig::item_signature;
+use crate::traits::trait_member;
+use crate::ty::{Ty, TyList};
 
 impl Checker<'_, '_> {
     /// The value `operand` as the `dyn` type `target`, whose trait it has to
@@ -39,6 +42,77 @@ impl Checker<'_, '_> {
                 .iter()
                 .zip(to.args())
                 .all(|(&a, &b)| self.table.unify(a, b))
+    }
+
+    /// Whether `ty.name` is `is` or `downcast` of a `dyn` value, which no
+    /// method of its traits hides.
+    pub(super) fn asks_dyn(&mut self, ty: Ty, name: Symbol) -> bool {
+        let ty = self.table.resolve(ty);
+        matches!(name.as_str(), "is" | "downcast")
+            && dyns::dyn_of(ty).is_some()
+            && dyns::predicates(self.cx, ty)
+                .iter()
+                .all(|p| trait_member(self.map, p.trait_, name).is_none())
+    }
+
+    /// `value.is<T>()` or `value.downcast<T>()`, a call of a function of `std`.
+    pub(super) fn dyn_query(
+        &mut self,
+        value: ExprId,
+        name: Symbol,
+        written: &[Ty],
+        args: Vec<Argument>,
+        span: Span,
+        expected: Option<Ty>,
+    ) -> ExprId {
+        let takes_none = args.is_empty();
+        self.stray(args);
+        let (&[asked], true) = (written, takes_none) else {
+            self.report(
+                Code::E2021,
+                span,
+                format!("`{}` takes one type argument and no values", name.as_str()),
+                "A built-in takes the arguments it is declared with.",
+                "write the type that is asked about",
+            );
+            return self.poison(span);
+        };
+        if is_borrow(self.cx, self.map, asked) {
+            self.report(
+                Code::E2018,
+                span,
+                "a `dyn` value never holds a borrow",
+                "Its type does not say what it borrows from.",
+                "ask about a type that borrows nothing",
+            );
+            return self.poison(span);
+        }
+        let of = match name.as_str() {
+            "is" => "dyn_is",
+            _ => "dyn_downcast",
+        };
+        let Some(function) = self.map.std_item("mem", of) else {
+            return self.poison(span);
+        };
+        let item = item_signature(self.cx, function);
+        let Some(signature) = item.as_fn() else {
+            return self.poison(span);
+        };
+        let type_args = self.instantiate(&item.generics, 0, &[], span, name);
+        let ty = self.ty_of(value);
+        if let &[first, second] = type_args.as_slice() {
+            self.table.unify(first, asked);
+            self.table.unify(second, ty);
+        }
+        self.register(function, &type_args, span);
+        let mut params = params_of(signature, false);
+        let ret = self.at_instance(&mut params, signature.ret, &type_args, expected, span);
+        let kind = ExprKind::Call {
+            callee: Callee::Function(function, TyList::new(&type_args)),
+            receiver: None,
+            args: vec![(0, value)],
+        };
+        self.push(ret, span, kind)
     }
 
     /// Reports the values a `dyn` type cannot hold: borrows, and moved values

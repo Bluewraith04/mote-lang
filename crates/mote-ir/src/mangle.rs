@@ -10,6 +10,9 @@
 
 use std::fmt;
 
+use mote_base::StableHasher;
+use mote_types::{DefMap, Ty, type_name};
+
 /// The scheme digit that follows `_M` in every symbol.
 const VERSION: char = '1';
 
@@ -61,6 +64,24 @@ pub fn function_symbol(name: &str) -> Result<String, MangleError> {
         symbol.instance(arguments)?;
     }
     Ok(finish(symbol.out, ""))
+}
+
+/// The word that stands for a type at run time: a hash of its canonical
+/// mangled name, `written` being the name of the type.
+pub fn type_word(written: &str) -> Result<u64, MangleError> {
+    let mut symbol = Symbol::default();
+    symbol.argument(written)?;
+    let mut hasher = StableHasher::new();
+    hasher.write_bytes(finish(symbol.out, "").as_bytes());
+    Ok(hasher.finish().low64())
+}
+
+/// The word of the type `ty`.
+pub(crate) fn type_id(map: &DefMap, ty: Ty) -> u64 {
+    match type_word(&type_name(map, ty)) {
+        Ok(word) => word,
+        Err(error) => mote_base::ice!("the type has no mangled name: {error:?}"),
+    }
 }
 
 /// The symbol of a static datum of a program.

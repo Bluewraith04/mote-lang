@@ -669,6 +669,86 @@ unsafe fn cell_release<T: ?Copyable>(data: USize) {
     }
 }
 
+/// Drops the reference of a `dyn` value that is called once.
+pub(pkg) fn dyn_done<T: ?Copyable>(data: USize) {
+    // SAFETY: a `dyn` value refers to a live cell of `T`.
+    unsafe {
+        cell_release<T>(data)
+    }
+}
+
+/// Drops an argument that a `dyn` function takes over and its function only
+/// reads.
+pub(pkg) fn dyn_discard<T: ?Copyable>(move value: T) {
+    drop(value)
+}
+
+/// The word that stands for the type `T`: a hash of its name.
+pub(pkg) fn type_word<T: ?Copyable>() -> UInt64 {
+    // The compiler writes this body.
+    sys.contract_violated()
+}
+
+/// Whether a value of type `T` is a reference to a class object.
+fn by_reference<T: ?Copyable>() -> Bool {
+    // The compiler writes this body.
+    sys.contract_violated()
+}
+
+/// `data` as a reference to an object of the class `T`.
+///
+/// # Safety
+/// `T` is a class and `data` refers to an object of it.
+unsafe fn class_of_word<T: ?Copyable>(data: USize) -> T {
+    // The compiler writes this body.
+    sys.contract_violated()
+}
+
+/// Whether the table at `table` is of a value of type `T`.
+///
+/// # Safety
+/// `table` is the table of a `dyn` value.
+unsafe fn table_holds<T: ?Copyable>(table: USize) -> Bool {
+    // SAFETY: the id is the fourth word of a table.
+    unsafe {
+        ((table + 3 * size<USize>()) as UnsafePointer<UInt64>).read() == type_word<T>()
+    }
+}
+
+/// Whether a `dyn` value holds a `T`.
+pub(pkg) fn dyn_is<T: ?Copyable, D: ?Copyable>(value: D) -> Bool {
+    // SAFETY: `D` is a `dyn` type, whose first word is its table.
+    unsafe {
+        table_holds<T>(first_word<D>(value))
+    }
+}
+
+/// The first word of `value`.
+///
+/// # Safety
+/// `D` begins with a word.
+unsafe fn first_word<D: ?Copyable>(value: D) -> USize {
+    // The compiler writes this body.
+    sys.contract_violated()
+}
+
+/// The `T` that a `dyn` value holds, if it holds one.
+pub(pkg) fn dyn_downcast<T: ?Copyable, D: ?Copyable>(move value: D) -> T? {
+    // SAFETY: `D` is a `dyn` type, which is two words, and its reference goes
+    // to the result or is released.
+    unsafe {
+        var words = transmute<D, DynWords>(value)
+        if !table_holds<T>(words.table) {
+            dyn_release(var words)
+            None
+        } else if by_reference<T>() {
+            Some(class_of_word<T>(words.data))
+        } else {
+            Some(dyn_take<T>(var words.data))
+        }
+    }
+}
+
 /// The words of a `dyn` value.
 pub(pkg) struct DynWords {
     /// Where its table is, whose first word destroys the data.

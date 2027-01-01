@@ -124,10 +124,6 @@ impl Lowerer<'_, '_> {
             }
             ExprKind::Dyn(inner) => {
                 let held = typed.typed.expr(*inner).ty;
-                if matches!(held, Ty::Fn(..) | Ty::Closure(..)) {
-                    self.unsupported(span, "`dyn` functions at run time");
-                    return Err(Diverged);
-                }
                 let value = self.lower_expr(*inner)?;
                 self.take(*inner);
                 Ok(match held {

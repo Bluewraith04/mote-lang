@@ -1097,12 +1097,15 @@ impl Builder<'_, '_> {
         let mut lent = Vec::new();
         let ty = self.body.expr(callee).ty;
         let closure = callable::closure(ty);
-        let mutates = closure.is_some_and(|c| c.mutates);
+        let object = crate::dyns::call_trait(self.map, ty);
+        let mutates = closure.is_some_and(|c| c.mutates) || object == Some(Lang::CallMut);
         let mode = if mutates { Mode::Var } else { Mode::Read };
         let claims = self.claims.len();
         let mut sources = self.expr(callee, mode);
         // A call of what can be called once gives it away.
-        let once = self.body.forced.contains(&callee) || self.called_once(ty);
+        let once = self.body.forced.contains(&callee)
+            || self.called_once(ty)
+            || object == Some(Lang::CallOnce);
         if once && let Some((place, within)) = self.place_of(callee) {
             self.access(place, &within, How::Move, callee);
         }

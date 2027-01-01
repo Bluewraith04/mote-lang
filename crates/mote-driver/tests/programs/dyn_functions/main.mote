@@ -1,0 +1,79 @@
+@move_only
+struct Token {
+    id: Int
+}
+
+extend Token: Drop {
+    fn drop(var self) {
+        println("drop")
+    }
+}
+
+fn double(n: Int) -> Int {
+    n * 2
+}
+
+fn apply(f: dyn fn(Int) -> Int, n: Int) -> Int {
+    f(n)
+}
+
+fn main() {
+    // A function item and closures with and without captures.
+    let base = 100
+    let items = double as dyn fn(Int) -> Int
+    let plain = (|n: Int| n + 1) as dyn fn(Int) -> Int
+    let adds = (|n: Int| n + base) as dyn fn(Int) -> Int
+    println(apply(items, 4))
+    println(apply(plain, 4))
+    println(apply(adds, 4))
+    let copied = adds
+    println(copied(1) + adds(2))
+
+    // A `var fn` changes its capture, and a copy counts on its own.
+    var count = 0
+    var tick = (|| {
+        count += 1
+        count
+    }) as dyn var fn() -> Int
+    println(tick())
+    println(tick())
+    var other = tick
+    println(other())
+    println(tick())
+    println(other())
+
+    // A `move fn` takes what it holds and is called once.
+    let token = Token { id: 7 }
+    let last = (|| {
+        let taken = token
+        taken.id
+    }) as dyn move fn() -> Int + ?Copyable
+    println(last())
+    println("called")
+
+    // Up to the function types it also is.
+    let up = adds as dyn var fn(Int) -> Int
+    var changed = up
+    println(changed(5))
+    // Parameters by `var` and `move`, and one that is only read where the
+    // type takes it over.
+    let bump = (|var n: Int| {
+        n += 1
+    }) as dyn fn(var Int)
+    var at = 1
+    bump(var at)
+    println(at)
+    let length = (|s: String| s.len()) as dyn fn(move String) -> Int
+    var text = String.from("four")
+    println(length(move text))
+    let both = (|a: Int, b: Int| a * 10 + b) as dyn fn(Int, Int) -> Int
+    println(both(3, 4))
+
+    // A `dyn` function where a bound asks for a function.
+    println(through(both, 5))
+    println("end")
+}
+
+fn through<F: fn(Int, Int) -> Int>(f: F, n: Int) -> Int {
+    f(n, n)
+}
