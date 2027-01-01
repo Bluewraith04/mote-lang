@@ -2,10 +2,12 @@ TITLE
     closure cannot coerce to fn type
 
 RULE
-    A closure that changes what it captures does not have a function type.
+    A closure that changes what it captures, or moves it out, does not have a
+    function type.
 
 WHY
-    A call through a function type does not change the value called.
+    A call through a function type does not change the value called, and it
+    may happen more than once.
 
 WRONG
         fn main() {

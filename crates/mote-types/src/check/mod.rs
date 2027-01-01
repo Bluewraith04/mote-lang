@@ -41,7 +41,7 @@ use crate::report::{error, node_span, warning};
 use crate::sig::{Convention, FnSig, item_signature};
 use crate::traits::{Predicate, elaborate, predicates_of};
 use crate::ty::{DefId, Ty, TyList};
-use crate::{borrow, callable, escape, exhaustive, flow};
+use crate::{borrow, callable, exhaustive, flow};
 
 /// The deepest type arguments a message writes out.
 const NAMED_DEPTH: u32 = 6;
@@ -173,8 +173,6 @@ pub(crate) struct Checker<'a, 'db> {
     table: InferTable,
     diags: Vec<Diag>,
     used: Vec<u32>,
-    /// The type parameters whose values are lent to the function being checked.
-    lent: Vec<u32>,
     scope: Vec<(Symbol, Entry)>,
     block_imports: Vec<BlockImport>,
     ret: Ty,
@@ -244,7 +242,6 @@ pub(crate) fn check_function(
     checker.used.clone_from(&predicates.imports);
     if let Some(signature) = signature.as_fn() {
         if let Some(function) = ast::FnItem::cast(root.clone()) {
-            checker.lent = escape::lent_by(map, signature, &checker.env);
             checker.function(&function, signature);
             if checker.table.overflowed {
                 checker.too_many_variables(&function);
@@ -372,7 +369,6 @@ impl<'a, 'db> Checker<'a, 'db> {
             table: InferTable::new(cx.limits().inference_vars),
             diags: Vec::new(),
             used: Vec::new(),
-            lent: Vec::new(),
             scope: Vec::new(),
             block_imports: Vec::new(),
             ret: Ty::Error,
@@ -833,7 +829,7 @@ impl Checker<'_, '_> {
         exhaustive::check(self.cx, self.map, &body, &mut self.diags);
         if clean && (self.instance.is_some() || !body.dependent) {
             flow::check(&body, &mut self.diags);
-            escape::check(self.cx, self.map, &self.lent, &body, &mut self.diags);
+            crate::classify::classify(self.cx, self.map, self.def, &mut body);
             let params = &self.generics.params;
             let owned = borrow::check(self.cx, self.map, self.def, params, &body, &mut self.diags);
             self.check_kept_self(&body, &owned);

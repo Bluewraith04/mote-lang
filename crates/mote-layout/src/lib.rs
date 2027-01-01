@@ -89,9 +89,11 @@ fn primitive(ty: Ty, spec: TargetSpec) -> Layout {
             let parts = [pointer(spec), env].map(|s| Arc::new(scalar(s)));
             aggregate::structure(&parts, max_size(spec)).expect("two words fit every target")
         }
-        // The addresses of what a closure captures.
+        // The addresses of what a closure captures, or the address of the
+        // object that holds the captured values.
         Ty::Closure(..) => {
-            let count = mote_types::callable::closure(ty).map_or(0, |c| c.captures.len());
+            let count = mote_types::callable::closure(ty)
+                .map_or(0, |c| if c.owning { 1 } else { c.captures.len() });
             let parts: Vec<_> = (0..count)
                 .map(|_| Arc::new(scalar(pointer(spec))))
                 .collect();

@@ -1,0 +1,60 @@
+fn double(x: Int) -> Int {
+    x * 2
+}
+
+fn triple(x: Int) -> Int {
+    x * 3
+}
+
+fn identity<T>(x: T) -> T {
+    x
+}
+
+struct Op {
+    run: fn(Int) -> Int
+}
+
+struct Defaulted {
+    run: fn(Int) -> Int = triple
+}
+
+const DOUBLE: fn(Int) -> Int = double
+
+// Only this body calls `triple` and `double` here.
+const BOTH: fn(Int) -> Int = |x| triple(double(x))
+
+const SAME: fn(Int) -> Int = identity
+
+const CHOSEN: fn(Int) -> Int = choose(true)
+
+const COMPUTED: Int = DOUBLE(21)
+
+static TABLE: [Op; 2] = [Op { run: double }, Op { run: |x| x + 1 }]
+
+fn choose(up: Bool) -> fn(Int) -> Int {
+    if up {
+        |x| x + 100
+    } else {
+        double
+    }
+}
+
+fn apply(f: fn(Int) -> Int, x: Int) -> Int {
+    f(x)
+}
+
+fn main() {
+    println(DOUBLE(4))
+    println(BOTH(5))
+    println(SAME(6))
+    println(CHOSEN(1))
+    println(COMPUTED)
+    println((TABLE[0].run)(3))
+    println((TABLE[1].run)(3))
+    println(apply(DOUBLE, 7))
+    let made = Defaulted {}
+    println((made.run)(8))
+    let held = comptime { choose(false) }
+    println(held(9))
+    println(comptime { apply(BOTH, 2) })
+}

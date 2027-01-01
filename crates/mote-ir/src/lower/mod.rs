@@ -429,8 +429,14 @@ impl Lowerer<'_, '_> {
     }
 
     /// Lowers the body as a function of `declared`. The body of a closure has
-    /// `captures`, and takes the address of its value before its parameters.
-    fn run(&mut self, declared: &[(Convention, Ty)], ret: Ty, captures: Option<&[LocalId]>) {
+    /// `captures` and whether it owns them, and takes the address of its
+    /// environment before its parameters.
+    fn run(
+        &mut self,
+        declared: &[(Convention, Ty)],
+        ret: Ty,
+        captures: Option<(&[LocalId], bool)>,
+    ) {
         let declared = &self.effective(declared, ret)[..];
         let typed = self.typed();
         let mut ir_sig = self.signature_of(declared, ret);
@@ -483,8 +489,8 @@ impl Lowerer<'_, '_> {
                 self.write_local(local, Some(value));
             }
         }
-        if let Some((env, captures)) = env.zip(captures) {
-            self.bind_captures(env, captures);
+        if let Some((env, (captures, owning))) = env.zip(captures) {
+            self.bind_captures(env, captures, owning);
         }
         // The callee owns a `move` argument.
         for (position, &local) in typed.typed.params.iter().enumerate() {

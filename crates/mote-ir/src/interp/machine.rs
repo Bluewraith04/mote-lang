@@ -20,6 +20,7 @@ use crate::ir::{
     AggId, BinOp, BlockId, CastOp, Edge, FieldKind, FloatPred, Function, IntPred, Op, OvfOp, Tag,
     Type, UnOp, ValueId,
 };
+use crate::mono::Instance;
 
 /// The frames a report of an error lists.
 const BACKTRACE: usize = 20;
@@ -81,6 +82,12 @@ pub struct Memory {
     limit: u64,
     over: bool,
     strings: FxHashMap<Arc<str>, Ptr>,
+    /// The functions that have an address, which is one more than the place.
+    code: Vec<String>,
+    /// Those that values gave an address, for the loader to learn.
+    pub(crate) given: Vec<(String, Instance)>,
+    /// The instance of each function by its name.
+    pub(crate) instances: FxHashMap<String, Instance>,
 }
 
 impl Memory {
@@ -91,7 +98,18 @@ impl Memory {
             limit,
             over: false,
             strings: FxHashMap::default(),
+            code: Vec::new(),
+            given: Vec::new(),
+            instances: FxHashMap::default(),
         }
+    }
+
+    fn address_of(&mut self, name: &str) -> u64 {
+        let at = self.code.iter().position(|n| n == name).unwrap_or_else(|| {
+            self.code.push(name.to_string());
+            self.code.len() - 1
+        });
+        at as u64 + 1
     }
 
     fn charge(&mut self, size: u64) -> Option<()> {
@@ -187,6 +205,17 @@ impl Memory {
 }
 
 impl Heap for Memory {
+    fn function(&mut self, name: String, instance: Instance) -> Option<u64> {
+        let address = self.address_of(&name);
+        self.given.push((name, instance));
+        Some(address)
+    }
+
+    fn read_function(&self, address: u64) -> Option<Instance> {
+        let at = usize::try_from(address.checked_sub(1)?).ok()?;
+        self.instances.get(self.code.get(at)?).copied()
+    }
+
     fn string(&mut self, text: &Arc<str>) -> Option<Ptr> {
         if let Some(&known) = self.strings.get(text) {
             return Some(known);
@@ -312,8 +341,6 @@ struct Machine<'a, 'cx> {
     functions: FxHashMap<String, Arc<Function>>,
     /// What was written to standard error, which a fault takes as its text.
     said: String,
-    /// The functions whose address was taken.
-    code: Vec<String>,
     /// The allocation of each global, by its symbol.
     globals: FxHashMap<String, Ptr>,
     steps: u64,
@@ -336,7 +363,6 @@ pub fn run(
         memory: Memory::new(limits.comptime_memory),
         frames: Vec::new(),
         functions: FxHashMap::default(),
-        code: Vec::new(),
         said: String::new(),
         globals: FxHashMap::default(),
         steps: 0,
@@ -411,7 +437,7 @@ impl Machine<'_, '_> {
                                 V::Int(at) => (at as usize).checked_sub(1),
                                 _ => None,
                             };
-                            let Some(name) = at.and_then(|at| self.code.get(at)) else {
+                            let Some(name) = at.and_then(|at| self.memory.code.get(at)) else {
                                 return Err(Stop::Invalid("a call of no function"));
                             };
                             name.clone()
@@ -621,16 +647,7 @@ impl Machine<'_, '_> {
             Op::Iconst(v) => Some(V::Int(*v & mask(width(result_ty.unwrap_or(Type::I64))))),
             Op::Fconst(bits) => Some(V::Int(u128::from(*bits))),
             Op::Null => Some(V::Int(0)),
-            Op::FuncAddr(target) => {
-                let at = match self.code.iter().position(|n| *n == target.name) {
-                    Some(at) => at,
-                    None => {
-                        self.code.push(target.name.clone());
-                        self.code.len() - 1
-                    }
-                };
-                Some(V::Int(at as u128 + 1))
-            }
+            Op::FuncAddr(target) => Some(V::Int(self.memory.address_of(&target.name).into())),
             Op::GlobalAddr(id) => {
                 let global = &function.globals[id.index()];
                 let ptr = match self.globals.get(&global.symbol) {

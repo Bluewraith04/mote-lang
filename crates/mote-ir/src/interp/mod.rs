@@ -134,7 +134,12 @@ impl Loader for Functions<'_, '_> {
             target: self.target,
         };
         let blob = codec.encode(value, ty, memory)?;
-        Some(if matches!(ty, Ty::Adt(..) | Ty::StrSlice) {
+        for (name, instance) in memory.given.drain(..) {
+            if !self.refs.iter().any(|(known, _)| *known == name) {
+                self.refs.push((name, Ref::Function(instance)));
+            }
+        }
+        Some(if matches!(ty, Ty::Adt(..) | Ty::StrSlice | Ty::Fn(..)) {
             V::Agg(std::rc::Rc::new(blob))
         } else if let Some(&ptr) = blob.ptrs.get(&0) {
             V::Ptr(ptr)
@@ -168,7 +173,7 @@ pub fn engine(cx: &Cx<'_>, request: &Request) -> Outcome {
     drop(timer);
     let _timer = mote_base::trace::span("comptime", "interpret");
     let ran = machine::run(cx, &mut loader, Arc::new(function), at);
-    let (value, memory) = match ran {
+    let (value, mut memory) = match ran {
         Ok(done) => done,
         Err(diag) => {
             let mut all = loader.failed;
@@ -176,12 +181,20 @@ pub fn engine(cx: &Cx<'_>, request: &Request) -> Outcome {
             return Err(all);
         }
     };
+    for (name, to) in loader.refs {
+        if let Ref::Function(instance) = to {
+            memory.instances.insert(name, instance);
+        }
+    }
     decode(cx, target, value, root.ty, &memory).ok_or_else(|| {
         one(
             Diag::error(Code::E6030, "this value cannot exist at run time")
                 .primary(at, "evaluated here")
                 .rule("A value leaves compile time only when the program can hold it.")
-                .help("compute a value made of numbers, strings, structs, enums and arrays"),
+                .help(
+                    "compute a value made of numbers, strings, structs, enums, arrays \
+             and functions that capture nothing",
+                ),
         )
     })
 }

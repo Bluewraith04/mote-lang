@@ -102,8 +102,14 @@ query! {
         if let Some(around) = crate::callable::enclosing(cx, def) {
             return Arc::new(closure_view(def, &instance_body(cx, (around, args))));
         }
-        let mut checked = typecheck_body(cx, def);
         let map = def_map(cx, ());
+        // The closures of a type are those of its field defaults.
+        let type_kinds = [crate::ty::DefKind::Struct, crate::ty::DefKind::Enum];
+        let mut checked = if map.def(def).is_some_and(|d| type_kinds.contains(&d.kind)) {
+            field_defaults(cx, def)
+        } else {
+            typecheck_body(cx, def)
+        };
         if checked.typed.dependent && !args.is_empty() {
             checked = Arc::new(check_dependent(cx, &map, def, args, &checked));
         }

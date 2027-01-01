@@ -1,0 +1,7 @@
+fn keep<F: fn() -> Int>(move f: F) {}
+
+fn captured(view: StrSlice) {
+    keep(|| view.len()) //~ E4006
+}
+
+fn main() {}

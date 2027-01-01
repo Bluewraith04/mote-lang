@@ -133,7 +133,14 @@ impl Checker<'_, '_> {
         if let ast::Expr::OptChainExpr(opt) = &callee {
             return self.opt_method(opt, args, span, expected);
         }
-        match self.resolve_value(&callee) {
+        // A constant is called as the value it is.
+        let resolved = match self.resolve_value(&callee) {
+            Resolved::Entity(Entity::Def(def), ..) if self.kind_of(def) == Some(DefKind::Const) => {
+                Resolved::Value
+            }
+            found => found,
+        };
+        match resolved {
             Resolved::Entity(entity, at, name, written) => {
                 let target = Target {
                     name,

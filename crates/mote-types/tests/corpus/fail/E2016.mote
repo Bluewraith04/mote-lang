@@ -6,3 +6,10 @@ struct File {
 fn main() {
     let files: [File; 2] = [File { id: 1 }; 2] //~ E2016
 }
+
+fn keep<F: fn() -> Int>(move f: F) {}
+
+fn holds() {
+    let file = File { id: 1 }
+    keep(|| file.id) //~ E2016
+}

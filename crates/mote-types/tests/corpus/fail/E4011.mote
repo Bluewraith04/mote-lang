@@ -41,4 +41,8 @@ fn captured() {
     take()
 }
 
+fn call_read<F: move fn() -> Int>(f: F) -> Int {
+    f() //~ E4011
+}
+
 fn main() {}

@@ -598,6 +598,137 @@ pub(pkg) fn box_isolate<T: ?Copyable>(var b: Box<T>) -> UnsafeMutablePointer<T> 
     }
 }
 
+// The environment of a closure that owns what it captures is an object whose
+// payload is the function that destroys it, then the captured values.
+
+/// Where the function that destroys an environment is.
+const ENV_GLUE: USize = 16
+
+/// The alignment of the object of an environment that holds an `E`.
+fn env_align<E: ?Copyable>() -> USize {
+    let align = alignment<E>()
+    if align > MIN_ALIGN {
+        align
+    } else {
+        MIN_ALIGN
+    }
+}
+
+/// The bytes of such an object before the `E`.
+fn env_start<E: ?Copyable>() -> USize {
+    let align = alignment<E>()
+    let before = ENV_GLUE + size<USize>()
+    (before + align - 1) / align * align
+}
+
+/// A new environment with room for an `E` and one reference.
+unsafe fn env_object<E: ?Copyable>() -> USize {
+    // SAFETY: the block has room for the header and the function.
+    unsafe {
+        let block = obtain(env_start<E>() + size<E>(), env_align<E>())
+        if block == 0 {
+            out_of_memory()
+        }
+        object.init(block)
+        ((block + ENV_GLUE) as UnsafeMutablePointer<USize>).initialize(closure_destroy_of<E>())
+        block
+    }
+}
+
+/// Where the values of an environment are.
+unsafe fn env_held<E: ?Copyable>(env: USize) -> UnsafeMutablePointer<E> {
+    // SAFETY: the values are inside the object.
+    unsafe {
+        typed<E>((env + env_start<E>()) as UnsafeRawPointer)
+    }
+}
+
+/// A new environment that holds `held`.
+pub(pkg) fn closure_new<E: ?Copyable>(move held: E) -> USize {
+    // SAFETY: the new object has room for the values.
+    unsafe {
+        let env = env_object<E>()
+        env_held<E>(env).initialize(held)
+        env
+    }
+}
+
+/// Drops what the environment holds and gives it back.
+pub(pkg) fn closure_destroy<E: ?Copyable>(env: USize) {
+    // SAFETY: the last reference is gone, so the values are owned here.
+    unsafe {
+        drop(load<E>((env + env_start<E>()) as UnsafeRawPointer))
+        closure_free<E>(env)
+    }
+}
+
+/// Gives back an environment, dropping nothing.
+pub(pkg) fn closure_free<E: ?Copyable>(env: USize) {
+    // SAFETY: the object was made for an `E`.
+    unsafe {
+        hand_back(env, env_start<E>() + size<E>(), env_align<E>())
+    }
+}
+
+/// The address of `closure_destroy` for an `E`.
+fn closure_destroy_of<E: ?Copyable>() -> USize {
+    // The compiler writes this body.
+    sys.contract_violated()
+}
+
+/// The address of `closure_free` for an `E`.
+fn closure_free_of<E: ?Copyable>() -> USize {
+    // The compiler writes this body.
+    sys.contract_violated()
+}
+
+/// Says that the values of the environment have been moved out of it.
+pub(pkg) fn closure_emptied<E: ?Copyable>(env: USize) {
+    // SAFETY: the environment is live and this is its only reference.
+    unsafe {
+        ((env + ENV_GLUE) as UnsafeMutablePointer<USize>).initialize(closure_free_of<E>())
+    }
+}
+
+/// Adds a reference to an environment; 0 is no environment.
+pub(pkg) fn closure_retain(var env: USize) {
+    if env != 0 {
+        // SAFETY: a function value refers to a live environment.
+        unsafe {
+            object.retain(env)
+        }
+    }
+}
+
+/// Drops a reference to an environment, and its values with the last one.
+pub(pkg) fn closure_release(var env: USize) {
+    if env == 0 {
+        return
+    }
+    // SAFETY: a function value refers to a live environment, whose payload
+    // begins with the function that destroys it.
+    unsafe {
+        if object.release(env) {
+            let glue = ((env + ENV_GLUE) as UnsafePointer<USize>).read()
+            object.dispose(env, glue, true)
+        }
+    }
+}
+
+/// Makes `env` the only reference to its values, which are to be changed.
+pub(pkg) fn closure_isolate<E: ?Copyable>(var env: USize) {
+    // SAFETY: the objects are live, and the new one is written before it is
+    // used.
+    unsafe {
+        if !object.unique(env) {
+            let copy = env_object<E>()
+            env_held<E>(copy).initialize(duplicate<E>(env_held<E>(env)))
+            closure_release(var env)
+            env = copy
+        }
+    }
+}
+
 extend<T: ?Copyable> Box<T> {
     /// A box that holds `value`.
     pub fn new(move value: T) -> Box<T> {

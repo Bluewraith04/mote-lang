@@ -28,6 +28,8 @@ pub struct Ownership {
     pub released: FxHashMap<ExprId, Vec<(usize, LocalId)>>,
     /// The locals that name a value owned elsewhere.
     pub borrowed: FxHashSet<LocalId>,
+    /// The closures that move out of what they hold, by their index.
+    pub once: FxHashSet<u32>,
 }
 
 /// A part of a local.
@@ -184,7 +186,7 @@ fn run(
 ) -> Ownership {
     let built = build::build(cx, map, def, params, body, assumed, diags);
     for graph in &built.graphs {
-        flow::check(body, graph, &built.loans, built.sources.as_deref(), diags);
+        flow::check(body, graph, &built, diags);
     }
     built.ownership
 }
@@ -209,6 +211,7 @@ query! {
         let generics = generics_of(cx, def);
         let mut diags = Vec::new();
         run(cx, &map, def, &generics.params, &checked.typed, Some(at), &mut diags);
-        diags.iter().any(|d| d.code() == Code::E4005)
+        let kept = [Code::E4005, Code::E4006];
+        diags.iter().any(|d| kept.contains(&d.code()))
     }
 }

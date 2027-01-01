@@ -29,6 +29,8 @@ pub(super) struct CalledAs {
     pub ret: Ty,
     /// A call may change what the value captured.
     pub changes: bool,
+    /// A bound says no more than that it is called once.
+    pub once: bool,
 }
 
 impl Checker<'_, '_> {
@@ -40,6 +42,7 @@ impl Checker<'_, '_> {
             params: Vec::new(),
             captures: Vec::new(),
             root: 0,
+            bound: false,
         });
         index
     }
@@ -372,16 +375,6 @@ impl Checker<'_, '_> {
             );
             return self.poison(span);
         }
-        if crate::copy::is_move_only(self.cx, self.map, &self.generics.params, ty) {
-            self.report(
-                Code::E2016,
-                name_span,
-                format!("`{name}` cannot be bound to a value that is moved"),
-                "A bound method value holds a copy of its receiver.",
-                "write a closure that calls the method",
-            );
-            return self.poison(span);
-        }
         let generics = &item.generics;
         let type_args = self.instantiate(generics, generics.inherited, &[], name_span, name);
         if let Some(self_ty) = generics.self_ty {
@@ -407,6 +400,9 @@ impl Checker<'_, '_> {
             0
         };
         let value = self.forwarding(callee, Some((held, ty)), &params, ret, unsafety, span);
+        if let Some(closure) = self.body.closures.last_mut() {
+            closure.bound = true;
+        }
         let stmts = vec![Stmt::Let {
             pat,
             init: Some(base),
@@ -438,16 +434,6 @@ impl Checker<'_, '_> {
             );
             return Some(self.poison(span));
         }
-        if !closure.captures.is_empty() {
-            self.report(
-                Code::E8775,
-                span,
-                "this compiler does not support escaping closures",
-                "A closure that captures is not a `fn` value.",
-                "take `F: fn(..)` as a type parameter, or capture nothing",
-            );
-            return Some(self.poison(span));
-        }
         let signature = as_unsafe(closure.signature, wanted);
         if !self.table.unify(expected, signature) {
             self.mismatch(id, expected, signature, Code::E2001, "mismatched types");
@@ -464,6 +450,7 @@ impl Checker<'_, '_> {
                 params: found.parameters().collect(),
                 ret: found.ret,
                 changes,
+                once: false,
             });
         }
         if !matches!(ty, Ty::Param(_) | Ty::Proj(..)) {
@@ -492,6 +479,7 @@ impl Checker<'_, '_> {
             params,
             ret,
             changes: has(Lang::CallMut) && !has(Lang::Call),
+            once: !has(Lang::Call) && !has(Lang::CallMut),
         })
     }
 
@@ -541,6 +529,9 @@ impl Checker<'_, '_> {
         }
         if called.changes {
             self.require_callable_place(callee);
+        }
+        if called.once {
+            self.body.forced.push(callee);
         }
         let params: Vec<Param> = called
             .params

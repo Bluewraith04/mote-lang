@@ -59,7 +59,7 @@ fn twice<F: var fn()>(var f: F) {
     f()
 }
 
-fn once<F: move fn() -> Int>(f: F) -> Int {
+fn once<F: move fn() -> Int>(move f: F) -> Int {
     f()
 }
 

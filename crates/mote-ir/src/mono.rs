@@ -7,7 +7,7 @@ use mote_base::{FxHashMap, FxHashSet};
 use mote_db::{Cx, query};
 use mote_types::body::{Callee, ExprKind, Literal, TypedBody};
 use mote_types::callable;
-use mote_types::comptime::compile_op;
+use mote_types::comptime::{Evaluated, compile_op, comptime_values, const_value, default_value};
 use mote_types::config::build_config;
 use mote_types::copy::{is_box, is_list};
 use mote_types::entry::{MainForm, leak_report, main_form, main_function};
@@ -64,13 +64,17 @@ impl StableHash for Instances {
 query! {
     /// The instances one instance calls, each once.
     pub struct InstanceCallees as fn instance_callees(cx, key: (DefId, TyList)) -> Arc<Callees> {
+        let map = def_map(cx, ());
         // The body a closure is written in names what the closure calls.
-        if callable::enclosing(cx, key.0).is_some() {
+        // A constant or a type has no code, so its closures name their own.
+        let in_code = |around| {
+            map.def(around).is_some_and(|d| d.kind == DefKind::Function)
+        };
+        if callable::enclosing(cx, key.0).is_some_and(in_code) {
             return Arc::new(Callees(Vec::new()));
         }
         let body = instance_body(cx, key);
         let mut seen = FxHashSet::default();
-        let map = def_map(cx, ());
         // A named constant is computed while compiling.
         let constant = |def| map.def(def).is_some_and(|d| d.kind == DefKind::Const);
         let staged = |at: usize| {
@@ -153,9 +157,74 @@ query! {
         } else {
             Vec::new()
         };
-        let calls = calls.chain(drops).chain(faults).chain(glue).chain(traced);
+        let held = constant_functions(cx, &map, key, &body.typed, &staged);
+        let calls = calls.chain(drops).chain(faults).chain(glue).chain(traced).chain(held);
         Arc::new(Callees(calls.filter(|&(callee, _)| seen.insert(callee)).collect()))
     }
+}
+
+/// The functions that are part of the constant values a body uses.
+fn constant_functions(
+    cx: &Cx<'_>,
+    map: &DefMap,
+    key: Instance,
+    body: &TypedBody,
+    staged: &dyn Fn(usize) -> bool,
+) -> Vec<(Instance, Span)> {
+    let mut out = Vec::new();
+    let mut add = |value: &Evaluated, span: Span| {
+        let mut functions = Vec::new();
+        if let Ok(value) = &value.0 {
+            value.functions(&mut functions);
+        }
+        out.extend(functions.into_iter().map(|f| (f, span)));
+    };
+    let mut computed = false;
+    for (at, expr) in body.exprs.iter().enumerate() {
+        if staged(at) {
+            computed = true;
+            continue;
+        }
+        match expr.kind {
+            ExprKind::Call {
+                callee: Callee::Function(def, args),
+                ..
+            } if map.def(def).is_some_and(|d| d.kind == DefKind::Const) => {
+                add(&const_value(cx, (def, args)), expr.span);
+            }
+            ExprKind::Construct {
+                adt,
+                variant,
+                ref fields,
+                base: None,
+            } => {
+                let Ty::Adt(_, args) = expr.ty else {
+                    continue;
+                };
+                let Some(sig) = adt_instance(cx, (adt, args)) else {
+                    continue;
+                };
+                let count = sig.variants[variant as usize].fields.len() as u32;
+                for index in 0..count {
+                    if !fields.iter().any(|&(given, _)| given == index) {
+                        add(&default_value(cx, (adt, (args, index))), expr.span);
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+    if computed {
+        let at = body.expr(body.root).span;
+        for (_, outcome) in &comptime_values(cx, key).0 {
+            let mut functions = Vec::new();
+            if let Ok(value) = outcome {
+                value.functions(&mut functions);
+            }
+            out.extend(functions.into_iter().map(|f| (f, at)));
+        }
+    }
+    out
 }
 
 /// What the code the compiler writes to register and trace objects calls.

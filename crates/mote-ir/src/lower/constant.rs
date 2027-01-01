@@ -119,6 +119,7 @@ impl Lowerer<'_, '_> {
                 self.aggregate(0, &[number], ty, false, span)?
             }
             ConstValue::Type(_) => return self.holds_types(span),
+            ConstValue::Function(def, args) => Some(self.function_constant(*def, *args, ty)),
             ConstValue::Struct(fields) => match self.types.array(ty) {
                 Some((element, _)) => self.array_value(ty, element, fields, span)?,
                 None => self.aggregate(0, fields, ty, false, span)?,

@@ -1,0 +1,175 @@
+class Noisy {
+    name: String
+}
+
+extend Noisy: Drop {
+    fn drop(var self) {
+        println(self.name)
+    }
+}
+
+struct Table {
+    op: fn(Int) -> Int
+}
+
+struct Holder<F> {
+    call: F
+}
+
+struct Point {
+    x: Int
+    y: Int
+}
+
+extend Point {
+    fn sum(self) -> Int {
+        self.x + self.y
+    }
+}
+
+fn adder(by: Int) -> fn(Int) -> Int {
+    |x| x + by
+}
+
+fn keep<F: fn(Int) -> Int>(move f: F) -> F {
+    f
+}
+
+fn hold<F: var fn() -> Int>(move f: F) -> Holder<F> {
+    Holder { call: f }
+}
+
+fn twice<F: var fn() -> Int>(var f: F) -> Int {
+    f()
+    f()
+}
+
+fn once<F: move fn() -> Int>(move f: F) -> Int {
+    f()
+}
+
+fn counter(start: Int) -> Holder<fn() -> Int> {
+    Holder { call: || start }
+}
+
+fn greet(name: String) -> fn() -> Int {
+    || {
+        println(name)
+        name.len()
+    }
+}
+
+@move_only
+struct Token {
+    name: String
+}
+
+extend Token: Drop {
+    fn drop(var self) {
+        println("drop")
+        println(self.name)
+    }
+}
+
+fn give<F: move fn() -> Token>(move f: F) -> Token {
+    f()
+}
+
+fn given_away() {
+    let token = Token { name: "given" }
+    let back = give(|| token)
+    println(back.name)
+}
+
+fn never_called() {
+    let token = Token { name: "unused" }
+    let later = keep_once(|| token)
+    println("kept")
+}
+
+fn keep_once<F: move fn() -> Token>(move f: F) -> F {
+    f
+}
+
+fn counting() {
+    let token = Token { name: "counted" }
+    var count = 0
+    var next = || {
+        count += token.name.len()
+        count
+    }
+    println(next())
+    println(next())
+}
+
+fn dropped() {
+    let noisy = Noisy { name: "dropped" }
+    let held: fn() = || println(noisy.name)
+    held()
+    println("before the end")
+}
+
+fn snapshot() {
+    var base = 10
+    let later: fn() -> Int = || base
+    base = 20
+    println(later())
+    println(base)
+}
+
+fn main() {
+    let five = adder(5)
+    let seven = adder(7)
+    println(five(1))
+    println(seven(1))
+    let copy = five
+    println(copy(2))
+
+    let table = Table { op: adder(100) }
+    println((table.op)(1))
+
+    let kept = keep(|x| x * 3)
+    println(kept(4))
+
+    var count = 0
+    var holder = hold(|| {
+        count += 1
+        count
+    })
+    println((holder.call)())
+    println((holder.call)())
+    var other = holder
+    println((other.call)())
+    println((holder.call)())
+
+    var total = 0
+    println(twice(|| {
+        total += 5
+        total
+    }))
+
+    println(once(|| 41))
+    println((counter(9).call)())
+
+    let hello = greet("hello")
+    println(hello())
+
+    snapshot()
+    dropped()
+
+    let point = Point { x: 3, y: 4 }
+    let sum: fn() -> Int = point.sum
+    println(sum())
+
+    let inner = adder(1)
+    let outer: fn(Int) -> Int = |x| inner(inner(x))
+    println(outer(0))
+
+    var chain = adder(0)
+    chain = adder(2)
+    println(chain(1))
+
+    given_away()
+    never_called()
+    counting()
+}

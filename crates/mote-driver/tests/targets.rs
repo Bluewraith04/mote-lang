@@ -10,7 +10,7 @@ use support::{
 };
 
 /// Programs that start and end.
-const PROGRAMS: [&str; 57] = [
+const PROGRAMS: [&str; 59] = [
     "branch_values",
     "class_traits",
     "classes",
@@ -67,7 +67,9 @@ const PROGRAMS: [&str; 57] = [
     "local_items",
     "closures",
     "closure_methods",
+    "closure_owning",
     "drop_order",
+    "fn_constants",
 ];
 
 /// Runs `name` on all three back ends.
@@ -277,6 +279,28 @@ fn drops_run_in_the_same_order_on_the_jit_the_executable_and_wasm() {
 fn closures_give_the_same_on_the_jit_the_executable_and_wasm() {
     let (jit, native, wasm) = on_all("closures");
     let expected = "101 42 7 3001 2 10 12 102 103 200 8 25 12 5 5 9 3 7 70 14 102 12";
+    let lines: Vec<&str> = jit.stdout.lines().collect();
+    assert_eq!(lines.join(" "), expected, "{}", jit.stderr);
+    assert_eq!(jit, native);
+    assert_eq!(jit, wasm);
+}
+
+#[test]
+fn owning_closures_give_the_same_on_the_jit_the_executable_and_wasm() {
+    let (jit, native, wasm) = on_all("closure_owning");
+    let expected = "6 8 7 101 12 1 2 3 3 10 41 9 hello 5 10 20 dropped \
+                    before the end dropped 7 2 3 given drop given kept drop unused \
+                    7 14 drop counted";
+    let lines: Vec<&str> = jit.stdout.lines().collect();
+    assert_eq!(lines.join(" "), expected, "{}", jit.stderr);
+    assert_eq!(jit, native);
+    assert_eq!(jit, wasm);
+}
+
+#[test]
+fn fn_constants_give_the_same_on_the_jit_the_executable_and_wasm() {
+    let (jit, native, wasm) = on_all("fn_constants");
+    let expected = "8 30 6 101 42 6 4 14 24 18 12";
     let lines: Vec<&str> = jit.stdout.lines().collect();
     assert_eq!(lines.join(" "), expected, "{}", jit.stderr);
     assert_eq!(jit, native);

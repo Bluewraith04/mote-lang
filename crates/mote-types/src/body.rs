@@ -267,7 +267,7 @@ pub enum ExprKind {
         args: Vec<ExprId>,
         spread: bool,
     },
-    /// A closure that captures nothing, as a function value.
+    /// A closure as a function value.
     FnValue(ExprId),
 }
 
@@ -289,6 +289,8 @@ pub struct ClosureBody {
     /// The locals of the surrounding body that it names, in order.
     pub captures: Vec<LocalId>,
     pub root: ExprId,
+    /// A bound method value, which holds its receiver.
+    pub bound: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]

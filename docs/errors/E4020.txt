@@ -1,0 +1,38 @@
+TITLE
+    owning closure changes a captured variable
+
+RULE
+    A closure that owns what it captures changes a variable only when the
+    function around it does not use the variable afterwards.
+
+WHY
+    The closure changes its own copy, which nothing else sees.
+
+WRONG
+        fn run<F: var fn()>(move f: F) {}
+
+        fn main() {
+            var total = 0
+            run(|| total += 1)
+            let seen = total
+        }
+
+RIGHT
+        fn run<F: var fn()>(var f: F) {
+            f()
+        }
+
+        fn main() {
+            var total = 0
+            var bump = || total += 1
+            run(var bump)
+            let seen = total
+        }
+
+FIXES
+    1. Keep the state in a class instance.
+    2. Declare the state inside the closure.
+    3. Lend the closure to a "var" parameter.
+
+SEE ALSO
+    E3090
