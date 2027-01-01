@@ -1,0 +1,125 @@
+//! A million random allocations, shares and drops. A node only refers to
+//! nodes made before it, so nothing forms a cycle.
+
+trait Sized2 {
+    fn size(self) -> Int
+}
+
+class Node {
+    next: Node?
+    depth: Int
+    var tag: Int
+}
+
+extend Node: Sized2 {
+    fn size(self) -> Int {
+        self.depth
+    }
+}
+
+struct Pair {
+    first: String
+    second: List<Int>
+}
+
+extend Pair: Sized2 {
+    fn size(self) -> Int {
+        self.first.len() + self.second.len()
+    }
+}
+
+struct Random {
+    state: Int
+}
+
+extend Random {
+    fn next(var self, below: Int) -> Int {
+        self.state = (self.state * 1103515245 + 12345) % 2147483648
+        (self.state / 65536) % below
+    }
+}
+
+fn counter(start: List<Int>) -> fn() -> Int {
+    || start.len()
+}
+
+const SLOTS: Int = 64
+
+fn main() {
+    var random = Random { state: 1 }
+    var nodes: List<Node?> = List.new()
+    var weak: List<Weak<Node>> = List.new()
+    var texts: List<String> = List.new()
+    var lists: List<List<Int>> = List.new()
+    var calls: List<fn() -> Int> = List.new()
+    var dyns: List<dyn Sized2> = List.new()
+    let first = Node { next: null, depth: 0, tag: 0 }
+    for _ in 0..SLOTS {
+        nodes.push(null)
+        weak.push(Weak.new(first))
+        texts.push(String.from("t"))
+        lists.push(List.new())
+        calls.push(counter(List.new()))
+        dyns.push(first as dyn Sized2)
+    }
+
+    var sum = 0
+    for _ in 0..1000000 {
+        let at = random.next(SLOTS)
+        let from = random.next(SLOTS)
+        match random.next(14) {
+            0 => {
+                let next = nodes[from]
+                let depth = (next?.depth ?? 0) + 1
+                nodes[at] = Node {
+                    next: if depth < 16 { next } else { null }
+                    depth: if depth < 16 { depth } else { 0 }
+                    tag: at
+                }
+            }
+            1 => nodes[at] = nodes[from]
+            2 => nodes[at] = null
+            3 => {
+                if let Some(node) = nodes[from] {
+                    weak[at] = Weak.new(node)
+                }
+            }
+            4 => sum += weak[at].upgrade()?.tag ?? 1
+            5 => {
+                var text = texts[from]
+                if text.len() > 40 {
+                    text = String.from("t")
+                }
+                text.push('x')
+                texts[at] = text
+            }
+            6 => texts[at] = texts[from]
+            7 => {
+                var list = lists[from]
+                if list.len() > 20 {
+                    list.clear()
+                }
+                list.push(at)
+                lists[at] = list
+            }
+            8 => lists[at] = lists[from]
+            9 => calls[at] = counter(lists[from])
+            10 => calls[at] = calls[from]
+            11 => {
+                if let Some(node) = nodes[from] {
+                    dyns[at] = node as dyn Sized2
+                }
+            }
+            12 => {
+                let pair = Pair { first: texts[from], second: lists[from] }
+                dyns[at] = pair as dyn Sized2
+            }
+            _ => {
+                dyns[at] = dyns[from]
+                sum += dyns[at].size() + calls[at]()
+            }
+        }
+        sum %= 1000000
+    }
+    println(sum)
+}
