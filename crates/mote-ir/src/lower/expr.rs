@@ -2,6 +2,7 @@
 
 use std::sync::Arc;
 
+use mote_base::Span;
 use mote_base::StableHasher;
 use mote_types::body::{
     BinaryOp, Condition, ExprId, ExprKind, Literal, LocalId, LoopId, PatId, Stmt, UnaryOp,
@@ -71,6 +72,10 @@ impl Lowerer<'_, '_> {
                     let value = self.lower_expr(*base)?;
                     Ok(self.field_of(value, 0, *field, expr.ty))
                 }
+            }
+            ExprKind::Payload { .. } => {
+                let place = self.lower_place(id)?;
+                Ok(self.read_place(&place))
             }
             ExprKind::Call {
                 callee,
@@ -618,7 +623,7 @@ impl Lowerer<'_, '_> {
 
     pub(crate) fn is_place(&self, id: ExprId) -> bool {
         match self.body.typed.expr(id).kind {
-            ExprKind::Local(_) | ExprKind::Deref(_) => true,
+            ExprKind::Local(_) | ExprKind::Deref(_) | ExprKind::Payload { .. } => true,
             ExprKind::Index { base, .. } if self.is_slice(self.ty_of(base)) => true,
             ExprKind::Field { base, .. } if self.is_class(self.ty_of(base)) => true,
             ExprKind::Field { base, .. } | ExprKind::Index { base, .. } => self.is_place(base),
@@ -698,6 +703,11 @@ impl Lowerer<'_, '_> {
                     }
                 }
             }
+            ExprKind::Payload {
+                base,
+                variant,
+                field,
+            } => self.payload_place(*base, *variant, *field, expr.ty, expr.span),
             ExprKind::Index {
                 base,
                 index,
@@ -721,6 +731,50 @@ impl Lowerer<'_, '_> {
             }
             _ => mote_base::ice!("an expression that is not a place was assigned to"),
         }
+    }
+
+    /// The place of a field of `variant`, after a fault on any other variant.
+    fn payload_place(
+        &mut self,
+        base: ExprId,
+        variant: u32,
+        field: u32,
+        ty: Ty,
+        span: Span,
+    ) -> Result<Place, Diverged> {
+        let base_ty = self.ty_of(base);
+        let mut place = if self.is_place(base) {
+            self.lower_place(base)?
+        } else {
+            self.spill(base)?
+        };
+        // A value held in registers has no address to take.
+        if matches!(place, Place::Var { .. }) {
+            place = self.spill(base)?;
+        }
+        let Place::Mem { addr, .. } = place else {
+            return Ok(Place::Zst);
+        };
+        let variants = match base_ty {
+            Ty::Adt(def, args) => {
+                adt_instance(self.cx, (def, args)).map_or(0, |a| a.variants.len())
+            }
+            _ => 0,
+        };
+        if variants > 1 {
+            let Some(value) = self.load_from(addr, base_ty) else {
+                return Ok(Place::Zst);
+            };
+            let tag = self.b.emit1(Op::TagOf(value), Type::I32, None);
+            let want = self.b.iconst(Type::I32, u128::from(variant));
+            let other = self.b.icmp(IntPred::Ne, tag, want);
+            let loc = self.loc(span);
+            self.fault_if(other, FaultKind::ContractViolated, loc, &[]);
+        }
+        Ok(match self.field_address(base_ty, addr, variant, field) {
+            Some(addr) => Place::Mem { addr, ty },
+            None => Place::Zst,
+        })
     }
 
     /// The address of a place in memory.

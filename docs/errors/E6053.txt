@@ -1,11 +1,11 @@
 TITLE
-    wrong arguments to @new_variant
+    wrong arguments to @construct
 
 RULE
-    `@new_variant` takes a variant and one value for each field of its payload.
+    `@construct` takes a variant, for an enum, and then `name => value`.
 
 WHY
-    The value built is that of the variant.
+    The value is a literal, with `value` written once for each field.
 
 WRONG
         enum Shape {
@@ -13,7 +13,7 @@ WRONG
         }
 
         fn main() {
-            let shape = @new_variant<Shape>("Circle", 1, 2) //~ E6053
+            let shape = @construct<Shape>(f => 1) //~ E6053
         }
 
 RIGHT
@@ -22,11 +22,11 @@ RIGHT
         }
 
         fn main() {
-            let shape = @new_variant<Shape>("Circle", 1)
+            let shape = @construct<Shape>("Circle", f => 1)
         }
 
 FIXES
-    1. Give one value for each field, in order.
+    1. Name the variant of an enum, and give one `name => value`.
 
 SEE ALSO
     E6052

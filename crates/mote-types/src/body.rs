@@ -128,6 +128,13 @@ pub enum ExprKind {
         base: ExprId,
         field: u32,
     },
+    /// The place of one field of a variant, which faults on another variant.
+    /// It is read or borrowed and never written or moved from.
+    Payload {
+        base: ExprId,
+        variant: u32,
+        field: u32,
+    },
     /// Arguments are in the order written, each with its parameter. A
     /// parameter without an argument takes its default.
     Call {

@@ -1,0 +1,30 @@
+enum Message { Quit, Say(String), Both(String, Int) }
+
+fn same_fields<T: Eq>(a: T, b: T) -> Bool {
+    a == b
+}
+
+fn first_text(message: Message) -> Bool {
+    let other = Message.Say(String.from("a"))
+    @variant_field(message, "Say", 0) == @variant_field(other, "Say", 0)
+}
+
+fn count(message: Message) -> Int {
+    if @variant_index(message) == 2 {
+        @variant_field(message, "Both", 1)
+    } else {
+        0
+    }
+}
+
+fn main() {
+    let said = Message.Say(String.from("a"))
+    println(first_text(said))
+    println(first_text(Message.Say(String.from("b"))))
+    println(count(Message.Both(String.from("x"), 7)))
+    println(count(.Quit))
+    for v in 0..2 {
+        println(@variant_field(said, "Say", 0))
+    }
+    println(@variant_field(said, "Both", 1))
+}

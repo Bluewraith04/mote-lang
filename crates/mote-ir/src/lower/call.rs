@@ -197,7 +197,7 @@ impl Lowerer<'_, '_> {
             ExprKind::Field { base, .. } => {
                 self.is_class(body.typed.expr(base).ty) || self.is_shared(base)
             }
-            ExprKind::Index { base, .. } => self.is_shared(base),
+            ExprKind::Payload { base, .. } | ExprKind::Index { base, .. } => self.is_shared(base),
             ExprKind::Deref(reference) => {
                 let def = self.map.std_item("arena", "ArenaRef");
                 matches!(body.typed.expr(reference).ty, Ty::Adt(found, _) if Some(found) == def)

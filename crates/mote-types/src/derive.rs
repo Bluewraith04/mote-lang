@@ -448,6 +448,16 @@ pub(crate) fn meta_of(node: &impl HasAttrs) -> Vec<ConstValue> {
     found
 }
 
+/// The decoded text of `@display`.
+pub(crate) fn display_of(node: &impl HasAttrs) -> Option<ConstValue> {
+    let attr = node.attrs().find(|a| attr_name(a) == "display")?;
+    let literal = attr.syntax().descendants().find_map(ast::Literal::cast)?;
+    match meta_value(&literal) {
+        ConstValue::Variant(3, mut text) => text.pop(),
+        _ => None,
+    }
+}
+
 /// The entries a generator reads for `@default` and `@display`, which no
 /// `@meta` can write.
 fn marks(node: &ast::Variant) -> Vec<ConstValue> {

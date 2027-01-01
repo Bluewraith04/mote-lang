@@ -1,0 +1,73 @@
+struct Pair {
+    left: String
+    right: String
+}
+
+class Counter {
+    count: Int
+}
+
+enum Shape { Empty, Rect { w: Int, h: Int } }
+
+fn copied(of: Pair) -> Pair {
+    @construct<Pair>(f => @field(of, f.name).clone())
+}
+
+fn numbers() -> (Int, Int, Int) {
+    @construct<(Int, Int, Int)>(f => f.index * 10)
+}
+
+fn shape(n: Int) -> Shape {
+    @construct<Shape>("Rect", f => n + f.index)
+}
+
+fn area(shape: Shape) -> Int {
+    match shape {
+        .Empty => 0,
+        .Rect { w, h } => w * h,
+    }
+}
+
+fn parsed(ok: Bool) -> Pair? {
+    let pair = @construct<Pair>(
+        f => {
+            let found = word(ok, f.name)?
+            String.from("c")
+        },
+    )
+    pair
+}
+
+fn word(ok: Bool, name: StrSlice) -> StrSlice? {
+    if ok {
+        name
+    } else {
+        null
+    }
+}
+
+/// One function over every enum: the variant at `at`, its fields numbered.
+fn variant<T>(at: Int) -> T? {
+    comptime for v in @variants<T>() {
+        if at == v.index {
+            return @construct<T>(v.index, f => f.index + 1)
+        }
+    }
+    null
+}
+
+fn main() {
+    println(comptime area(shape(2)))
+    println(area(variant<Shape>(1)!))
+    println(variant<Shape>(2) == null)
+    let pair = Pair { left: String.from("a"), right: String.from("b") }
+    let again = copied(pair)
+    println(again.left + again.right)
+    let three = numbers()
+    println(three.0 + three.1 + three.2)
+    println(area(shape(3)))
+    println(area(@construct<Shape>("Empty", f => 0)))
+    println(@construct<Counter>(f => 5).count)
+    println(parsed(true)!.left)
+    println(parsed(false) == null)
+}

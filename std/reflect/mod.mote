@@ -149,6 +149,10 @@ pub struct VariantInfo {
     pub fields: Slice<FieldInfo>
     pub meta: Slice<MetaEntry>
     pub doc: String
+    /// Whether the variant is marked `@default`.
+    pub is_default: Bool
+    /// The text of `@display`.
+    pub display: StrSlice?
 }
 
 /// One `key = value` of an `@meta` attribute.

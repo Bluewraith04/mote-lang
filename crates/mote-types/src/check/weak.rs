@@ -63,7 +63,10 @@ impl Checker<'_, '_> {
     pub(super) fn weak_read(&mut self, id: ExprId, expected: Option<Ty>) -> ExprId {
         let place = matches!(
             self.body.expr(id).kind,
-            ExprKind::Local(_) | ExprKind::Field { .. } | ExprKind::Index { .. }
+            ExprKind::Local(_)
+                | ExprKind::Field { .. }
+                | ExprKind::Payload { .. }
+                | ExprKind::Index { .. }
         );
         if !place || expected.is_some_and(|ty| self.wants_weak(ty)) {
             return id;

@@ -291,7 +291,7 @@ E6043 | error | comptime | break or continue under a runtime condition | active 
 E6050 | error | comptime | reflection on a type parameter before instantiation | active | - | - | - | -
 E6051 | error | comptime | built-in applied to the wrong kind of type | active | - | - | - | -
 E6052 | error | comptime | unknown field or variant name | active | - | - | - | -
-E6053 | error | comptime | wrong arguments to @new_variant | active | - | - | - | -
+E6053 | error | comptime | wrong arguments to @construct | active | - | - | - | -
 E6054 | error | comptime | a comptime string is required | active | - | - | - | -
 E6060 | error | comptime | @compile_error | active | - | - | - | -
 E6061 | error | comptime | @compile_assert failed | active | - | - | - | -

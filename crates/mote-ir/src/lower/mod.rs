@@ -743,7 +743,9 @@ fn in_place_bindings(body: &mote_types::body::TypedBody) -> Vec<bool> {
 fn mark_root(body: &mote_types::body::TypedBody, expr: ExprId, taken: &mut [bool]) {
     match body.expr(expr).kind {
         ExprKind::Local(local) => taken[local as usize] = true,
-        ExprKind::Field { base, .. } | ExprKind::Index { base, .. } => mark_root(body, base, taken),
+        ExprKind::Field { base, .. }
+        | ExprKind::Payload { base, .. }
+        | ExprKind::Index { base, .. } => mark_root(body, base, taken),
         _ => {}
     }
 }

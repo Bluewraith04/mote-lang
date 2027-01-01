@@ -199,6 +199,7 @@ impl Graph<'_, '_> {
             }
             ExprKind::Array { elements } => self.away(elements.iter().copied()),
             ExprKind::Field { base: operand, .. }
+            | ExprKind::Payload { base: operand, .. }
             | ExprKind::Unary { operand, .. }
             | ExprKind::Repeat { value: operand }
             | ExprKind::Comptime { value: operand, .. }
