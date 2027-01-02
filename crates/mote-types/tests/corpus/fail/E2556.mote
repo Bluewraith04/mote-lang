@@ -1,2 +1,7 @@
 @speedy //~ E2556
 fn main() {}
+
+@meta(skip) //~ E2556
+struct Old {
+    x: Int,
+}

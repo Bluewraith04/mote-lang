@@ -1,14 +1,14 @@
 TITLE
-    nested list in @meta
+    nested list in a user attribute
 
 RULE
-    A value of `@meta` is a literal or a list of literals.
+    A value of `@(..)` is a literal or a list of literals.
 
 WHY
     `MetaValue` holds one level of list.
 
 WRONG
-        @meta(names = [["a"]]) //~ E6083
+        @(names = [["a"]]) //~ E6083
         struct Point {
             x: Int,
         }
@@ -16,7 +16,7 @@ WRONG
         fn main() {}
 
 RIGHT
-        @meta(names = ["a", "b"])
+        @(names = ["a", "b"])
         struct Point {
             x: Int,
         }

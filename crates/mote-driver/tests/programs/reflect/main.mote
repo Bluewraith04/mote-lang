@@ -3,7 +3,7 @@ import std.reflect.TypeKind
 struct Config {
     pub name: String
     pub retries: Int
-    @meta(skip)
+    @(skip)
     secret: Int
 }
 

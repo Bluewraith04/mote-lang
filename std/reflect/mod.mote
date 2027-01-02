@@ -155,7 +155,7 @@ pub struct VariantInfo {
     pub display: StrSlice?
 }
 
-/// One `key = value` of an `@meta` attribute.
+/// One `key = value` of `@(..)`.
 @borrow
 pub struct MetaEntry {
     pub key: String

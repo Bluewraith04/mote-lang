@@ -35,11 +35,12 @@ fn has_trait_body(node: &SyntaxNode) -> bool {
 fn takes(node: SyntaxKind, name: &str) -> bool {
     use SyntaxKind::*;
     match name {
-        // Any item, field or variant carries user data.
-        "meta" => matches!(
+        // : any item, field or variant carries user data.
+        "" => matches!(
             node,
             FN_ITEM
                 | STRUCT_ITEM
+                | CLASS_ITEM
                 | ENUM_ITEM
                 | TRAIT_ITEM
                 | EXTEND_ITEM
@@ -49,6 +50,7 @@ fn takes(node: SyntaxKind, name: &str) -> bool {
                 | ASSOC_CONST
                 | ASSOC_TYPE
                 | FIELD
+                | CLASS_FIELD
                 | TUPLE_FIELD
                 | VARIANT
         ),
@@ -75,12 +77,12 @@ pub(crate) fn admit(config: BuildConfig, file: FileId, node: &SyntaxNode) -> (bo
                 diags: &mut diags,
             };
             keep &= eval.all(&attr);
-        } else if attr_name(&attr) == "meta" && nests_lists(&attr) {
+        } else if attr.name().is_none() && nests_lists(&attr) {
             diags.push(error(
                 Code::E6083,
                 node_span(file, attr.syntax()),
-                "a list of `@meta` cannot hold a list",
-                "The values of `@meta` are literals and lists of literals.",
+                "a list of `@(..)` cannot hold a list",
+                "The values of `@(..)` are literals and lists of literals.",
                 "write one level of list",
             ));
         } else if attr_name(&attr) == "move_only" && !takes(node.kind(), "move_only") {
@@ -113,6 +115,14 @@ pub(crate) fn admit(config: BuildConfig, file: FileId, node: &SyntaxNode) -> (bo
                 node_span(file, attr.syntax()),
                 "`@derivable` is not allowed here",
                 "A method of a trait that has a body is marked `@derivable`.",
+                "remove the attribute",
+            ));
+        } else if attr.name().is_none() && !takes(node.kind(), "") {
+            diags.push(error(
+                Code::E2019,
+                node_span(file, attr.syntax()),
+                "`@(..)` is not allowed here",
+                "An item, a field or a variant carries `@(..)`.",
                 "remove the attribute",
             ));
         } else if !takes(node.kind(), &attr_name(&attr)) {

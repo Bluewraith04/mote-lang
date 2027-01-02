@@ -1,4 +1,7 @@
 @move_only //~ E2019
 fn open() {}
 
-fn main() {}
+fn main() {
+    @(skip) //~ E2019
+    let x = 1
+}

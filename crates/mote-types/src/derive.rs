@@ -68,7 +68,7 @@ pub(crate) fn doc_of(node: &impl HasDocComments) -> String {
     lines.collect::<Vec<_>>().join("\n")
 }
 
-/// The value of a literal of an `@meta` attribute, as a `MetaValue`.
+/// The value of a literal of `@(..)`, as a `MetaValue`.
 fn meta_value(literal: &ast::Literal) -> ConstValue {
     let of = |variant, value| ConstValue::Variant(variant, vec![value]);
     let negated = first_token(literal.syntax()).is_some_and(|t| t.text() == "-");
@@ -104,11 +104,11 @@ fn meta_value(literal: &ast::Literal) -> ConstValue {
     }
 }
 
-/// The entries of every `@meta` of a declaration, as `MetaEntry` values.
+/// The entries of every `@(..)` of a declaration, as `MetaEntry` values.
 pub(crate) fn meta_of(node: &impl HasAttrs) -> Vec<ConstValue> {
     let entry = |key: &str, value| ConstValue::Struct(vec![text(key), value]);
     let mut found = Vec::new();
-    for attr in node.attrs().filter(|a| attr_name(a) == "meta") {
+    for attr in node.attrs().filter(|a| a.name().is_none()) {
         for arg in attr.args() {
             let Some(name) = arg.name() else {
                 continue;

@@ -1,4 +1,4 @@
-@meta(names = [["a"]]) //~ E6083
+@(names = [["a"]]) //~ E6083
 struct Point {
     x: Int,
 }

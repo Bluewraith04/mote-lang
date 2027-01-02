@@ -219,7 +219,7 @@ symbols! {
     DOC_HIDDEN = "doc_hidden", EXPORT_NAME = "export_name",
     GLOBAL_ALLOCATOR = "global_allocator", HOST_ASYNC = "host_async",
     INLINE = "inline", INTRINSIC = "intrinsic", LANG = "lang",
-    LINK_NAME = "link_name", LITERAL_SUFFIX = "literal_suffix", META = "meta",
+    LINK_NAME = "link_name", LITERAL_SUFFIX = "literal_suffix",
     MOVE_ONLY = "move_only", MUST_USE = "must_use", NO_DYN = "no_dyn",
     NO_PRELUDE = "no_prelude", OS_ERROR = "os_error", REALTIME = "realtime",
     REPR = "repr", SAFE = "safe", SINCE = "since", SYMVER = "symver",
