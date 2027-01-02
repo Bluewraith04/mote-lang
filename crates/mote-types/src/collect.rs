@@ -1253,8 +1253,14 @@ impl Collector<'_, '_> {
     fn derives(&mut self) {
         let mut generated: FxHashMap<usize, usize> = FxHashMap::default();
         for (module, ast, of) in std::mem::take(&mut self.derivable) {
-            let requested = derive::requested(self.cx, &self.map, module, ast, of);
+            let mut through = Vec::new();
+            let requested = derive::requested(self.cx, &self.map, module, ast, of, &mut through);
+            self.map.used.append(&mut through);
             for request in requested {
+                if request.body.is_some() {
+                    self.derive_from_bodies(module, ast, of, request);
+                    continue;
+                }
                 let into = match generated.get(&module) {
                     Some(&into) => into,
                     None => {
@@ -1288,11 +1294,38 @@ impl Collector<'_, '_> {
         self.map.modules.len() - 1
     }
 
+    /// Declares the conformance of a derive from `@derivable` bodies, which
+    /// has no members and no text: it stands at the declaration of `of`.
+    fn derive_from_bodies(
+        &mut self,
+        module: usize,
+        ast: AstId,
+        of: DefId,
+        request: derive::Requested,
+    ) {
+        let derive::Requested {
+            file,
+            at,
+            trait_name,
+            body,
+        } = request;
+        let extend = self.conformance_block(module, file, ast, std::iter::empty(), &[]);
+        self.map.derives.push(Derived {
+            of,
+            extend,
+            file,
+            at,
+            trait_name,
+            body,
+        });
+    }
+
     fn derive_one(&mut self, module: usize, of: DefId, request: derive::Requested) {
         let derive::Requested {
             file,
             at,
             trait_name,
+            body,
         } = request;
         let (Some(tree), Some(parse)) = (item_tree(self.cx, file), parse_file(self.cx, file))
         else {
@@ -1322,6 +1355,7 @@ impl Collector<'_, '_> {
                 file,
                 at,
                 trait_name,
+                body,
             });
         }
     }

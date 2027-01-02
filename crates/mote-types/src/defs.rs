@@ -677,6 +677,12 @@ impl DefMap {
         Ok(binding)
     }
 
+    /// The derive that added a block of `@derivable` bodies.
+    pub fn body_derive(&self, extend: DefId) -> Option<&crate::derive::Derived> {
+        let mut bodies = self.derives.iter().filter(|d| d.body.is_some());
+        bodies.find(|d| d.extend == extend)
+    }
+
     /// The conformance blocks of the package, in module order.
     pub fn conformances(&self) -> impl Iterator<Item = &DefData> {
         self.defs.iter().filter(|d| d.kind == DefKind::Extend)

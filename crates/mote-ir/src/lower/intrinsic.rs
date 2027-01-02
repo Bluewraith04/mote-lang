@@ -110,7 +110,8 @@ impl Lowerer<'_, '_> {
                 variants.iter().map(|v| v.fields.offsets.to_vec()).collect()
             }
         };
-        let from = self.map.def(self.body_instance.0).map_or(0, |d| d.module);
+        let (method, args) = self.body_instance;
+        let from = mote_types::asking_module(self.cx, &self.map, method, args.as_slice(), of);
         let reflect = Reflect {
             cx: self.cx,
             map: &self.map,

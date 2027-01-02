@@ -184,6 +184,9 @@ fn starts_cycle(cx: &Cx<'_>, map: &DefMap, trait_: DefId) -> bool {
 
 /// Where the header of a conformance names its trait.
 fn header_span(cx: &Cx<'_>, map: &DefMap, def: DefId) -> Option<Span> {
+    if let Some(derived) = map.body_derive(def) {
+        return Some(derived.at);
+    }
     let (file, node) = declaration(cx, map, def)?;
     let written = ast::ExtendItem::cast(node)?.trait_type()?;
     Some(node_span(file, written.syntax()))
@@ -357,7 +360,11 @@ fn members(cx: &Cx<'_>, map: &DefMap, block: &DefData, diags: &mut Vec<Diag>) {
 
     let mut missing = Vec::new();
     for &(name, required) in &trait_.methods {
-        if implementation(map, block.def, name).is_none() && !has_body(cx, map, required) {
+        // A `@derivable` body stands only in a derived block.
+        let given = has_body(cx, map, required)
+            && (crate::derive::takes_bodies(cx, map, block.def)
+                || !is_derivable(cx, map, required));
+        if implementation(map, block.def, name).is_none() && !given {
             missing.push(format!("fn {name}"));
         }
     }
@@ -385,6 +392,25 @@ fn members(cx: &Cx<'_>, map: &DefMap, block: &DefData, diags: &mut Vec<Diag>) {
             format!("this block lacks `{}`", missing.join("`, `")),
             "A conformance has every member of the trait that has no default.",
             "add them",
+        ));
+    }
+
+    let fills = trait_.methods.iter().any(|&(name, required)| {
+        implementation(map, block.def, name).is_none() && is_derivable(cx, map, required)
+    });
+    let written = map.body_derive(block.def).is_none();
+    if written
+        && fills
+        && crate::derive::takes_bodies(cx, map, block.def)
+        && let Some(&self_ty) = header.args.as_slice().first()
+        && let Some(reason) = cannot_fill(cx, map, block, self_ty)
+    {
+        diags.push(error(
+            Code::E3110,
+            span,
+            format!("`{}` cannot be derived here: {reason}", trait_.name),
+            "A derived method sees every field of its type.",
+            "write the methods, or derive where the type is declared",
         ));
     }
 
@@ -514,6 +540,24 @@ fn has_body(cx: &Cx<'_>, map: &DefMap, def: DefId) -> bool {
     };
     ast::FnItem::cast(node.clone()).is_some_and(|f| f.body().is_some())
         || ast::AssocConst::cast(node).is_some_and(|c| c.value().is_some())
+}
+
+/// Why `@derive extend` cannot give `@derivable` bodies to `self_ty`.
+fn cannot_fill(cx: &Cx<'_>, map: &DefMap, block: &DefData, self_ty: Ty) -> Option<String> {
+    let def = match self_ty {
+        Ty::Adt(def, _) => def,
+        Ty::Param(_) => return Some("the block names no type".to_string()),
+        _ => return None,
+    };
+    let home = map.def(def)?.module;
+    let signature = crate::sig::item_signature(cx, def);
+    let mut fields = signature.as_adt()?.variants.iter().flat_map(|v| &v.fields);
+    let hidden = fields.find(|f| !map.visible(f.vis, home, block.module))?;
+    Some(format!("the field `{}` is not visible", hidden.name))
+}
+
+fn is_derivable(cx: &Cx<'_>, map: &DefMap, def: DefId) -> bool {
+    declaration(cx, map, def).is_some_and(|(_, node)| crate::derive::marked_derivable(&node))
 }
 
 /// The declaration of a function up to its body.

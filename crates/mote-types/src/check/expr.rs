@@ -898,6 +898,16 @@ impl Checker<'_, '_> {
         self.poison(span)
     }
 
+    /// The module whose view of the fields of `def` the body takes.
+    fn viewing(&self, def: DefId) -> usize {
+        let args = self.instance.as_ref().map_or(&[][..], |a| a.as_slice());
+        let of = match args.first() {
+            Some(&own @ Ty::Adt(found, _)) if found == def => own,
+            _ => return self.module,
+        };
+        crate::derive::asking_module(self.cx, self.map, self.def, args, of)
+    }
+
     /// E1032: a field is used outside the modules that see it.
     pub(super) fn check_field_access(
         &mut self,
@@ -909,7 +919,7 @@ impl Checker<'_, '_> {
         let Some(data) = self.map.def(def) else {
             return;
         };
-        if !self.map.visible(vis, data.module, self.module) {
+        if !self.map.visible(vis, data.module, self.viewing(def)) {
             let owner = self.map.module_path(data.module);
             self.diags.push(
                 crate::report::error(
@@ -1118,7 +1128,7 @@ impl Checker<'_, '_> {
         let hidden = variant
             .fields
             .iter()
-            .find(|f| !self.map.visible(f.vis, data.module, self.module));
+            .find(|f| !self.map.visible(f.vis, data.module, self.viewing(def)));
         if let Some(field) = hidden {
             let name = field.name;
             self.report(

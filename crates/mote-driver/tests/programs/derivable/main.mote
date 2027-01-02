@@ -1,0 +1,43 @@
+import pkg.shapes.Account
+import pkg.shapes.Describe
+import pkg.shapes.Label
+import pkg.shapes.Ledger
+
+@derive(Describe)
+struct Point {
+    x: Int
+    y: Int
+}
+
+@derive(Describe)
+struct Named<T> {
+    name: String
+    value: T
+}
+
+@derive(Describe)
+enum Shape { Empty, Rect(Int, Int) }
+
+extend Int: Describe {
+    fn describe(self) -> String {
+        String.from("int")
+    }
+}
+
+fn show<T: Describe>(value: T) {
+    println(value.describe())
+    println(value.kind())
+}
+
+fn main() {
+    show(Point { x: 1, y: 2 })
+    show(Named { name: String.from("n"), value: 7 })
+    show(Shape.Rect(3, 4))
+    show(Shape.Empty)
+    show(Account.open())
+    let erased = Point { x: 3, y: 4 } as dyn Describe
+    println(erased.describe())
+    let ledger = Ledger.open()
+    println(ledger.label())
+    println(ledger.fields())
+}

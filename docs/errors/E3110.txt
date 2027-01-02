@@ -2,7 +2,8 @@ TITLE
     trait is not derivable
 
 RULE
-    `@derive` takes a trait that has a generator, and `Display` only for an enum.
+    `@derive` takes a derivable trait of `std`, or a trait whose methods
+    without a default each have a `@derivable` body. `Display` is for an enum.
 
 WHY
     A derived conformance follows from the shape of the declaration alone.

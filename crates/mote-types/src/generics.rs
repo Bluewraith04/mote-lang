@@ -623,6 +623,11 @@ fn compute(cx: &Cx<'_>, def: DefId) -> Generics {
         DefKind::Extend => {
             if let Some(item) = ast::ExtendItem::cast(node) {
                 (params, self_ty) = site.extend_header(&item, params);
+            } else if let Some(derived) = map.body_derive(def) {
+                // A derived block has the parameters of its type.
+                let of = generics_of(cx, derived.of);
+                params.clone_from(&of.params);
+                self_ty = of.self_ty;
             }
         }
         DefKind::Alias => {

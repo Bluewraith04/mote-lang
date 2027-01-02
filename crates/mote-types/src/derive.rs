@@ -13,7 +13,9 @@ use mote_base::{
 };
 use mote_db::syntax::{AstId, ast_node, parse_file};
 use mote_db::{Cx, Db, DbOptions, Durability, Writer, input, query};
-use mote_syntax::ast::{self, AstNode, HasAttrs, HasDocComments, HasGenericParams, HasName};
+use mote_syntax::ast::{
+    self, AstNode, HasAttrs, HasBody, HasDocComments, HasGenericParams, HasName,
+};
 use mote_syntax::{SyntaxElement, SyntaxKind, SyntaxNode, literals};
 
 use crate::body::{Callee, Expr, ExprKind, TypedBody};
@@ -54,13 +56,17 @@ pub(crate) const WITHOUT_GENERATOR: [&str; 1] = ["Arbitrary"];
 pub struct Derived {
     /// The struct or enum.
     pub of: DefId,
-    /// The generated `extend` block.
+    /// The `extend` block the derive adds.
     pub extend: DefId,
-    /// The file of the generated text.
+    /// The file of the block: of the generated text, or of the type whose
+    /// conformance has no text.
     pub file: FileId,
     /// The name in the attribute.
     pub at: Span,
-    pub trait_name: &'static str,
+    pub trait_name: Symbol,
+    /// The trait whose `@derivable` bodies the block takes; `None` for a
+    /// block of generated text.
+    pub body: Option<DefId>,
 }
 
 /// The file holding what `name` writes for the declaration `ast`; `at` tells
@@ -730,23 +736,37 @@ fn describe(config: BuildConfig, file: FileId, node: &SyntaxNode) -> Option<Cons
 pub(crate) fn check_fields(cx: &Cx<'_>) {
     let map = def_map(cx, ());
     for derived in &map.derives {
-        let Some(&(_, module)) = DERIVABLE.iter().find(|(n, _)| *n == derived.trait_name) else {
+        let name = derived.trait_name.as_str();
+        let in_std = || {
+            let &(_, module) = DERIVABLE.iter().find(|(n, _)| *n == name)?;
+            map.std_item(module, name)
+        };
+        let Some(trait_) = derived.body.or_else(in_std) else {
             continue;
         };
         // The fields of a layout marker are checked with its blocks.
-        if map
-            .std_item(module, derived.trait_name)
-            .is_some_and(|t| crate::markers::Marker::of(&map, t).is_some())
-        {
+        if crate::markers::Marker::of(&map, trait_).is_some() {
             continue;
         }
-        let Some(trait_) = map.std_item(module, derived.trait_name) else {
-            continue;
-        };
         let signature = item_signature(cx, derived.of);
         let crate::sig::SigKind::Adt(adt) = &signature.kind else {
             continue;
         };
+        if derived.body.is_some()
+            && crate::traits::derived_arguments(cx, trait_, signature_type(cx, derived)).is_none()
+        {
+            let diag = crate::report::error(
+                Code::E3110,
+                derived.at,
+                format!("`{name}` cannot be derived: a parameter of it has no default"),
+                "A derived conformance gives each parameter of the trait its default.",
+                "write an `extend` block by hand",
+            );
+            cx.diags(|sink| {
+                diag.emit(sink);
+            });
+            continue;
+        }
         let env = elaborate(cx, &predicates_of(cx, derived.extend).list);
         let taken = crate::generics::generics_of(cx, trait_).params.len();
         let spans = field_spans(cx, &map, derived.of);
@@ -756,7 +776,11 @@ pub(crate) fn check_fields(cx: &Cx<'_>) {
                 continue;
             }
             // `Rhs` of a comparison is the type itself.
-            let args = vec![field.ty; taken.max(1)];
+            let generated = || vec![field.ty; taken.max(1)];
+            let args = derived
+                .body
+                .and_then(|_| crate::traits::derived_arguments(cx, trait_, field.ty))
+                .unwrap_or_else(generated);
             let goal = Predicate {
                 trait_,
                 args: TyList::new(&args),
@@ -772,7 +796,6 @@ pub(crate) fn check_fields(cx: &Cx<'_>) {
                 .as_ref()
                 .and_then(|t| t.get(span.lo() as usize..span.hi() as usize));
             let ty = written.unwrap_or("?");
-            let name = derived.trait_name;
             let diag = crate::report::error(
                 Code::E3111,
                 span,
@@ -786,6 +809,12 @@ pub(crate) fn check_fields(cx: &Cx<'_>) {
             });
         }
     }
+}
+
+/// The `Self` of the conformance a derive adds.
+fn signature_type(cx: &Cx<'_>, derived: &Derived) -> Ty {
+    let generics = crate::generics::generics_of(cx, derived.extend);
+    generics.self_ty.unwrap_or(Ty::Error)
 }
 
 /// The span of the type of each field that exists in this build, in the order
@@ -848,7 +877,10 @@ pub(crate) fn relocate(cx: &Cx<'_>, report: &mut Report) {
     if map.derives.is_empty() {
         return;
     }
-    let of = |file: FileId| map.derives.iter().find(|d| d.file == file);
+    let of = |file: FileId| {
+        let mut generated = map.derives.iter().filter(|d| d.body.is_none());
+        generated.find(|d| d.file == file)
+    };
     let explained: Vec<Span> = report
         .diagnostics
         .iter()
@@ -893,7 +925,124 @@ pub(crate) fn relocate(cx: &Cx<'_>, report: &mut Report) {
 pub(crate) struct Requested {
     pub file: FileId,
     pub at: Span,
-    pub trait_name: &'static str,
+    pub trait_name: Symbol,
+    pub body: Option<DefId>,
+}
+
+/// The trait `path` names in `module`.
+fn derivable_trait(
+    cx: &Cx<'_>,
+    map: &DefMap,
+    module: usize,
+    path: &str,
+    used: &mut Vec<u32>,
+) -> Option<DefId> {
+    let segments: Vec<Symbol> = path.split('.').map(intern).collect();
+    let found = map
+        .resolve(module, &segments, &mut |import| used.push(import))
+        .ok()?;
+    let Entity::Def(def) = found.entity else {
+        return None;
+    };
+    let data = map.def(def).filter(|d| d.kind == DefKind::Trait)?;
+    ast_node(cx, data.ast)?;
+    Some(def)
+}
+
+/// The module whose view of the fields of `of` the body of `method` takes. A
+/// `@derivable` body looking at its `Self` takes that of the module deriving
+/// it; any other takes its own.
+pub fn asking_module(cx: &Cx<'_>, map: &DefMap, method: DefId, args: &[Ty], of: Ty) -> usize {
+    let own = map.def(method).map_or(0, |d| d.module);
+    let deriving = || {
+        let Ty::Adt(def, _) = of else {
+            return None;
+        };
+        let data = map.def(method)?;
+        let trait_ = data.owner?;
+        let derivable = ast_node(cx, data.ast).is_some_and(|n| marked_derivable(&n));
+        if args.first() != Some(&of) || !derivable {
+            return None;
+        }
+        let mut blocks = map.conformances();
+        let block = blocks.find(|block| {
+            // Every argument tells blocks of one generic trait apart.
+            takes_bodies(cx, map, block.def)
+                && crate::traits::conformance(cx, block.def).is_some_and(|c| {
+                    let mut head = c.args.as_slice().iter().zip(args);
+                    c.trait_ == trait_
+                        && matches!(c.args.as_slice().first(), Some(&Ty::Adt(own, _)) if own == def)
+                        && head.all(|(&pattern, &ty)| fits(pattern, ty))
+                })
+        })?;
+        Some(block.module)
+    };
+    deriving().unwrap_or(own)
+}
+
+/// Whether `ty` is an instance of `pattern`, whose parameters take any type.
+fn fits(pattern: Ty, ty: Ty) -> bool {
+    use std::mem::discriminant;
+    if matches!(pattern, Ty::Param(_)) {
+        return true;
+    }
+    let (Some(wanted), Some(given)) = (pattern.arguments(), ty.arguments()) else {
+        return pattern == ty;
+    };
+    let same_head = match (pattern, ty) {
+        (Ty::Adt(a, _), Ty::Adt(b, _)) => a == b,
+        _ => discriminant(&pattern) == discriminant(&ty),
+    };
+    let (wanted, given) = (wanted.as_slice(), given.as_slice());
+    same_head && wanted.len() == given.len() && wanted.iter().zip(given).all(|(&p, &g)| fits(p, g))
+}
+
+/// Whether a conformance takes the `@derivable` bodies of its trait: a derive
+/// added it, or it is written `@derive extend`.
+pub(crate) fn takes_bodies(cx: &Cx<'_>, map: &DefMap, block: DefId) -> bool {
+    if map.body_derive(block).is_some() {
+        return true;
+    }
+    let written = map.def(block).and_then(|d| ast_node(cx, d.ast));
+    written
+        .and_then(ast::ExtendItem::cast)
+        .is_some_and(|item| item.attrs().any(|a| attr_name(&a) == "derive"))
+}
+
+/// Whether a function is marked `@derivable`.
+pub(crate) fn marked_derivable(node: &SyntaxNode) -> bool {
+    let mut attrs = node.children().filter_map(ast::Attr::cast);
+    attrs.any(|a| attr_name(&a) == "derivable")
+}
+
+/// Why a trait cannot be derived, if it cannot. This reads syntax alone,
+/// because the definitions are still being collected.
+fn underivable(cx: &Cx<'_>, map: &DefMap, trait_: DefId) -> Option<String> {
+    let data = map.def(trait_)?;
+    let item = ast_node(cx, data.ast).and_then(ast::TraitItem::cast)?;
+    if item.unsafe_token().is_some() {
+        return Some("an `unsafe trait` states what its author checks".to_string());
+    }
+    let node = |def: DefId| map.def(def).and_then(|d| ast_node(cx, d.ast));
+    for &(name, method) in &data.methods {
+        let body = node(method)
+            .and_then(ast::FnItem::cast)
+            .and_then(|f| f.body());
+        if body.is_none() {
+            return Some(format!("`{name}` has no `@derivable` body"));
+        }
+    }
+    for &(name, item) in &data.assoc {
+        let Some(node) = node(item) else {
+            continue;
+        };
+        let given = ast::AssocType::cast(node.clone()).is_some_and(|t| t.ty().is_some())
+            || ast::AssocConst::cast(node).is_some_and(|c| c.value().is_some());
+        if !given {
+            return Some(format!("`{name}` has no default"));
+        }
+    }
+    None
 }
 
 /// What is wrong with deriving a trait for a declaration, if anything.
@@ -998,6 +1147,7 @@ pub(crate) fn requested(
     module: usize,
     ast: AstId,
     of: DefId,
+    used: &mut Vec<u32>,
 ) -> Vec<Requested> {
     let Some(node) = ast_node(cx, ast) else {
         return Vec::new();
@@ -1017,8 +1167,32 @@ pub(crate) fn requested(
     for (index, arg) in named.enumerate() {
         let at = node_span(file, arg.syntax());
         let path = source_of(arg.syntax());
-        let Some(&(name, _)) = DERIVABLE.iter().find(|(name, _)| *name == path) else {
-            report(not_derivable(cx, map, module, &path, at));
+        let std_module = DERIVABLE.iter().find(|(name, _)| *name == path);
+        // A trait of the program is derived from its own bodies, whatever its
+        // name.
+        let own = derivable_trait(cx, map, module, &path, used)
+            .filter(|&def| std_module.is_none_or(|&(name, m)| map.std_item(m, name) != Some(def)));
+        let (Some(&(name, _)), None) = (std_module, own) else {
+            let Some(body) = own else {
+                report(not_derivable(cx, map, module, &path, at));
+                continue;
+            };
+            match underivable(cx, map, body) {
+                Some(reason) => report(crate::report::error(
+                    Code::E3110,
+                    at,
+                    format!("`{path}` cannot be derived: {reason}"),
+                    "A derived conformance takes the `@derivable` body of each method \
+                     that has no default.",
+                    "write an `extend` block by hand",
+                )),
+                None => found.push(Requested {
+                    file,
+                    at,
+                    trait_name: intern(&path),
+                    body: Some(body),
+                }),
+            }
             continue;
         };
         if let Some(diag) = refuses(&node, config, file, name) {
@@ -1052,7 +1226,8 @@ pub(crate) fn requested(
         found.push(Requested {
             file: generated,
             at,
-            trait_name: name,
+            trait_name: intern(name),
+            body: None,
         });
     }
     found
