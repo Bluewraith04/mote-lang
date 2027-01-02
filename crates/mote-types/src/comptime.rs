@@ -126,10 +126,6 @@ pub fn set_embedded_file(writer: &mut Writer<'_>, path: String, bytes: Vec<u8>) 
     writer.set::<EmbeddedInput>(mote_base::intern(&path), Arc::new(bytes), Durability::Low);
 }
 
-pub(crate) fn engine_of(cx: &Cx<'_>) -> Option<Engine> {
-    engine_input(cx, ()).map(|EngineValue(engine)| engine)
-}
-
 /// Evaluates one expression.
 pub fn evaluate(cx: &Cx<'_>, request: &Request) -> Outcome {
     match engine_input(cx, ()) {

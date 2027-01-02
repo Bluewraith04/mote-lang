@@ -1,5 +1,6 @@
 //! Pointers, raw allocation and the types of `std.mem` over them.
 
+import std.flags.FlagSet
 import std.mem
 import std.mem.Buffer
 import std.mem.CacheAligned
@@ -47,9 +48,19 @@ enum Shape {
 
 unsafe extend Shape: TryFromBytes {}
 
-@derive(Flags)
-@meta(flags = ["READ", "WRITE", "EXEC"])
-struct Perm(UInt32)
+enum Perm { Read, Write, Exec }
+
+fn flags() {
+    var p = FlagSet.of(Perm.Read) | FlagSet.of(Perm.Write)
+    check(p.contains(Perm.Read) && !p.contains(Perm.Exec))
+    p.remove(Perm.Read)
+    p.toggle(Perm.Exec)
+    check(p.bits() == 6 && (~p).bits() == 1)
+    p.insert(Perm.Read)
+    check(((p & FlagSet.of(Perm.Read)) ^ FlagSet.of(Perm.Read)).bits() == 0)
+    check(FlagSet<Perm>.from_bits(8) == null)
+    check(FlagSet<Perm>.from_bits(3) != null)
+}
 
 fn digits(values: Slice<Int>) -> Int {
     var line = 0
@@ -157,16 +168,6 @@ fn casts() {
     check(mem.try_bitcast<UInt8, Shape>(3) == null)
 }
 
-fn flags() {
-    var p = Perm.READ | Perm.WRITE
-    check(p.contains(Perm.READ) && !p.contains(Perm.EXEC))
-    p.remove(Perm.READ)
-    p.toggle(Perm.EXEC)
-    check(p.bits() == 6 && (~p).bits() == 1)
-    p.insert(Perm.READ)
-    check((p & Perm.READ ^ Perm.READ).bits() == 0)
-    check(Perm.from_bits(8) == null && Perm.from_bits(3) != null)
-}
 
 fn places(var values: MutSlice<Int>) {
     values.reverse()

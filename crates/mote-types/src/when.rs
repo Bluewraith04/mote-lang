@@ -56,7 +56,7 @@ fn takes(node: SyntaxKind, name: &str) -> bool {
         "move_only" => matches!(node, STRUCT_ITEM | ENUM_ITEM),
         "borrow" => matches!(node, STRUCT_ITEM | ENUM_ITEM),
         "borrows_from" | "no_dyn" => node == FN_ITEM,
-        "derivable" | "derive_fn" | "test" => node == FN_ITEM,
+        "derivable" | "test" => node == FN_ITEM,
         "default" | "display" => node == VARIANT,
         _ => false,
     }

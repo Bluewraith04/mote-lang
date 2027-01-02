@@ -1248,115 +1248,24 @@ impl Collector<'_, '_> {
         def
     }
 
-    /// Adds what every `@derive` writes. Generated text is read in a module
-    /// with the names of the derived type's module, where `std` is `std`.
+    /// Declares the conformance of every `@derive`, which has no members: it
+    /// stands at the declaration of the type, in its module.
     fn derives(&mut self) {
-        let mut generated: FxHashMap<usize, usize> = FxHashMap::default();
         for (module, ast, of) in std::mem::take(&mut self.derivable) {
             let mut through = Vec::new();
-            let requested = derive::requested(self.cx, &self.map, module, ast, of, &mut through);
+            let requested = derive::requested(self.cx, &self.map, module, ast, &mut through);
             self.map.used.append(&mut through);
+            let file = self.cx.lookup(ast).file;
             for request in requested {
-                if request.body.is_some() {
-                    self.derive_from_bodies(module, ast, of, request);
-                    continue;
-                }
-                let into = match generated.get(&module) {
-                    Some(&into) => into,
-                    None => {
-                        let into = self.generated_module(module);
-                        generated.insert(module, into);
-                        into
-                    }
-                };
-                self.derive_one(into, of, request);
+                let extend = self.conformance_block(module, file, ast, std::iter::empty(), &[]);
+                self.map.derives.push(Derived {
+                    of,
+                    extend,
+                    at: request.at,
+                    trait_name: request.trait_name,
+                    body: request.body,
+                });
             }
-        }
-    }
-
-    fn generated_module(&mut self, of: usize) -> usize {
-        let data = &self.map.modules[of];
-        let (def, file, outer, mut names) = (data.def, data.file, data.of, data.names.clone());
-        let root = Binding {
-            entity: Entity::Module(self.map.modules[self.map.std_root].def),
-            vis: Vis::Private,
-            import: None,
-        };
-        names.insert(intern("std"), root);
-        self.map.modules.push(ModuleData {
-            def,
-            parent: Some(of),
-            file,
-            children: Vec::new(),
-            names,
-            of: outer,
-        });
-        self.map.modules.len() - 1
-    }
-
-    /// Declares the conformance of a derive from `@derivable` bodies, which
-    /// has no members and no text: it stands at the declaration of `of`.
-    fn derive_from_bodies(
-        &mut self,
-        module: usize,
-        ast: AstId,
-        of: DefId,
-        request: derive::Requested,
-    ) {
-        let derive::Requested {
-            file,
-            at,
-            trait_name,
-            body,
-        } = request;
-        let extend = self.conformance_block(module, file, ast, std::iter::empty(), &[]);
-        self.map.derives.push(Derived {
-            of,
-            extend,
-            file,
-            at,
-            trait_name,
-            body,
-        });
-    }
-
-    fn derive_one(&mut self, module: usize, of: DefId, request: derive::Requested) {
-        let derive::Requested {
-            file,
-            at,
-            trait_name,
-            body,
-        } = request;
-        let (Some(tree), Some(parse)) = (item_tree(self.cx, file), parse_file(self.cx, file))
-        else {
-            return;
-        };
-        let root = parse.syntax();
-        let mut entries = tree.items.iter();
-        for node in root.children() {
-            let Some(item) = AstItem::cast(node) else {
-                continue;
-            };
-            let Some(entry) = entries.find(|i| i.kind == item.syntax().kind()) else {
-                continue;
-            };
-            let AstItem::ExtendItem(block) = item else {
-                continue;
-            };
-            if block.trait_type().is_none() {
-                self.inherent_block(module, file, entry.id, &block, &entry.members);
-                continue;
-            }
-            let listed = block.members().into_iter().flat_map(|l| l.members());
-            let extend = self.conformance_block(module, file, entry.id, listed, &entry.members);
-            self.map.derives.push(Derived {
-                of,
-                extend,
-                file,
-                at,
-                trait_name,
-                body,
-            });
         }
     }
 

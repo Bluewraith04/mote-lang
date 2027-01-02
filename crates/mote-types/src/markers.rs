@@ -209,6 +209,9 @@ pub fn byte_blocks(cx: &Cx<'_>) -> Vec<(Ty, Span)> {
             {
                 return None;
             }
+            if let Some(derived) = map.body_derive(data.def) {
+                return Some((header.self_ty(), derived.at));
+            }
             let (file, node) = declaration(cx, &map, data.def)?;
             let written = ast::ExtendItem::cast(node)?.trait_type()?;
             Some((

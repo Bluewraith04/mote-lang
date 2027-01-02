@@ -302,10 +302,10 @@ E6080 | error | comptime | invalid @when condition | active | - | - | - | -
 E6081 | error | comptime | @when on an unsupported position | active | - | - | - | -
 E6082 | error | comptime | @when field and its initializer disagree | active | - | - | - | -
 E6083 | error | comptime | nested list in @meta | active | - | - | - | -
-E6090 | error | comptime | derive generator reported an error | active | - | - | - | -
-E6091 | error | comptime | derive generator is in the same package | active | - | - | - | -
-E6092 | error | comptime | derive function has the wrong signature or is missing | active | - | - | - | -
-E6093 | error | comptime | derive output does not parse | active | - | - | - | -
+E6090 | error | comptime | retired | retired | - | - | - | -
+E6091 | error | comptime | retired | retired | - | - | - | -
+E6092 | error | comptime | retired | retired | - | - | - | -
+E6093 | error | comptime | retired | retired | - | - | - | -
 E6095 | error | comptime | layout cycle in a comptime evaluation | active | - | - | - | -
 E6100 | error | comptime | @track_caller differs between trait and impl | active | - | - | - | -
 E6101 | error | comptime | @caller_location outside a @track_caller function | active | - | - | - | -

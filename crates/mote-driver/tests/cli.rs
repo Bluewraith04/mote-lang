@@ -209,7 +209,7 @@ fn a_length_that_an_instance_cannot_compute_is_reported() {
 }
 
 #[test]
-fn an_error_in_derived_code_notes_the_expansion() {
+fn a_conflict_with_a_derived_conformance_points_at_the_derive() {
     let folder = scratch("cli-expansion");
     let main = folder.join("main.mote");
     let source = "@derive(Eq)\nstruct P {\n    x: Int\n}\n\nextend P: Eq {\n    \
@@ -218,12 +218,7 @@ fn an_error_in_derived_code_notes_the_expansion() {
     let ran = mote(&["check", text(&main)], &folder.join("cache"));
     assert_eq!(ran.status, Some(1), "{}", ran.stderr);
     assert!(ran.stderr.contains("error[E3051]"), "{}", ran.stderr);
-    assert!(
-        ran.stderr
-            .contains("= note: in this expansion of `@derive(Eq)` at "),
-        "{}",
-        ran.stderr
-    );
+    assert!(ran.stderr.contains("main.mote:1:9"), "{}", ran.stderr);
 }
 
 #[test]

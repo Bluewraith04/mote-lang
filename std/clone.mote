@@ -1,9 +1,42 @@
 //! Copies and default values.
 
+import pkg.reflect.TypeKind
+
 pub trait Clone {
-    fn clone(self) -> Self
+    /// Derived, every field is cloned.
+    @derivable
+    fn clone(self) -> Self {
+        comptime if @type_info<Self>().kind == TypeKind.Enum {
+            comptime for v in @variants<Self>() {
+                if @variant_index(self) == v.index {
+                    return @construct<Self>(
+                        v.index,
+                        f => Clone.clone(@variant_field(self, v.index, f.index)),
+                    )
+                }
+            }
+            // The value is one of the variants.
+            loop {}
+        } else {
+            @construct<Self>(f => Clone.clone(@field(self, f.name)))
+        }
+    }
 }
 
 pub trait Default {
-    fn default() -> Self
+    /// Derived, every field is its default; an enum is its `@default` variant.
+    @derivable
+    fn default() -> Self {
+        comptime if @type_info<Self>().kind == TypeKind.Enum {
+            comptime for v in @variants<Self>() {
+                comptime if v.is_default {
+                    return @construct<Self>(v.index, f => Default.default())
+                }
+            }
+            // A derive refuses an enum with no `@default` variant.
+            loop {}
+        } else {
+            @construct<Self>(f => Default.default())
+        }
+    }
 }

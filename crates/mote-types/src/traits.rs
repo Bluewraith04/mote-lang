@@ -273,9 +273,8 @@ fn compute_predicates(cx: &Cx<'_>, def: DefId) -> Predicates {
     scope.bounds(&node, &mut list);
     emit_all(cx, diags);
     // A derive also bounds each parameter that a field names.
-    if let Some(derived) = map.body_derive(def)
-        && let Some(trait_) = derived.body
-    {
+    if let Some(derived) = map.body_derive(def) {
+        let trait_ = derived.body;
         let params = &generics_of(cx, derived.of).params;
         let types = field_parameters(cx, derived.of).into_iter();
         for at in types.filter(|&at| params[at as usize].constant.is_none()) {
@@ -326,7 +325,7 @@ pub(crate) fn derived_arguments(cx: &Cx<'_>, trait_: DefId, self_ty: Ty) -> Opti
 /// The header of a block that a derive adds from `@derivable` bodies.
 fn derived_conformance(cx: &Cx<'_>, map: &DefMap, def: DefId) -> Option<Conformance> {
     let derived = map.body_derive(def)?;
-    let trait_ = derived.body?;
+    let trait_ = derived.body;
     let self_ty = generics_of(cx, def).self_ty?;
     let args = derived_arguments(cx, trait_, self_ty)?;
     let declared = map.def(trait_).map_or(&[][..], |d| &d.assoc);

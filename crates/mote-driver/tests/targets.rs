@@ -966,13 +966,7 @@ fn no_reflection_data_reaches_an_output() {
     });
     for output in outputs {
         let bytes = std::fs::read(&output).expect("the output is read");
-        for name in [
-            "FieldInfo",
-            "VariantInfo",
-            "TypeInfo",
-            "DeriveInput",
-            "skip",
-        ] {
+        for name in ["FieldInfo", "VariantInfo", "TypeInfo", "skip"] {
             let found = bytes.windows(name.len()).any(|w| w == name.as_bytes());
             assert!(!found, "`{name}` is in {}", output.display());
         }

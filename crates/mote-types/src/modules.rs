@@ -53,7 +53,6 @@ input! {
 
 /// Sets the package that is checked, with `std` beside it.
 pub fn set_package(writer: &mut Writer<'_>, sources: PackageSources) {
-    mote_db::syntax::set_generator(writer, crate::derive::generated_text);
     writer.set::<Package>((), Arc::new(sources), Durability::Low);
     let std = SOURCES.iter().map(|&(path, text)| {
         let file = writer.file_id(NormPath::new(path));

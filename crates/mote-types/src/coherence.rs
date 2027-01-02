@@ -296,7 +296,9 @@ fn members(cx: &Cx<'_>, map: &DefMap, block: &DefData, diags: &mut Vec<Diag>) {
     };
     crate::markers::check_block(cx, map, block, &header, span, diags);
     let needs = declared_unsafe(cx, header.trait_);
-    if needs != declared_unsafe(cx, block.def) {
+    // A derive writes no `unsafe`; only markers of `std` are derived so.
+    let derived = map.body_derive(block.def).is_some();
+    if !derived && needs != declared_unsafe(cx, block.def) {
         diags.push(if needs {
             error(
                 Code::E4203,

@@ -108,7 +108,7 @@ fn every_code_has_a_case_of_each_kind() {
     // Those that need a limit or a file system set up are in `limits.rs`.
     // E6020 points into the function of `std` that reaches the running program.
     let generated = [
-        "E1012", "E2551", "E2552", "E2553", "E6006", "E6020", "E6072", "E6090",
+        "E1012", "E2551", "E2552", "E2553", "E6006", "E6020", "E6072",
     ];
     let missing: Vec<String> = codes
         .iter()

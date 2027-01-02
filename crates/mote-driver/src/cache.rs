@@ -9,8 +9,6 @@ use std::sync::{Arc, Mutex, OnceLock};
 
 use mote_base::{Fingerprint, StableHasher};
 use mote_db::store::{Lookup, Store};
-use mote_types::DeriveStore;
-
 /// Changes when what is stored changes meaning.
 const FORMAT: u32 = 2;
 
@@ -114,24 +112,5 @@ impl Cache {
             .into_iter()
             .map(|note| format!("warning[W8020]: persisted cache entry ignored: {note}"))
             .collect()
-    }
-}
-
-impl DeriveStore for Cache {
-    fn load(&self, made_from: &[u8]) -> Option<Vec<u8>> {
-        self.get(
-            "derive",
-            KeyBuilder::new("derive").bytes(made_from).finish(),
-        )
-    }
-
-    fn save(&self, made_from: &[u8], output: &[u8]) {
-        let key = KeyBuilder::new("derive").bytes(made_from).finish();
-        self.put("derive", key, output);
-    }
-
-    fn discard(&self, made_from: &[u8]) {
-        let key = KeyBuilder::new("derive").bytes(made_from).finish();
-        self.reject("derive", key);
     }
 }
