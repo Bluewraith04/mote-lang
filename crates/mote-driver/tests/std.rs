@@ -49,6 +49,15 @@ fn counted_objects_count_promote_and_die() {
 }
 
 #[test]
+fn a_reused_block_holds_a_list_of_its_own_length() {
+    for flags in [&["--check-unsafe"][..], &[]] {
+        let (native, wasm) = on_both("reuse", flags);
+        assert_eq!(native.stdout, "2:\n2:\n", "{}", native.stderr);
+        assert_eq!(native, wasm);
+    }
+}
+
+#[test]
 fn a_count_that_cannot_grow_and_a_foreign_owner_fault() {
     for (name, message) in [
         ("count_overflow", "fault: refcount overflow"),

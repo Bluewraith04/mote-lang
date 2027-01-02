@@ -1,0 +1,22 @@
+fn hex(value: Int) -> String {
+    var out = String.new()
+    if value >= 16 {
+        out = hex(value / 16)
+    }
+    out.push((48 + (value % 16)) as UInt8 as Char)
+    out
+}
+
+fn main() {
+    var long = String.new()
+    var i = 0
+    while i < 6 {
+        long.push_str("[420000]")
+        i += 1
+    }
+    println(hex(42))
+    var out = String.new()
+    out.push_str(hex(42).as_str())
+    assert_eq(out.len(), 2)
+    println(out)
+}

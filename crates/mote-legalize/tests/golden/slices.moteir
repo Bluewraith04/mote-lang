@@ -99,11 +99,11 @@ b0():
 }
 
 func @std.list.arena_of(i64) -> i64 level=L0 ptr=64 {
-  loc l0 = 13:4204
-  loc l1 = 13:4316
-  loc l2 = 13:4203
-  loc l3 = 13:4202
-  loc l4 = 13:4308
+  loc l0 = 13:4320
+  loc l1 = 13:4432
+  loc l2 = 13:4319
+  loc l3 = 13:4318
+  loc l4 = 13:4424
 b0(%0: i64):
   %1: i64 = iconst 12
   %2: i64, %3: i1 = add_ovf_u %0, %1 !loc l0
@@ -139,7 +139,7 @@ b9():
 }
 
 func @std.list.block_align<UInt8>() -> i64 level=L0 ptr=64 {
-  loc l0 = 13:2349
+  loc l0 = 13:2465
 b0():
   %0: i64 = call @std.mem.alignment<UInt8>() : () -> i64 !loc l0
   %1: i64 = iconst 16
@@ -155,9 +155,9 @@ b3():
 }
 
 func @std.list.first_at<UInt8>() -> i64 level=L0 ptr=64 {
-  loc l0 = 13:2557
-  loc l1 = 13:2579
-  loc l2 = 13:2578
+  loc l0 = 13:2673
+  loc l1 = 13:2695
+  loc l2 = 13:2694
 b0():
   %0: i64 = call @std.list.block_align<UInt8>() : () -> i64 !loc l0
   %1: i64 = iconst 32
@@ -188,14 +188,14 @@ b8():
 }
 
 func @std.list.list_free<UInt8>(i64) -> () level=L0 ptr=64 {
-  loc l0 = 13:5479
-  loc l1 = 13:5648
-  loc l2 = 13:5640
-  loc l3 = 13:5696
-  loc l4 = 13:5723
-  loc l5 = 13:5712
-  loc l6 = 13:5734
-  loc l7 = 13:5678
+  loc l0 = 13:5595
+  loc l1 = 13:5764
+  loc l2 = 13:5756
+  loc l3 = 13:5812
+  loc l4 = 13:5839
+  loc l5 = 13:5828
+  loc l6 = 13:5850
+  loc l7 = 13:5794
 b0(%0: i64):
   %1: i64 = call @std.list.arena_of(%0) : (i64) -> i64 !loc l0
   %2: i64 = iconst 0
@@ -3433,11 +3433,11 @@ b0():
 }
 
 func @std.list.arena_of(i64) -> i64 level=L1 ptr=64 {
-  loc l0 = 13:4204
-  loc l1 = 13:4316
-  loc l2 = 13:4203
-  loc l3 = 13:4202
-  loc l4 = 13:4308
+  loc l0 = 13:4320
+  loc l1 = 13:4432
+  loc l2 = 13:4319
+  loc l3 = 13:4318
+  loc l4 = 13:4424
 b0(%0: i64):
   %1: i64 = iconst 12
   %2: i64, %3: i1 = add_ovf_u %0, %1 !loc l0
@@ -3473,7 +3473,7 @@ b9():
 }
 
 func @std.list.block_align<UInt8>() -> i64 level=L1 ptr=64 {
-  loc l0 = 13:2349
+  loc l0 = 13:2465
 b0():
   %0: i64 = call @std.mem.alignment<UInt8>() : () -> i64 !loc l0
   %1: i64 = iconst 16
@@ -3489,9 +3489,9 @@ b3():
 }
 
 func @std.list.first_at<UInt8>() -> i64 level=L1 ptr=64 {
-  loc l0 = 13:2557
-  loc l1 = 13:2579
-  loc l2 = 13:2578
+  loc l0 = 13:2673
+  loc l1 = 13:2695
+  loc l2 = 13:2694
 b0():
   %0: i64 = call @std.list.block_align<UInt8>() : () -> i64 !loc l0
   %1: i64 = iconst 32
@@ -3522,14 +3522,14 @@ b8():
 }
 
 func @std.list.list_free<UInt8>(i64) -> () level=L1 ptr=64 {
-  loc l0 = 13:5479
-  loc l1 = 13:5648
-  loc l2 = 13:5640
-  loc l3 = 13:5696
-  loc l4 = 13:5723
-  loc l5 = 13:5712
-  loc l6 = 13:5734
-  loc l7 = 13:5678
+  loc l0 = 13:5595
+  loc l1 = 13:5764
+  loc l2 = 13:5756
+  loc l3 = 13:5812
+  loc l4 = 13:5839
+  loc l5 = 13:5828
+  loc l6 = 13:5850
+  loc l7 = 13:5794
 b0(%0: i64):
   %1: i64 = call @std.list.arena_of(%0) : (i64) -> i64 !loc l0
   %2: i64 = iconst 0
@@ -6756,11 +6756,11 @@ b0():
 }
 
 func @std.list.arena_of(i64) -> i64 level=L2 ptr=64 abi {
-  loc l0 = 13:4204
-  loc l1 = 13:4202
-  loc l2 = 13:4316
-  loc l3 = 13:4308
-  loc l4 = 13:4203
+  loc l0 = 13:4320
+  loc l1 = 13:4318
+  loc l2 = 13:4432
+  loc l3 = 13:4424
+  loc l4 = 13:4319
 b0(%0: i64):
   %1: i64 = iconst 12
   %2: i64, %3: i1 = add_ovf_u %0, %1 !loc l0
@@ -6796,7 +6796,7 @@ b9() cold:
 }
 
 func @std.list.block_align<UInt8>() -> i64 level=L2 ptr=64 abi {
-  loc l0 = 13:2349
+  loc l0 = 13:2465
 b0():
   %0: i64 = call @std.mem.alignment<UInt8>() : () -> i64 !loc l0
   %1: i64 = iconst 16
@@ -6812,9 +6812,9 @@ b3(%4: i64):
 }
 
 func @std.list.first_at<UInt8>() -> i64 level=L2 ptr=64 abi {
-  loc l0 = 13:2557
-  loc l1 = 13:2579
-  loc l2 = 13:2578
+  loc l0 = 13:2673
+  loc l1 = 13:2695
+  loc l2 = 13:2694
 b0():
   %0: i64 = call @std.list.block_align<UInt8>() : () -> i64 !loc l0
   %1: i64 = iconst 32
@@ -6845,14 +6845,14 @@ b8() cold:
 }
 
 func @std.list.list_free<UInt8>(i64) -> () level=L2 ptr=64 abi {
-  loc l0 = 13:5479
-  loc l1 = 13:5648
-  loc l2 = 13:5640
-  loc l3 = 13:5696
-  loc l4 = 13:5723
-  loc l5 = 13:5712
-  loc l6 = 13:5734
-  loc l7 = 13:5678
+  loc l0 = 13:5595
+  loc l1 = 13:5764
+  loc l2 = 13:5756
+  loc l3 = 13:5812
+  loc l4 = 13:5839
+  loc l5 = 13:5828
+  loc l6 = 13:5850
+  loc l7 = 13:5794
 b0(%0: i64):
   %1: i64 = call @std.list.arena_of(%0) : (i64) -> i64 !loc l0
   %2: i64 = iconst 0
@@ -10090,11 +10090,11 @@ b0():
 }
 
 func @std.list.arena_of(i32) -> i32 level=L2 ptr=32 abi {
-  loc l0 = 13:4204
-  loc l1 = 13:4202
-  loc l2 = 13:4316
-  loc l3 = 13:4308
-  loc l4 = 13:4203
+  loc l0 = 13:4320
+  loc l1 = 13:4318
+  loc l2 = 13:4432
+  loc l3 = 13:4424
+  loc l4 = 13:4319
 b0(%0: i32):
   %1: i32 = iconst 12
   %2: i32, %3: i1 = add_ovf_u %0, %1 !loc l0
@@ -10130,7 +10130,7 @@ b9() cold:
 }
 
 func @std.list.block_align<UInt8>() -> i32 level=L2 ptr=32 abi {
-  loc l0 = 13:2349
+  loc l0 = 13:2465
 b0():
   %0: i32 = call @std.mem.alignment<UInt8>() : () -> i32 !loc l0
   %1: i32 = iconst 16
@@ -10146,9 +10146,9 @@ b3(%4: i32):
 }
 
 func @std.list.first_at<UInt8>() -> i32 level=L2 ptr=32 abi {
-  loc l0 = 13:2557
-  loc l1 = 13:2579
-  loc l2 = 13:2578
+  loc l0 = 13:2673
+  loc l1 = 13:2695
+  loc l2 = 13:2694
 b0():
   %0: i32 = call @std.list.block_align<UInt8>() : () -> i32 !loc l0
   %1: i32 = iconst 32
@@ -10179,14 +10179,14 @@ b8() cold:
 }
 
 func @std.list.list_free<UInt8>(i32) -> () level=L2 ptr=32 abi {
-  loc l0 = 13:5479
-  loc l1 = 13:5648
-  loc l2 = 13:5640
-  loc l3 = 13:5696
-  loc l4 = 13:5723
-  loc l5 = 13:5712
-  loc l6 = 13:5734
-  loc l7 = 13:5678
+  loc l0 = 13:5595
+  loc l1 = 13:5764
+  loc l2 = 13:5756
+  loc l3 = 13:5812
+  loc l4 = 13:5839
+  loc l5 = 13:5828
+  loc l6 = 13:5850
+  loc l7 = 13:5794
 b0(%0: i32):
   %1: i32 = call @std.list.arena_of(%0) : (i32) -> i32 !loc l0
   %2: i32 = iconst 0

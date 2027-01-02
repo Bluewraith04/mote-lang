@@ -79,10 +79,12 @@ pub(pkg) unsafe fn word_at(at: USize) -> USize {
     }
 }
 
+/// Fills the 8 bytes of a word of a header, which compiled code reads as one
+/// `Int` on every target.
 unsafe fn set_word_at(at: USize, value: USize) {
     // SAFETY: the caller states the word.
     unsafe {
-        (at as UnsafeMutablePointer<USize>).initialize(value)
+        (at as UnsafeMutablePointer<UInt64>).initialize(value as UInt64)
     }
 }
 
