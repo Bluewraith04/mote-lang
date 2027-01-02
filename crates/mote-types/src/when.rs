@@ -1,7 +1,7 @@
 //! `@when`: whether a part of the program exists in this build.
 
 use mote_base::{Arch, Code, Diag, FileId, Os, Span, Target};
-use mote_syntax::ast::{self, AstNode};
+use mote_syntax::ast::{self, AstNode, HasBody};
 use mote_syntax::{SyntaxKind, SyntaxNode, literals};
 
 use crate::config::BuildConfig;
@@ -17,15 +17,30 @@ pub(crate) fn attr_name(attr: &ast::Attr) -> String {
         .unwrap_or_default()
 }
 
+/// Whether `@derive` on an `extend` block asks for the rest of a trait.
+fn takes_rest(node: &SyntaxNode, attr: &ast::Attr) -> bool {
+    let block = ast::ExtendItem::cast(node.clone());
+    block.is_none_or(|b| b.trait_type().is_some() && attr.args().next().is_none())
+}
+
+/// Whether a node is a function of a trait, with a body.
+fn has_trait_body(node: &SyntaxNode) -> bool {
+    let in_trait = std::iter::successors(node.parent(), SyntaxNode::parent)
+        .any(|n| n.kind() == SyntaxKind::TRAIT_ITEM);
+    let body = ast::FnItem::cast(node.clone()).and_then(|f| f.body());
+    in_trait && body.is_some()
+}
+
 /// Whether a node takes the attribute `name`, which is not `@when`.
 fn takes(node: SyntaxKind, name: &str) -> bool {
     use SyntaxKind::*;
     match name {
-        // Any item, field or variant carries user data.
-        "meta" => matches!(
+        // : any item, field or variant carries user data.
+        "" => matches!(
             node,
             FN_ITEM
                 | STRUCT_ITEM
+                | CLASS_ITEM
                 | ENUM_ITEM
                 | TRAIT_ITEM
                 | EXTEND_ITEM
@@ -35,14 +50,15 @@ fn takes(node: SyntaxKind, name: &str) -> bool {
                 | ASSOC_CONST
                 | ASSOC_TYPE
                 | FIELD
+                | CLASS_FIELD
                 | TUPLE_FIELD
                 | VARIANT
         ),
-        "derive" => matches!(node, STRUCT_ITEM | CLASS_ITEM | ENUM_ITEM),
+        "derive" => matches!(node, STRUCT_ITEM | CLASS_ITEM | ENUM_ITEM | EXTEND_ITEM),
         "move_only" => matches!(node, STRUCT_ITEM | ENUM_ITEM),
         "borrow" => matches!(node, STRUCT_ITEM | ENUM_ITEM),
         "borrows_from" | "no_dyn" => node == FN_ITEM,
-        "derive_fn" | "test" => node == FN_ITEM,
+        "derivable" | "test" => node == FN_ITEM,
         "default" | "display" => node == VARIANT,
         _ => false,
     }
@@ -61,12 +77,12 @@ pub(crate) fn admit(config: BuildConfig, file: FileId, node: &SyntaxNode) -> (bo
                 diags: &mut diags,
             };
             keep &= eval.all(&attr);
-        } else if attr_name(&attr) == "meta" && nests_lists(&attr) {
+        } else if attr.name().is_none() && nests_lists(&attr) {
             diags.push(error(
                 Code::E6083,
                 node_span(file, attr.syntax()),
-                "a list of `@meta` cannot hold a list",
-                "The values of `@meta` are literals and lists of literals.",
+                "a list of `@(..)` cannot hold a list",
+                "The values of `@(..)` are literals and lists of literals.",
                 "write one level of list",
             ));
         } else if attr_name(&attr) == "move_only" && !takes(node.kind(), "move_only") {
@@ -83,6 +99,30 @@ pub(crate) fn admit(config: BuildConfig, file: FileId, node: &SyntaxNode) -> (bo
                 node_span(file, attr.syntax()),
                 "`@borrow` is not allowed here",
                 "A class refers to an object of the heap, so it is not a borrow type.",
+                "remove the attribute",
+            ));
+        } else if attr_name(&attr) == "derive" && !takes_rest(node, &attr) {
+            diags.push(error(
+                Code::E2019,
+                node_span(file, attr.syntax()),
+                "`@derive` is not allowed here",
+                "On an `extend` block of a trait, `@derive` takes no argument.",
+                "write `@derive extend Type: Trait`",
+            ));
+        } else if attr_name(&attr) == "derivable" && !has_trait_body(node) {
+            diags.push(error(
+                Code::E2019,
+                node_span(file, attr.syntax()),
+                "`@derivable` is not allowed here",
+                "A method of a trait that has a body is marked `@derivable`.",
+                "remove the attribute",
+            ));
+        } else if attr.name().is_none() && !takes(node.kind(), "") {
+            diags.push(error(
+                Code::E2019,
+                node_span(file, attr.syntax()),
+                "`@(..)` is not allowed here",
+                "An item, a field or a variant carries `@(..)`.",
                 "remove the attribute",
             ));
         } else if !takes(node.kind(), &attr_name(&attr)) {

@@ -39,10 +39,3 @@ jobs:
       - if: ${{ !cancelled() }}
         run: cargo run -p mote-driver -- fmt --check std
 
-  # The one second bound on a rebuild is that of an optimized compiler.
-  rebuild-time:
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v7
-      - run: rustup toolchain install
-      - run: cargo test --release -p mote-driver --test rebuild

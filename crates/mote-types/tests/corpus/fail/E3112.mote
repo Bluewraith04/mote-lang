@@ -4,4 +4,8 @@ enum Way { //~ E3112
     Down,
 }
 
+enum Bare { A, B } //~ E3112
+
+@derive extend Bare: Default {}
+
 fn main() {}

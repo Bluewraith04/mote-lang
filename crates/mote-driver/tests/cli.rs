@@ -209,7 +209,7 @@ fn a_length_that_an_instance_cannot_compute_is_reported() {
 }
 
 #[test]
-fn an_error_in_derived_code_notes_the_expansion() {
+fn a_conflict_with_a_derived_conformance_points_at_the_derive() {
     let folder = scratch("cli-expansion");
     let main = folder.join("main.mote");
     let source = "@derive(Eq)\nstruct P {\n    x: Int\n}\n\nextend P: Eq {\n    \
@@ -218,12 +218,7 @@ fn an_error_in_derived_code_notes_the_expansion() {
     let ran = mote(&["check", text(&main)], &folder.join("cache"));
     assert_eq!(ran.status, Some(1), "{}", ran.stderr);
     assert!(ran.stderr.contains("error[E3051]"), "{}", ran.stderr);
-    assert!(
-        ran.stderr
-            .contains("= note: in this expansion of `@derive(Eq)` at "),
-        "{}",
-        ran.stderr
-    );
+    assert!(ran.stderr.contains("main.mote:1:9"), "{}", ran.stderr);
 }
 
 #[test]
@@ -289,6 +284,183 @@ fn main() {}
         let at = format!("main.mote:{line}:");
         assert!(ran.stderr.contains(&at), "{at} {}", ran.stderr);
     }
+}
+
+#[test]
+fn a_derive_of_bodies_says_what_keeps_it_from_deriving() {
+    let folder = scratch("cli-derivable");
+    let main = folder.join("main.mote");
+    let source = r#"trait Size {
+    @derivable
+    fn size(self) -> Int {
+        var total = 0
+        comptime for f in @fields<Self>() {
+            total += @field(self, f.name).size()
+        }
+        total
+    }
+}
+
+trait Open {
+    fn open(self) -> Int
+}
+
+struct Hand {
+    a: Int
+}
+
+extend Hand: Size {}
+
+@derive(Open)
+struct A {}
+
+struct Opaque {}
+
+@derive(Size)
+struct C {
+    inner: Opaque
+}
+
+@derivable
+fn loose() {}
+
+fn main() {}
+"#;
+    std::fs::write(&main, source).expect("the file is written");
+    let ran = mote(&["check", text(&main)], &folder.join("cache"));
+    assert_eq!(ran.status, Some(1), "{}", ran.stderr);
+    for code in ["E3041", "E3110", "E3111", "E2019"] {
+        let found = format!("error[{code}]");
+        assert!(ran.stderr.contains(&found), "{code} {}", ran.stderr);
+    }
+}
+
+#[test]
+fn a_derive_of_bodies_reads_the_parameters_of_the_trait_and_the_type() {
+    let folder = scratch("cli-derivable-parameters");
+    let main = folder.join("main.mote");
+    // A trait of the program named as one of `std`, a defaulted parameter and
+    // a const parameter.
+    let source = r#"trait Eq<R = Int> {
+    @derivable
+    fn same(self) -> Int {
+        5
+    }
+}
+
+extend Bool: Eq {
+    fn same(self) -> Int {
+        1
+    }
+}
+
+extend<T, const N: USize> [T; N]: Eq {
+    fn same(self) -> Int {
+        2
+    }
+}
+
+@derive(Eq)
+struct A<const N: USize> {
+    x: Bool
+    data: [Int; N]
+}
+
+fn main() {
+    let a = A { x: true, data: [1, 2] }
+    println(a.same())
+}
+"#;
+    std::fs::write(&main, source).expect("the file is written");
+    let ran = mote(&["run", text(&main)], &folder.join("cache"));
+    assert_eq!(ran.stdout, "5\n", "{}", ran.stderr);
+
+    let source = r#"trait Conv<T> {
+    @derivable
+    fn conv(self) -> Int {
+        1
+    }
+}
+
+@derive(Conv)
+struct A {}
+
+fn main() {}
+"#;
+    std::fs::write(&main, source).expect("the file is written");
+    let ran = mote(&["check", text(&main)], &folder.join("cache"));
+    assert!(ran.stderr.contains("error[E3110]"), "{}", ran.stderr);
+}
+
+#[test]
+fn a_derive_extend_sees_the_fields_its_own_module_sees() {
+    let folder = scratch("cli-derivable-visibility");
+    let write = |name: &str, source: &str| {
+        std::fs::write(folder.join(name), source).expect("the file is written");
+    };
+    let main = folder.join("main.mote");
+    write(
+        "tr.mote",
+        r#"pub trait Peek<R = Int> {
+    @derivable
+    fn peek(self) -> Int {
+        var seen = 0
+        comptime for f in @fields<Self>() {
+            seen += 1
+        }
+        seen
+    }
+}
+"#,
+    );
+    write(
+        "a.mote",
+        r#"import pkg.tr.Peek
+
+pub struct Account {
+    secret: Int
+}
+
+extend Account {
+    pub fn open() -> Account {
+        Account { secret: 7 }
+    }
+}
+
+@derive
+extend Account: Peek<Int> {}
+"#,
+    );
+    write(
+        "main.mote",
+        r#"import pkg.a.Account
+import pkg.tr.Peek
+
+fn count<T: Peek<Int>>(value: T) -> Int {
+    value.peek()
+}
+
+fn main() {
+    println(count(Account.open()))
+}
+"#,
+    );
+    let ran = mote(&["run", text(&main)], &folder.join("cache"));
+    assert_eq!(ran.stdout, "1\n", "{}", ran.stderr);
+
+    write(
+        "main.mote",
+        r#"import pkg.a.Account
+import pkg.tr.Peek
+
+@derive
+extend Account: Peek<Bool> {}
+
+fn main() {}
+"#,
+    );
+    let ran = mote(&["check", text(&main)], &folder.join("cache"));
+    assert!(ran.stderr.contains("error[E3110]"), "{}", ran.stderr);
 }
 
 #[test]
@@ -462,4 +634,16 @@ fn a_missing_file_is_an_error() {
     let ran = run("cli-missing", &["check", "no/such/file.mote"]);
     assert_eq!(ran.status, Some(1), "{}", ran.stderr);
     assert!(ran.stderr.contains("error["), "{}", ran.stderr);
+}
+
+#[test]
+fn a_flag_set_takes_only_a_fieldless_enum() {
+    let folder = scratch("cli-flag-set");
+    let main = folder.join("main.mote");
+    let source = "import std.flags.FlagSet\n\nfn main() {\n    \
+                  let set: FlagSet<Int> = Default.default()\n    println(set.bits())\n}\n";
+    std::fs::write(&main, source).expect("the file is written");
+    let ran = mote(&["check", text(&main)], &folder.join("cache"));
+    assert_eq!(ran.status, Some(1), "{}", ran.stderr);
+    assert!(ran.stderr.contains("takes an enum"), "{}", ran.stderr);
 }

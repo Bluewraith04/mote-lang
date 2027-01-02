@@ -3,4 +3,16 @@ struct Line {
     from: Int,
 }
 
+struct Wide {
+    n: Int,
+}
+
+struct Narrow { //~ E3110
+    n: Int,
+}
+
+@derive extend Wide: Eq<Narrow> {} //~ E3110
+
+@derive extend Narrow: Display {}
+
 fn main() {}

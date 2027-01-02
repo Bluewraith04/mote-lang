@@ -1,5 +1,6 @@
 //! Hashing: a value feeds itself to a `Hasher`.
 
+import pkg.reflect.TypeKind
 import pkg.rt.sys
 
 /// What a value is fed to.
@@ -67,7 +68,24 @@ pub trait Hasher {
 
 /// Equal values feed a hasher the same.
 pub trait Hash: Eq {
-    fn hash<H: Hasher>(self, var h: H)
+    /// Derived, the position of the variant and then every field.
+    @derivable
+    fn hash<H: Hasher>(self, var h: H) {
+        comptime if @type_info<Self>().kind == TypeKind.Enum {
+            comptime for v in @variants<Self>() {
+                if @variant_index(self) == v.index {
+                    h.write_u32(v.index as UInt32)
+                    comptime for f in v.fields {
+                        Hash.hash(@variant_field(self, v.index, f.index), var h)
+                    }
+                }
+            }
+        } else {
+            comptime for f in @fields<Self>() {
+                Hash.hash(@field(self, f.name), var h)
+            }
+        }
+    }
 }
 
 extend Int8: Hash {

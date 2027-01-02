@@ -155,7 +155,7 @@ pub struct VariantInfo {
     pub display: StrSlice?
 }
 
-/// One `key = value` of an `@meta` attribute.
+/// One `key = value` of `@(..)`.
 @borrow
 pub struct MetaEntry {
     pub key: String
@@ -164,67 +164,6 @@ pub struct MetaEntry {
 
 @borrow
 pub enum MetaValue { Bool(Bool), Int(Int), Float(Float), Str(String), List(Slice<MetaValue>) }
-
-pub enum ItemKind { Struct, Class, Enum }
-
-pub enum Vis { Private, Pkg, Pub }
-
-pub enum VariantShape { Unit, Tuple, Named }
-
-/// A declaration as it is written, which a derive generator reads.
-@borrow
-pub struct DeriveInput {
-    pub kind: ItemKind
-    pub name: String
-    pub vis: Vis
-    pub generics: Slice<GenericParamInfo>
-    /// The `where` clause, or `""`.
-    pub where_text: String
-    pub fields: Slice<DeriveField>
-    pub variants: Slice<DeriveVariant>
-    pub meta: Slice<MetaEntry>
-    pub doc: String
-}
-
-pub struct GenericParamInfo {
-    pub name: String
-    pub is_const: Bool
-    /// The bounds of a type parameter, the type of a const parameter.
-    pub bounds_text: String
-    pub default_text: String
-}
-
-@borrow
-pub struct DeriveField {
-    /// `"0"`, `"1"` and so on for the fields of a tuple struct or variant.
-    pub name: String
-    pub ty_text: String
-    /// The positions of the parameters that the type text names.
-    pub uses_params: Slice<Int>
-    pub meta: Slice<MetaEntry>
-    pub doc: String
-}
-
-@borrow
-pub struct DeriveVariant {
-    pub name: String
-    pub shape: VariantShape
-    pub fields: Slice<DeriveField>
-    pub discr_text: String
-    pub meta: Slice<MetaEntry>
-    pub doc: String
-}
-
-pub struct DeriveOutput {
-    /// Whole items, as source text.
-    pub items: String
-    pub errors: List<DeriveError>
-}
-
-pub struct DeriveError {
-    pub message: String
-    pub field: Int?
-}
 
 extend TypeKind: Eq {
     fn eq(self, other: TypeKind) -> Bool {
@@ -274,72 +213,6 @@ extend TypeKind: Debug {
             TypeKind.Weak => f.write("Weak"),
             TypeKind.Pointer => f.write("Pointer"),
             TypeKind.Other => f.write("Other"),
-        }
-    }
-}
-
-extend ItemKind: Eq {
-    fn eq(self, other: ItemKind) -> Bool {
-        self as Int32 == other as Int32
-    }
-}
-
-extend ItemKind: Clone {
-    fn clone(self) -> Self {
-        self
-    }
-}
-
-extend ItemKind: Debug {
-    fn fmt(self, var f: Formatter) -> Result<Null, FmtError> {
-        match self {
-            ItemKind.Struct => f.write("Struct"),
-            ItemKind.Class => f.write("Class"),
-            ItemKind.Enum => f.write("Enum"),
-        }
-    }
-}
-
-extend Vis: Eq {
-    fn eq(self, other: Vis) -> Bool {
-        self as Int32 == other as Int32
-    }
-}
-
-extend Vis: Clone {
-    fn clone(self) -> Self {
-        self
-    }
-}
-
-extend Vis: Debug {
-    fn fmt(self, var f: Formatter) -> Result<Null, FmtError> {
-        match self {
-            Vis.Private => f.write("Private"),
-            Vis.Pkg => f.write("Pkg"),
-            Vis.Pub => f.write("Pub"),
-        }
-    }
-}
-
-extend VariantShape: Eq {
-    fn eq(self, other: VariantShape) -> Bool {
-        self as Int32 == other as Int32
-    }
-}
-
-extend VariantShape: Clone {
-    fn clone(self) -> Self {
-        self
-    }
-}
-
-extend VariantShape: Debug {
-    fn fmt(self, var f: Formatter) -> Result<Null, FmtError> {
-        match self {
-            VariantShape.Unit => f.write("Unit"),
-            VariantShape.Tuple => f.write("Tuple"),
-            VariantShape.Named => f.write("Named"),
         }
     }
 }

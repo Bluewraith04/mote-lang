@@ -1,0 +1,156 @@
+//! Sets of the variants of a fieldless enum.
+
+import pkg.clone.Default
+import pkg.cmp.Eq
+import pkg.fmt.Debug
+import pkg.fmt.FmtError
+import pkg.fmt.Formatter
+import pkg.ops.BitAnd
+import pkg.ops.BitNot
+import pkg.ops.BitOr
+import pkg.ops.BitXor
+import pkg.reflect.TypeKind
+
+/// A set of the variants of `E`, the variant at position `n` being bit `n`.
+@derive(Eq, Hash, Clone)
+pub struct FlagSet<E> {
+    mask: UInt64
+}
+
+/// The empty set.
+extend<E> FlagSet<E>: Default {
+    fn default() -> FlagSet<E> {
+        FlagSet.empty()
+    }
+}
+
+/// Stops the build unless `E` is an enum of at most 64 variants without payload.
+fn check<E>() {
+    comptime if @type_info<E>().kind != TypeKind.Enum {
+        @compile_error("`FlagSet` takes an enum")
+    } else {
+        comptime for v in @variants<E>() {
+            comptime if v.fields.len() > 0 {
+                @compile_error("`FlagSet` takes an enum whose variants have no payload")
+            }
+            comptime if v.index >= 64 {
+                @compile_error("`FlagSet` takes an enum of at most 64 variants")
+            }
+        }
+    }
+}
+
+/// The bit of one variant.
+fn bit<E>(flag: E) -> UInt64 {
+    check<E>()
+    comptime if @type_info<E>().kind == TypeKind.Enum {
+        1u64 << (@variant_index(flag) as UInt64)
+    } else {
+        0u64
+    }
+}
+
+/// The bits of every variant.
+fn every<E>() -> UInt64 {
+    check<E>()
+    var mask = 0u64
+    comptime for v in @variants<E>() {
+        mask = mask | (1u64 << (v.index as UInt64))
+    }
+    mask
+}
+
+extend<E> FlagSet<E> {
+    pub fn empty() -> FlagSet<E> {
+        check<E>()
+        FlagSet { mask: 0 }
+    }
+
+    pub fn all() -> FlagSet<E> {
+        FlagSet { mask: every<E>() }
+    }
+
+    /// The set of one flag.
+    pub fn of(flag: E) -> FlagSet<E> {
+        FlagSet { mask: bit(flag) }
+    }
+
+    /// The set with these bits, `null` if one of them names no variant.
+    pub fn from_bits(bits: UInt64) -> FlagSet<E>? {
+        if bits & ~every<E>() != 0 {
+            return null
+        }
+        Option.Some(FlagSet { mask: bits })
+    }
+
+    pub fn bits(self) -> UInt64 {
+        self.mask
+    }
+
+    pub fn contains(self, flag: E) -> Bool {
+        self.mask & bit(flag) != 0
+    }
+
+    pub fn insert(var self, flag: E) {
+        self.mask = self.mask | bit(flag)
+    }
+
+    pub fn remove(var self, flag: E) {
+        self.mask = self.mask & ~bit(flag)
+    }
+
+    pub fn toggle(var self, flag: E) {
+        self.mask = self.mask ^ bit(flag)
+    }
+}
+
+extend<E> FlagSet<E>: BitOr {
+    type Output = FlagSet<E>
+
+    fn bitor(self, rhs: FlagSet<E>) -> FlagSet<E> {
+        FlagSet { mask: self.mask | rhs.mask }
+    }
+}
+
+extend<E> FlagSet<E>: BitAnd {
+    type Output = FlagSet<E>
+
+    fn bitand(self, rhs: FlagSet<E>) -> FlagSet<E> {
+        FlagSet { mask: self.mask & rhs.mask }
+    }
+}
+
+extend<E> FlagSet<E>: BitXor {
+    type Output = FlagSet<E>
+
+    fn bitxor(self, rhs: FlagSet<E>) -> FlagSet<E> {
+        FlagSet { mask: self.mask ^ rhs.mask }
+    }
+}
+
+extend<E> FlagSet<E>: BitNot {
+    type Output = FlagSet<E>
+
+    fn bitnot(self) -> FlagSet<E> {
+        FlagSet { mask: ~self.mask & every<E>() }
+    }
+}
+
+extend<E> FlagSet<E>: Debug {
+    fn fmt(self, var f: Formatter) -> Result<Null, FmtError> {
+        var written = false
+        comptime for v in @variants<E>() {
+            if self.mask & (1u64 << (v.index as UInt64)) != 0 {
+                if written {
+                    f.write(" | ")?
+                }
+                f.write(v.name)?
+                written = true
+            }
+        }
+        if !written {
+            f.write("0")?
+        }
+        Result.Ok(null)
+    }
+}

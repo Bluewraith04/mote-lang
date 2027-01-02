@@ -10,7 +10,7 @@ use support::{
 };
 
 /// Programs that start and end.
-const PROGRAMS: [&str; 66] = [
+const PROGRAMS: [&str; 67] = [
     "branch_values",
     "class_traits",
     "classes",
@@ -36,6 +36,7 @@ const PROGRAMS: [&str; 66] = [
     "reflect",
     "construct",
     "variant_field",
+    "derivable",
     "hello",
     "structs",
     "enums",
@@ -942,6 +943,19 @@ fn a_variant_field_is_read_in_place_and_faults_on_another_variant() {
 }
 
 #[test]
+fn a_derivable_body_serves_each_type_on_all_back_ends() {
+    let (jit, native, wasm) = on_all("derivable");
+    let expected = "pkg.Point x=int y=int\ndescribed\n\
+        pkg.Named<Int64> name=n value=int\ndescribed\n\
+        pkg.Shape.Rect int int\ndescribed\npkg.Shape.Empty\ndescribed\n\
+        pkg.shapes.Account balance=int\ndescribed\npkg.Point x=int y=int\nledger\n1\n\
+        Later { n: 0 }\nfalse\nLocal { q: 1 }\n";
+    assert_eq!(jit.stdout, expected, "{}", jit.stderr);
+    assert_eq!(jit, native);
+    assert_eq!(jit, wasm);
+}
+
+#[test]
 fn no_reflection_data_reaches_an_output() {
     let folder = scratch("targets-no-reflection");
     let cache = folder.join("cache");
@@ -953,13 +967,7 @@ fn no_reflection_data_reaches_an_output() {
     });
     for output in outputs {
         let bytes = std::fs::read(&output).expect("the output is read");
-        for name in [
-            "FieldInfo",
-            "VariantInfo",
-            "TypeInfo",
-            "DeriveInput",
-            "skip",
-        ] {
+        for name in ["FieldInfo", "VariantInfo", "TypeInfo", "skip"] {
             let found = bytes.windows(name.len()).any(|w| w == name.as_bytes());
             assert!(!found, "`{name}` is in {}", output.display());
         }

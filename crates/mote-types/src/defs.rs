@@ -281,7 +281,7 @@ pub struct DefMap {
     pub prelude: bool,
     /// The position of the root of `std`; its modules follow it.
     pub std_root: usize,
-    /// The position of the first module that holds generated items; the
+    /// The position of the first module that is no file or inline module; the
     /// modules of `std` are those before it.
     pub generated_from: usize,
     /// What `@derive` added.
@@ -319,8 +319,9 @@ impl StableHash for DefMap {
         hasher.write_u64(self.std_root as u64);
         self.std_internals.stable_hash(hasher);
         for derived in &self.derives {
-            hasher.write_u32(derived.file.index());
+            hasher.write_u32(derived.at.file.index());
             hasher.write_u32(derived.at.lo());
+            hasher.write_u32(derived.body.index());
         }
         hasher.write_u64(self.prelude_names.len() as u64);
         for (_, ast) in &self.extends {
@@ -355,7 +356,7 @@ impl DefMap {
 
     /// Whether something declared at `vis` in `from` is visible in `at`.
     pub fn visible(&self, vis: Vis, from: usize, at: usize) -> bool {
-        // What `@derive` writes is as private as the module of the type.
+        // What a function body declares is as private as its module.
         let written = |module: usize| match self.modules[module].parent {
             Some(parent) if module >= self.generated_from => parent,
             _ => module,
@@ -521,7 +522,7 @@ impl DefMap {
 
     /// The path of a module as written from the root of its package.
     pub fn module_path(&self, module: usize) -> String {
-        // Generated items are of the module of what they are derived from.
+        // A body's items are of the module around it.
         if module >= self.generated_from
             && let Some(of) = self.modules[module].parent
         {
@@ -675,6 +676,12 @@ impl DefMap {
             binding.import.into_iter().for_each(&mut *used);
         }
         Ok(binding)
+    }
+
+    /// The derive that added a block of `@derivable` bodies.
+    pub fn body_derive(&self, extend: DefId) -> Option<&crate::derive::Derived> {
+        let mut bodies = self.derives.iter();
+        bodies.find(|d| d.extend == extend)
     }
 
     /// The conformance blocks of the package, in module order.

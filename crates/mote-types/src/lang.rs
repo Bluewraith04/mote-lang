@@ -15,6 +15,7 @@ pub const SOURCES: [(&str, &str); 38] = [
     ),
     ("<std>/error.mote", include_str!("../../../std/error.mote")),
     ("<std>/fault.mote", include_str!("../../../std/fault.mote")),
+    ("<std>/flags.mote", include_str!("../../../std/flags.mote")),
     ("<std>/fmt.mote", include_str!("../../../std/fmt.mote")),
     ("<std>/hash.mote", include_str!("../../../std/hash.mote")),
     ("<std>/iter.mote", include_str!("../../../std/iter.mote")),
@@ -61,10 +62,6 @@ pub const SOURCES: [(&str, &str); 38] = [
     (
         "<std>/reflect/mod.mote",
         include_str!("../../../std/reflect/mod.mote"),
-    ),
-    (
-        "<std>/reflect/derive.mote",
-        include_str!("../../../std/reflect/derive.mote"),
     ),
     (
         "<std>/rt/mod.mote",

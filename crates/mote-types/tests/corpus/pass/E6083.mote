@@ -1,6 +1,13 @@
-@meta(names = ["a", "b"], skip)
+@(names = ["a", "b"], skip)
 struct Point {
+    @(json.rename = "id", cli.short = "x")
     x: Int,
+}
+
+@(table = "users")
+class Account {
+    @(db.version)
+    var id: Int
 }
 
 fn main() {}

@@ -76,9 +76,13 @@ impl Parser<'_> {
         while self.at(AT) {
             let m = self.start();
             self.bump();
-            self.name_ref();
             if self.at(L_PAREN) && !self.newline() {
-                self.attr_args();
+                self.user_args();
+            } else {
+                self.name_ref();
+                if self.at(L_PAREN) && !self.newline() {
+                    self.attr_args();
+                }
             }
             self.done(m, ATTR);
         }
@@ -94,6 +98,26 @@ impl Parser<'_> {
             } else {
                 p.literal().is_some()
             }
+        });
+    }
+
+    /// The `key` and `key = value` entries of `@(..)`.
+    fn user_args(&mut self) {
+        self.separated(R_PAREN, |p| {
+            if !p.current().is_word() {
+                return false;
+            }
+            let m = p.start();
+            p.attr_path(false);
+            if p.eat(EQ) {
+                if p.at(L_BRACKET) {
+                    p.attr_list();
+                } else if p.literal().is_none() {
+                    p.expected(Code::E0100, "a literal or a list");
+                }
+            }
+            p.done(m, ATTR_ARG);
+            true
         });
     }
 
@@ -116,7 +140,7 @@ impl Parser<'_> {
                             p.literal();
                         }
                     } else {
-                        p.attr_path();
+                        p.attr_path(true);
                     }
                 }
                 _ => {
@@ -130,10 +154,10 @@ impl Parser<'_> {
     }
 
     /// A dotted path or a hyphenated lint name.
-    fn attr_path(&mut self) {
+    fn attr_path(&mut self, hyphens: bool) {
         let m = self.start();
         self.bump_as(IDENT);
-        while (self.at(DOT) || self.at(MINUS)) && self.nth(1).is_word() {
+        while (self.at(DOT) || hyphens && self.at(MINUS)) && self.nth(1).is_word() {
             self.bump();
             self.bump_as(IDENT);
         }

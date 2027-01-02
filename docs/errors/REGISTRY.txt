@@ -301,11 +301,11 @@ E6072 | error | comptime | embedded file is not valid UTF-8 | active | - | - | -
 E6080 | error | comptime | invalid @when condition | active | - | - | - | -
 E6081 | error | comptime | @when on an unsupported position | active | - | - | - | -
 E6082 | error | comptime | @when field and its initializer disagree | active | - | - | - | -
-E6083 | error | comptime | nested list in @meta | active | - | - | - | -
-E6090 | error | comptime | derive generator reported an error | active | - | - | - | -
-E6091 | error | comptime | derive generator is in the same package | active | - | - | - | -
-E6092 | error | comptime | derive function has the wrong signature or is missing | active | - | - | - | -
-E6093 | error | comptime | derive output does not parse | active | - | - | - | -
+E6083 | error | comptime | nested list in a user attribute | active | - | - | - | -
+E6090 | error | comptime | retired | retired | - | - | - | -
+E6091 | error | comptime | retired | retired | - | - | - | -
+E6092 | error | comptime | retired | retired | - | - | - | -
+E6093 | error | comptime | retired | retired | - | - | - | -
 E6095 | error | comptime | layout cycle in a comptime evaluation | active | - | - | - | -
 E6100 | error | comptime | @track_caller differs between trait and impl | active | - | - | - | -
 E6101 | error | comptime | @caller_location outside a @track_caller function | active | - | - | - | -
@@ -453,14 +453,14 @@ E8610 | error | tooling | C compiler cannot target this triple | active | - | - 
 E8611 | error | tooling | no runner for this target | active | - | - | - | -
 E8612 | error | tooling | no debugger found | active | - | - | - | -
 E8650 | error | tooling | @derive(Args) on an unsupported item | active | - | - | - | -
-E8651 | error | tooling | unknown @meta key for Args | active | - | - | - | -
+E8651 | error | tooling | unknown user attribute key for Args | active | - | - | - | -
 E8652 | error | tooling | two arguments share a name or short flag | active | - | - | - | -
 E8653 | error | tooling | positional argument after a variadic one | active | - | - | - | -
 E8654 | error | tooling | field type has no FromArg conformance | active | - | - | - | -
 E8655 | error | tooling | default value does not parse as the field type | active | - | - | - | -
 E8660 | error | tooling | field type has no ToJson or FromJson conformance | active | - | - | - | -
 E8661 | error | tooling | two fields map to the same JSON name | active | - | - | - | -
-E8662 | error | tooling | unknown json @meta key | active | - | - | - | -
+E8662 | error | tooling | unknown json user attribute key | active | - | - | - | -
 E8663 | error | tooling | json.flatten on a field that is not a struct or Map | active | - | - | - | -
 E8670 | error | tooling | invalid regular expression in a constant | active | - | - | - | -
 E8704 | error | tooling | item is read only (rename refused) | active | - | - | - | -

@@ -43,7 +43,7 @@ use mote_base::{Level, LintLevels, Report};
 use mote_db::{Cx, Root};
 
 pub use defs::{DefMap, def_map};
-pub use derive::{DeriveStore, set_derive_store};
+pub use derive::asking_module;
 pub use generics::{
     AdtInstance, Generics, GenericsOf, adt_instance, argument_names, generics_of, symbol_arguments,
     type_name,
@@ -110,7 +110,5 @@ pub fn check(cx: &Cx<'_>, levels: LintLevels, deny_warnings: bool) -> Report {
         }
     }
     roots.push(Root::new::<PackageChecks>(()));
-    let mut report = cx.all_diagnostics(&roots, levels, deny_warnings);
-    derive::relocate(cx, &mut report);
-    report
+    cx.all_diagnostics(&roots, levels, deny_warnings)
 }

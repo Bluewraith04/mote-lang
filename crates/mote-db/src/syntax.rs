@@ -18,41 +18,6 @@ input! {
     pub struct FileText as fn file_text(FileId) -> Arc<str>
 }
 
-/// Writes the text of a file that is not an input.
-pub type Generator = fn(&Cx<'_>, FileId) -> Option<Arc<str>>;
-
-#[derive(Clone, Copy)]
-pub struct GeneratorValue(Generator);
-
-impl PartialEq for GeneratorValue {
-    fn eq(&self, _: &Self) -> bool {
-        true
-    }
-}
-
-impl Eq for GeneratorValue {}
-
-impl StableHash for GeneratorValue {
-    fn stable_hash(&self, _: &mut StableHasher) {}
-}
-
-input! {
-    pub struct GeneratorInput as fn generator_input(()) -> GeneratorValue
-}
-
-/// Gives the database the writer of its generated files.
-pub fn set_generator(writer: &mut Writer<'_>, generator: Generator) {
-    writer.set::<GeneratorInput>((), GeneratorValue(generator), Durability::High);
-}
-
-/// The text of a file, from its input or else generated.
-fn text_of(cx: &Cx<'_>, file: FileId) -> Option<Arc<str>> {
-    file_text(cx, file).or_else(|| {
-        let GeneratorValue(generate) = generator_input(cx, ())?;
-        generate(cx, file)
-    })
-}
-
 /// The lines of one text; equal for equal texts.
 #[derive(Clone, Debug)]
 pub struct Lines {
@@ -193,7 +158,7 @@ impl StableHash for ItemTree {
 query! {
     /// The line starts of a file.
     pub struct LineIndexQuery as fn line_index(cx, file: FileId) -> Option<Lines> {
-        text_of(cx, file).map(|text| Lines {
+        file_text(cx, file).map(|text| Lines {
             index: Arc::new(LineIndex::new(text.clone())),
             text,
         })
@@ -205,7 +170,7 @@ query! {
     pub struct ParseFile as fn parse_file(cx, file: FileId) -> Option<Parsed>,
     capacity = lru_files
     {
-        let text = text_of(cx, file)?;
+        let text = file_text(cx, file)?;
         let token = cx.cancel_token();
         let Ok(parse) = mote_syntax::parse_file(&text, file, cx.limits(), Some(token)) else {
             cx.cancel();

@@ -1,6 +1,7 @@
 //! Text output: the formatter, `Display`, `Debug`, `print` and `println`.
 
 import pkg.error.Error
+import pkg.reflect.TypeKind
 import pkg.sys
 
 /// A write that did not give all its bytes.
@@ -16,12 +17,112 @@ pub struct Formatter {
 
 /// Text for the people who read a program's output.
 pub trait Display {
-    fn fmt(self, var f: Formatter) -> Result<Null, FmtError>
+    /// Derived for a fieldless enum: the name of the variant, or its `@display`.
+    @derivable
+    fn fmt(self, var f: Formatter) -> Result<Null, FmtError> {
+        comptime for v in @variants<Self>() {
+            if @variant_index(self) == v.index {
+                comptime if v.display == null {
+                    return f.write(v.name)
+                } else {
+                    return f.write(v.display!)
+                }
+            }
+        }
+        // The value is one of the variants.
+        loop {}
+    }
 }
 
 /// Text for the people who write the program.
 pub trait Debug {
-    fn fmt(self, var f: Formatter) -> Result<Null, FmtError>
+    /// Derived, the value as it is written.
+    @derivable
+    fn fmt(self, var f: Formatter) -> Result<Null, FmtError> {
+        comptime if @type_info<Self>().kind == TypeKind.Enum {
+            comptime for v in @variants<Self>() {
+                if @variant_index(self) == v.index {
+                    f.write(v.name)?
+                    comptime for field in v.fields {
+                        comptime if field.index == 0 {
+                            comptime if is_position(field.name) {
+                                f.write("(")?
+                            } else {
+                                f.write(" { ")?
+                            }
+                        } else {
+                            f.write(", ")?
+                        }
+                        comptime if !is_position(field.name) {
+                            f.write(field.name)?
+                            f.write(": ")?
+                        }
+                        Debug.fmt(@variant_field(self, v.index, field.index), var f)?
+                    }
+                    comptime for field in v.fields {
+                        comptime if field.index == 0 {
+                            comptime if is_position(field.name) {
+                                f.write(")")?
+                            } else {
+                                f.write(" }")?
+                            }
+                        }
+                    }
+                }
+            }
+        } else {
+            let name = comptime @type_info<Self>().name
+            f.write(bare_name(name))?
+            comptime for field in @fields<Self>() {
+                comptime if field.index == 0 {
+                    comptime if is_position(field.name) {
+                        f.write("(")?
+                    } else {
+                        f.write(" { ")?
+                    }
+                } else {
+                    f.write(", ")?
+                }
+                comptime if !is_position(field.name) {
+                    f.write(field.name)?
+                    f.write(": ")?
+                }
+                Debug.fmt(@field(self, field.name), var f)?
+            }
+            comptime for field in @fields<Self>() {
+                comptime if field.index == 0 {
+                    comptime if is_position(field.name) {
+                        f.write(")")?
+                    } else {
+                        f.write(" }")?
+                    }
+                }
+            }
+        }
+        Result.Ok(null)
+    }
+}
+
+/// Whether a field is written by position: a name cannot start with a digit.
+pub(pkg) fn is_position(name: StrSlice) -> Bool {
+    var found = false
+    for first in name.chars() {
+        found = first >= '0' && first <= '9'
+        break
+    }
+    found
+}
+
+/// The name of a type without its module path and arguments.
+pub(pkg) fn bare_name(full: StrSlice) -> StrSlice {
+    let head = match full.find('<') {
+        Option.Some(at) => full.get(0..at)!,
+        _ => full,
+    }
+    match head.rfind('.') {
+        Option.Some(at) => head.get(at + 1..head.len())!,
+        _ => head,
+    }
 }
 
 /// Standard output.

@@ -30,7 +30,6 @@ const ATTRIBUTES: &[&str] = &[
     "lang",
     "link_name",
     "literal_suffix",
-    "meta",
     "move_only",
     "must_use",
     "no_dyn",

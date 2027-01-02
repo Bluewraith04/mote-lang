@@ -1,0 +1,84 @@
+import std.reflect.TypeKind
+
+/// A trait whose body any type can take, written away from the types.
+pub trait Describe {
+    @derivable
+    fn describe(self) -> String {
+        var text = @type_name<Self>().to_string()
+        comptime if @type_info<Self>().kind == TypeKind.Enum {
+            comptime for v in @variants<Self>() {
+                if @variant_index(self) == v.index {
+                    text = text + "." + v.name
+                    comptime for f in v.fields {
+                        let part = @variant_field(self, v.index, f.index).describe()
+                        text = text + " " + part
+                    }
+                }
+            }
+        } else {
+            comptime for f in @fields<Self>() {
+                let part = @field(self, f.name).describe()
+                text = text + " " + f.name + "=" + part
+            }
+        }
+        text
+    }
+
+    /// A provided method, which a derive leaves alone.
+    fn kind(self) -> String {
+        String.from("described")
+    }
+}
+
+extend String: Describe {
+    fn describe(self) -> String {
+        self.clone()
+    }
+}
+
+/// Its field is private to this module, where it is derived.
+@derive(Describe)
+pub struct Account {
+    balance: Int
+}
+
+extend Account {
+    pub fn open() -> Account {
+        Account { balance: 10 }
+    }
+}
+
+/// Two methods a derive can give.
+pub trait Label {
+    @derivable
+    fn fields(self) -> Int {
+        var total = 0
+        comptime for f in @fields<Self>() {
+            total += 1
+        }
+        total
+    }
+
+    @derivable
+    fn label(self) -> String {
+        @type_name<Self>().to_string()
+    }
+}
+
+/// `label` is written and `fields` derived, over a private field.
+pub struct Ledger {
+    entries: Int
+}
+
+@derive
+extend Ledger: Label {
+    fn label(self) -> String {
+        String.from("ledger")
+    }
+}
+
+extend Ledger {
+    pub fn open() -> Ledger {
+        Ledger { entries: 0 }
+    }
+}

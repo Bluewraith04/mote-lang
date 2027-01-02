@@ -1,5 +1,7 @@
 //! Equality and ordering.
 
+import pkg.reflect.TypeKind
+
 pub enum Ordering { Less, Equal, Greater }
 
 extend Ordering: Eq {
@@ -23,7 +25,34 @@ extend Ordering: Eq {
 
 /// `==` and `!=`.
 pub trait Eq<Rhs: ?Copyable = Self> {
-    fn eq(self, other: Rhs) -> Bool
+    /// The same variant, with every field equal.
+    @derivable
+    fn eq(self, other: Rhs) -> Bool {
+        comptime if @type_info<Self>().kind == TypeKind.Enum {
+            if @variant_index(self) != @variant_index(other) {
+                return false
+            }
+            comptime for v in @variants<Self>() {
+                if @variant_index(self) == v.index {
+                    comptime for f in v.fields {
+                        let mine =
+                            @variant_field(self, v.index, f.index) ==
+                                @variant_field(other, v.index, f.index)
+                        if !mine {
+                            return false
+                        }
+                    }
+                }
+            }
+        } else {
+            comptime for f in @fields<Self>() {
+                if !(@field(self, f.name) == @field(other, f.name)) {
+                    return false
+                }
+            }
+        }
+        true
+    }
 
     fn ne(self, other: Rhs) -> Bool {
         !self.eq(other)
@@ -33,7 +62,42 @@ pub trait Eq<Rhs: ?Copyable = Self> {
 /// `<`, `<=`, `>` and `>=`.
 pub trait Ord<Rhs: ?Copyable = Self>: Eq<Rhs> {
     /// The order of the two values, `None` when they have none.
-    fn compare(self, other: Rhs) -> Option<Ordering>
+    ///
+    /// Derived, variants order as declared and fields in their order.
+    @derivable
+    fn compare(self, other: Rhs) -> Option<Ordering> {
+        comptime if @type_info<Self>().kind == TypeKind.Enum {
+            if @variant_index(self) < @variant_index(other) {
+                return Option.Some(Ordering.Less)
+            }
+            if @variant_index(self) > @variant_index(other) {
+                return Option.Some(Ordering.Greater)
+            }
+            comptime for v in @variants<Self>() {
+                if @variant_index(self) == v.index {
+                    comptime for f in v.fields {
+                        let order = Ord.compare(
+                            @variant_field(self, v.index, f.index),
+                            @variant_field(other, v.index, f.index),
+                        )
+                        match order {
+                            Option.Some(Ordering.Equal) => {}
+                            _ => return order,
+                        }
+                    }
+                }
+            }
+        } else {
+            comptime for f in @fields<Self>() {
+                let order = Ord.compare(@field(self, f.name), @field(other, f.name))
+                match order {
+                    Option.Some(Ordering.Equal) => {}
+                    _ => return order,
+                }
+            }
+        }
+        Option.Some(Ordering.Equal)
+    }
 
     fn lt(self, other: Rhs) -> Bool {
         match self.compare(other) {
@@ -68,7 +132,41 @@ pub trait Ord<Rhs: ?Copyable = Self>: Eq<Rhs> {
 
 /// An order in which every two values compare.
 pub trait TotalOrd: Ord {
-    fn cmp(self, other: Self) -> Ordering
+    /// Derived, variants order as declared and fields in their order.
+    @derivable
+    fn cmp(self, other: Self) -> Ordering {
+        comptime if @type_info<Self>().kind == TypeKind.Enum {
+            if @variant_index(self) < @variant_index(other) {
+                return Ordering.Less
+            }
+            if @variant_index(self) > @variant_index(other) {
+                return Ordering.Greater
+            }
+            comptime for v in @variants<Self>() {
+                if @variant_index(self) == v.index {
+                    comptime for f in v.fields {
+                        let order = TotalOrd.cmp(
+                            @variant_field(self, v.index, f.index),
+                            @variant_field(other, v.index, f.index),
+                        )
+                        match order {
+                            Ordering.Equal => {}
+                            _ => return order,
+                        }
+                    }
+                }
+            }
+        } else {
+            comptime for f in @fields<Self>() {
+                let order = TotalOrd.cmp(@field(self, f.name), @field(other, f.name))
+                match order {
+                    Ordering.Equal => {}
+                    _ => return order,
+                }
+            }
+        }
+        Ordering.Equal
+    }
 }
 
 /// `Ord.compare` of two scalars.

@@ -241,6 +241,11 @@ pub(crate) fn check_function(
     };
     checker.env = env;
     checker.used.clone_from(&predicates.imports);
+    // A `@derivable` body is written for each type that derives it, so what
+    // depends on `Self` is left to the instances, as inside `comptime if`.
+    if instance.is_none() && crate::derive::marked_derivable(&root) {
+        checker.conditions = 1;
+    }
     if let Some(signature) = signature.as_fn() {
         if let Some(function) = ast::FnItem::cast(root.clone()) {
             checker.function(&function, signature);

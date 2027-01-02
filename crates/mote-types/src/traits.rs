@@ -272,9 +272,76 @@ fn compute_predicates(cx: &Cx<'_>, def: DefId) -> Predicates {
     }
     scope.bounds(&node, &mut list);
     emit_all(cx, diags);
+    // A derive also bounds each parameter that a field names.
+    if let Some(derived) = map.body_derive(def) {
+        let trait_ = derived.body;
+        let params = &generics_of(cx, derived.of).params;
+        let types = field_parameters(cx, derived.of).into_iter();
+        for at in types.filter(|&at| params[at as usize].constant.is_none()) {
+            if let Some(args) = derived_arguments(cx, trait_, Ty::Param(at)) {
+                list.push(Predicate::new(trait_, &args));
+            }
+        }
+    }
     imports.sort_unstable();
     imports.dedup();
     Predicates { list, imports }
+}
+
+/// The parameters of a struct or enum that the types of its fields name.
+fn field_parameters(cx: &Cx<'_>, def: DefId) -> Vec<u32> {
+    fn named(ty: Ty, found: &mut Vec<u32>) {
+        if let Ty::Param(at) = ty
+            && !found.contains(&at)
+        {
+            found.push(at);
+        }
+        for &inner in ty.arguments().iter().flat_map(|list| list.as_slice()) {
+            named(inner, found);
+        }
+    }
+    let mut found = Vec::new();
+    if let crate::sig::SigKind::Adt(adt) = &crate::sig::item_signature(cx, def).kind {
+        let fields = adt.variants.iter().flat_map(|v| &v.fields);
+        fields.for_each(|f| named(f.ty, &mut found));
+    }
+    found.sort_unstable();
+    found
+}
+
+/// The arguments of a derived conformance of `trait_` to `self_ty`: the other
+/// parameters of the trait take their defaults. `None` if one has none.
+pub(crate) fn derived_arguments(cx: &Cx<'_>, trait_: DefId, self_ty: Ty) -> Option<Vec<Ty>> {
+    let mut args = vec![self_ty];
+    for param in generics_of(cx, trait_).params.iter().skip(1) {
+        let Some(crate::generics::Written::Type(default)) = param.default else {
+            return None;
+        };
+        args.push(default.substitute(&args));
+    }
+    Some(args)
+}
+
+/// The header of a block that a derive adds from `@derivable` bodies.
+fn derived_conformance(cx: &Cx<'_>, map: &DefMap, def: DefId) -> Option<Conformance> {
+    let derived = map.body_derive(def)?;
+    let trait_ = derived.body;
+    let self_ty = generics_of(cx, def).self_ty?;
+    let args = derived_arguments(cx, trait_, self_ty)?;
+    let declared = map.def(trait_).map_or(&[][..], |d| &d.assoc);
+    let types = declared
+        .iter()
+        .filter_map(|&(_, assoc)| {
+            let default = assoc_info(cx, assoc).default?;
+            Some((assoc, default.substitute(&args)))
+        })
+        .collect();
+    Some(Conformance {
+        trait_,
+        args: TyList::new(&args),
+        types,
+        imports: Vec::new(),
+    })
 }
 
 fn predicate_cycle(_: &Cx<'_>, _: DefId, _: &[Participant]) -> Arc<Predicates> {
@@ -556,7 +623,9 @@ fn compute_conformance(cx: &Cx<'_>, def: DefId) -> Option<Conformance> {
     let map = def_map(cx, ());
     let data = map.def(def)?;
     let (file, node) = declaration(cx, &map, def)?;
-    let item = ast::ExtendItem::cast(node)?;
+    let Some(item) = ast::ExtendItem::cast(node) else {
+        return derived_conformance(cx, &map, def);
+    };
     let generics = generics_of(cx, def);
     let self_ty = generics.self_ty?;
     let written = item.trait_type()?;

@@ -162,38 +162,3 @@ fn a_program_with_a_warning_is_not_stored() {
         again.stderr
     );
 }
-
-#[test]
-fn an_edit_that_leaves_the_derived_types_reads_what_the_generators_wrote() {
-    let folder = scratch("cache-derive");
-    let cache = folder.join("cache");
-    let main = copy_program("derive", &folder);
-    let flag = |name: &str| format!("--output={}", text(&folder.join(name)));
-    build(&main, &folder.join("a.exe"), &cache, &[]);
-    let stored = entries(&cache, "derive");
-    assert!(!stored.is_empty(), "output is stored");
-
-    // Every line of the file moves.
-    let source = fs::read_to_string(&main).unwrap();
-    fs::write(&main, format!("\n\n{source}")).unwrap();
-    build(&main, &folder.join("b.exe"), &cache, &[]);
-    assert_eq!(entries(&cache, "derive"), stored);
-
-    for path in &stored {
-        fs::write(path, b"damaged").expect("the entry is damaged");
-    }
-    fs::write(&main, format!("\n{source}")).unwrap();
-    let ran = mote(&["build", text(&main), &flag("c.exe"), "-v"], &cache);
-    assert_eq!(ran.status, Some(0), "{}", ran.stderr);
-    assert!(ran.stderr.contains("W8020"), "{}", ran.stderr);
-    assert_eq!(entries(&cache, "derive"), stored);
-}
-
-#[test]
-fn no_db_cache_stores_no_derive_output() {
-    let folder = scratch("cache-derive-off");
-    let cache = folder.join("cache");
-    let main = copy_program("derive", &folder);
-    build(&main, &folder.join("a.exe"), &cache, &["--no-db-cache"]);
-    assert!(entries(&cache, "derive").is_empty());
-}

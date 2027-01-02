@@ -1,0 +1,81 @@
+import std.fmt.FmtError
+import std.fmt.Formatter
+
+import pkg.shapes.Account
+import pkg.shapes.Describe
+import pkg.shapes.Label
+import pkg.shapes.Ledger
+
+@derive(Describe)
+struct Point {
+    x: Int
+    y: Int
+}
+
+@derive(Describe)
+struct Named<T> {
+    name: String
+    value: T
+}
+
+@derive(Describe)
+enum Shape { Empty, Rect(Int, Int) }
+
+extend Int: Describe {
+    fn describe(self) -> String {
+        String.from("int")
+    }
+}
+
+fn show<T: Describe>(value: T) {
+    println(value.describe())
+    println(value.kind())
+}
+
+struct Later {
+    n: Int
+}
+
+@derive
+extend Later: Eq {}
+
+@derive
+extend Later: Default {}
+
+@derive
+extend Later: Debug {}
+
+struct Shown<T> {
+    value: T
+}
+
+extend<T: Debug> Shown<T>: Display {
+    fn fmt(self, var f: Formatter) -> Result<Null, FmtError> {
+        Debug.fmt(self.value, var f)
+    }
+}
+
+fn written() {
+    @derive(Debug)
+    struct Local {
+        q: Int
+    }
+    let made: Later = Default.default()
+    println(Shown { value: made })
+    println(made == Later { n: 1 })
+    println(Shown { value: Local { q: 1 } })
+}
+
+fn main() {
+    show(Point { x: 1, y: 2 })
+    show(Named { name: String.from("n"), value: 7 })
+    show(Shape.Rect(3, 4))
+    show(Shape.Empty)
+    show(Account.open())
+    let erased = Point { x: 3, y: 4 } as dyn Describe
+    println(erased.describe())
+    let ledger = Ledger.open()
+    println(ledger.label())
+    println(ledger.fields())
+    written()
+}
