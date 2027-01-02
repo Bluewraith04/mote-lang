@@ -948,7 +948,8 @@ fn a_derivable_body_serves_each_type_on_all_back_ends() {
     let expected = "pkg.Point x=int y=int\ndescribed\n\
         pkg.Named<Int64> name=n value=int\ndescribed\n\
         pkg.Shape.Rect int int\ndescribed\npkg.Shape.Empty\ndescribed\n\
-        pkg.shapes.Account balance=int\ndescribed\npkg.Point x=int y=int\nledger\n1\n";
+        pkg.shapes.Account balance=int\ndescribed\npkg.Point x=int y=int\nledger\n1\n\
+        Later { n: 0 }\nfalse\nLocal { q: 1 }\n";
     assert_eq!(jit.stdout, expected, "{}", jit.stderr);
     assert_eq!(jit, native);
     assert_eq!(jit, wasm);

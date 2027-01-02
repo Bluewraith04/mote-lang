@@ -635,3 +635,15 @@ fn a_missing_file_is_an_error() {
     assert_eq!(ran.status, Some(1), "{}", ran.stderr);
     assert!(ran.stderr.contains("error["), "{}", ran.stderr);
 }
+
+#[test]
+fn a_flag_set_takes_only_a_fieldless_enum() {
+    let folder = scratch("cli-flag-set");
+    let main = folder.join("main.mote");
+    let source = "import std.flags.FlagSet\n\nfn main() {\n    \
+                  let set: FlagSet<Int> = Default.default()\n    println(set.bits())\n}\n";
+    std::fs::write(&main, source).expect("the file is written");
+    let ran = mote(&["check", text(&main)], &folder.join("cache"));
+    assert_eq!(ran.status, Some(1), "{}", ran.stderr);
+    assert!(ran.stderr.contains("takes an enum"), "{}", ran.stderr);
+}

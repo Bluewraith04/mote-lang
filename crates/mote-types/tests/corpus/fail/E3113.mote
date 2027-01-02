@@ -4,4 +4,10 @@ enum Shape {
     Circle(Int), //~ E3113
 }
 
+enum Carry {
+    One(Int), //~ E3113
+}
+
+@derive extend Carry: Display {}
+
 fn main() {}

@@ -387,6 +387,38 @@ fn underivable(cx: &Cx<'_>, map: &DefMap, trait_: DefId) -> Option<String> {
     None
 }
 
+/// What is wrong with a written `@derive extend` of a `std` trait, if anything.
+pub(crate) fn refused_block(
+    cx: &Cx<'_>,
+    map: &DefMap,
+    block: DefId,
+    args: &[Ty],
+    at: Span,
+) -> Option<Diag> {
+    let trait_ = crate::traits::conformance(cx, block)?.trait_;
+    let &(name, _) = DERIVABLE
+        .iter()
+        .find(|&&(name, module)| map.std_item(module, name) == Some(trait_))?;
+    // The bodies of `std` compare a type with itself.
+    if matches!(name, "Eq" | "Ord") && args.get(1).is_some_and(|rhs| Some(rhs) != args.first()) {
+        return Some(crate::report::error(
+            Code::E3110,
+            at,
+            format!("`{name}` is derived only between a type and itself"),
+            "A derived conformance gives each parameter of the trait its default.",
+            "write the methods",
+        ));
+    }
+    let Some(&Ty::Adt(of, _)) = args.first() else {
+        return None;
+    };
+    let data = map.def(of)?;
+    let node = ast_node(cx, data.ast)?;
+    let file = cx.lookup(data.ast).file;
+    let diag = refuses(&node, build_config(cx), file, name)?;
+    Some(diag.secondary(at, "required by this derive"))
+}
+
 /// What is wrong with deriving a trait for a declaration, if anything.
 fn refuses(node: &SyntaxNode, config: BuildConfig, file: FileId, name: &str) -> Option<Diag> {
     let item = ast::EnumItem::cast(node.clone());

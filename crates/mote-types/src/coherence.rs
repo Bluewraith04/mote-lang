@@ -416,6 +416,13 @@ fn members(cx: &Cx<'_>, map: &DefMap, block: &DefData, diags: &mut Vec<Diag>) {
         ));
     }
 
+    if written && fills && crate::derive::takes_bodies(cx, map, block.def) {
+        let args = header.args.as_slice();
+        if let Some(diag) = crate::derive::refused_block(cx, map, block.def, args, span) {
+            diags.push(diag);
+        }
+    }
+
     let own = block.methods.iter().chain(&block.assoc);
     for &(name, member) in own {
         let declared = trait_

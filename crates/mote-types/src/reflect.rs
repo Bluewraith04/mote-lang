@@ -11,7 +11,7 @@ use crate::comptime::{ConstValue, has_indirections};
 use crate::config::build_config;
 use crate::defs::{DefMap, Vis};
 use crate::derive::{display_of, doc_of, meta_of};
-use crate::generics::{adt_instance, type_name};
+use crate::generics::{adt_instance, argument_names, type_name};
 use crate::sig::{AdtSig, Shape, VariantSig};
 use crate::ty::{DefId, FloatTy, IntTy, Ty, TyList};
 use crate::when;
@@ -340,6 +340,19 @@ impl Reflect<'_, '_> {
         }
     }
 
+    /// The name of a type; one declared in a body has no mark of its place.
+    fn reflected_name(&self, ty: Ty) -> String {
+        if let Ty::Adt(def, args) = ty
+            && let Some(data) = self.map.def(def)
+            && let Some((around, _)) = data.local
+            && let Some(around) = self.map.def(around)
+        {
+            let args = argument_names(self.map, args);
+            return format!("{}.{}{args}", self.map.path(around), data.name);
+        }
+        type_name(self.map, ty)
+    }
+
     /// The `TypeInfo` of a type.
     pub fn type_info(&self, ty: Ty) -> ConstValue {
         let kind = self.kind(ty);
@@ -382,7 +395,7 @@ impl Reflect<'_, '_> {
         let (meta, doc) = meta.unwrap_or_default();
         ConstValue::Struct(vec![
             ConstValue::Variant(kind as u32, Vec::new()),
-            text(&type_name(self.map, ty)),
+            text(&self.reflected_name(ty)),
             int(self.placed.size),
             int(self.placed.align),
             ConstValue::Bool(has_indirections(self.cx, ty)),

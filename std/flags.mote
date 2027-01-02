@@ -1,5 +1,6 @@
 //! Sets of the variants of a fieldless enum.
 
+import pkg.clone.Default
 import pkg.cmp.Eq
 import pkg.fmt.Debug
 import pkg.fmt.FmtError
@@ -11,9 +12,16 @@ import pkg.ops.BitXor
 import pkg.reflect.TypeKind
 
 /// A set of the variants of `E`, the variant at position `n` being bit `n`.
-@derive(Eq, Hash, Clone, Default)
+@derive(Eq, Hash, Clone)
 pub struct FlagSet<E> {
     mask: UInt64
+}
+
+/// The empty set.
+extend<E> FlagSet<E>: Default {
+    fn default() -> FlagSet<E> {
+        FlagSet.empty()
+    }
 }
 
 /// Stops the build unless `E` is an enum of at most 64 variants without payload.
